@@ -15,7 +15,7 @@ spec:
       ref: homelab
     - repoURL: ghcr.io/isac322/charts
       chart: flareway
-      targetRevision: 0.4.1
+      targetRevision: 0.6.0-rc.2
       helm:
         releaseName: flareway
         valueFiles:
