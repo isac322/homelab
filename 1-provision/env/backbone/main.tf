@@ -77,19 +77,18 @@ provider "aws" {
 module "dns_secrets" {
   source = "./dns-secrets"
 
-  k8s_cluster_name                            = "backbone"
-  cloudflare_account_id                       = var.cloudflare_account_id
-  cloudflare_main_zone_id                     = var.cloudflare_main_zone_id
-  aws_iam_group_name_cf_origin_ca_cert_issuer = var.aws_iam_group_name_cf_origin_ca_cert_issuer
-  openai_api_key                              = var.openai_api_key
-  hermes_model_api                            = var.hermes_model_api
-  grafana_telegram_bot_token                  = var.grafana_telegram_bot_token
-  grafana_telegram_chat_id                    = var.grafana_telegram_chat_id
-  hermes_isacmes_telegram_token               = var.hermes_isacmes_telegram_token
-  hermes_isacmes_jay_telegram_token           = var.hermes_isacmes_jay_telegram_token
-  hermes_yjyou_telegram_token                 = var.hermes_yjyou_telegram_token
-  github_app_private_key_bulgasaribot         = var.github_app_private_key_bulgasaribot
-  github_app_private_key_haechibot            = var.github_app_private_key_haechibot
+  k8s_cluster_name                    = "backbone"
+  cloudflare_account_id               = var.cloudflare_account_id
+  cloudflare_main_zone_id             = var.cloudflare_main_zone_id
+  openai_api_key                      = var.openai_api_key
+  hermes_model_api                    = var.hermes_model_api
+  grafana_telegram_bot_token          = var.grafana_telegram_bot_token
+  grafana_telegram_chat_id            = var.grafana_telegram_chat_id
+  hermes_isacmes_telegram_token       = var.hermes_isacmes_telegram_token
+  hermes_isacmes_jay_telegram_token   = var.hermes_isacmes_jay_telegram_token
+  hermes_yjyou_telegram_token         = var.hermes_yjyou_telegram_token
+  github_app_private_key_bulgasaribot = var.github_app_private_key_bulgasaribot
+  github_app_private_key_haechibot    = var.github_app_private_key_haechibot
 
   providers = {
     aws        = aws

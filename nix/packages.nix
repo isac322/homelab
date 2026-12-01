@@ -142,10 +142,6 @@ in
   verify-cluster =
     mkApp "verify-cluster" "Verify one Kubernetes API readiness endpoint" ./scripts/verify-cluster
       "";
-  sync-bootstrap-secret =
-    mkApp "sync-bootstrap-secret" "Import a Terraform bootstrap credential directly into SOPS"
-      ./scripts/sync-bootstrap-secret
-      "";
   render-macbook-wireguard =
     mkApp "render-macbook-wireguard"
       "Render and validate the private MacBook full-mesh WireGuard config"
