@@ -117,6 +117,43 @@ data "aws_iam_policy_document" "terraform-cloud-deployer-policy" {
     resources = ["arn:aws:iam::${var.aws_admin_account_id}:user/homelab/sa/*"]
   }
 
+  # Web-identity roles for cluster ServiceAccounts (1-provision/env/backbone/res-k8s-oidc.tf).
+  # Same reach as the IAM users above: only the /homelab/sa/ path.
+  statement {
+    effect = "Allow"
+    actions = [
+      "iam:CreateRole",
+      "iam:GetRole",
+      "iam:UpdateRole",
+      "iam:DeleteRole",
+      "iam:TagRole",
+      "iam:UntagRole",
+      "iam:UpdateAssumeRolePolicy",
+      "iam:PutRolePolicy",
+      "iam:GetRolePolicy",
+      "iam:DeleteRolePolicy",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+      "iam:ListInstanceProfilesForRole",
+    ]
+    resources = ["arn:aws:iam::${var.aws_admin_account_id}:role/homelab/sa/*"]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "iam:CreateOpenIDConnectProvider",
+      "iam:GetOpenIDConnectProvider",
+      "iam:DeleteOpenIDConnectProvider",
+      "iam:TagOpenIDConnectProvider",
+      "iam:UntagOpenIDConnectProvider",
+      "iam:UpdateOpenIDConnectProviderThumbprint",
+      "iam:AddClientIDToOpenIDConnectProvider",
+      "iam:RemoveClientIDFromOpenIDConnectProvider",
+    ]
+    resources = ["arn:aws:iam::${var.aws_admin_account_id}:oidc-provider/k8s-oidc-backbone.bhyoo.com"]
+  }
+
   statement {
     effect = "Allow"
     actions = [
