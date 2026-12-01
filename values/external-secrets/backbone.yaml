@@ -33,3 +33,18 @@ webhook:
 
 certController:
   create: false
+
+# Identity ESO exchanges for the AWS role `backbone-external-secrets`
+# (1-provision/env/backbone/res-k8s-oidc.tf). The ClusterSecretStore's
+# auth.jwt.serviceAccountRef points here; ESO mints a token for it with
+# audience sts.amazonaws.com and calls AssumeRoleWithWebIdentity. The role
+# trusts only system:serviceaccount:kube-system:external-secrets-aws.
+extraObjects:
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: external-secrets-aws
+      namespace: kube-system
+      annotations:
+        eks.amazonaws.com/role-arn: arn:aws:iam::825808295984:role/homelab/sa/backbone-external-secrets
+    automountServiceAccountToken: false
