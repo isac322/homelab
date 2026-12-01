@@ -4,11 +4,11 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.72.0"
+      version = "~> 6.74.0"
     }
     cloudflare = {
       source  = "cloudflare/cloudflare"
-      version = "~> 5.28.0"
+      version = "~> 5.29.0"
     }
     vultr = {
       source  = "vultr/vultr"
@@ -16,7 +16,7 @@ terraform {
     }
     tls = {
       source  = "hashicorp/tls"
-      version = "~> 4.4.0"
+      version = "~> 4.4.2"
     }
   }
 

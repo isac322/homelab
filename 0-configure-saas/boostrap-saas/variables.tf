@@ -2,11 +2,13 @@ variable "cloudflare_email" {
   type        = string
   description = "email address of cloudflare-global-api-key"
   sensitive   = true
+  ephemeral   = true
 }
 variable "cloudflare_global_api_key" {
   type        = string
   description = "https://developers.cloudflare.com/fundamentals/api/get-started/keys/"
   sensitive   = true
+  ephemeral   = true
   validation {
     condition     = length(var.cloudflare_global_api_key) > 0
     error_message = "requires non-zero cloudflare_global_api_key"
@@ -16,6 +18,7 @@ variable "cloudflare_origin_ca_key" {
   type        = string
   description = "https://developers.cloudflare.com/fundamentals/api/get-started/ca-keys/"
   sensitive   = true
+  ephemeral   = true
   validation {
     condition     = length(var.cloudflare_origin_ca_key) > 0
     error_message = "requires non-zero cloudflare_origin_ca_key"
@@ -25,6 +28,7 @@ variable "cloudflare_origin_ca_key" {
 variable "vultr_personal_access_token" {
   type      = string
   sensitive = true
+  ephemeral = true
   validation {
     condition     = length(var.vultr_personal_access_token) > 0
     error_message = "requires non-zero vultr_personal_access_token"
@@ -34,6 +38,7 @@ variable "vultr_personal_access_token" {
 variable "postmark_account_token" {
   type      = string
   sensitive = true
+  ephemeral = true
   validation {
     condition     = length(var.postmark_account_token) > 0
     error_message = "requires non-zero postmark_account_token"
@@ -104,6 +109,7 @@ variable "tfe_email" {
 variable "openai_api_key" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "hermes_model_api" {
@@ -113,11 +119,13 @@ variable "hermes_model_api" {
     gemini_base_url = string
   })
   sensitive = true
+  ephemeral = true
 }
 
 variable "grafana_telegram_bot_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "grafana_telegram_chat_id" {
@@ -132,26 +140,31 @@ variable "grafana_telegram_chat_id" {
 variable "hermes_isacmes_telegram_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "hermes_isacmes_jay_telegram_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "hermes_yjyou_telegram_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "github_app_private_key_bulgasaribot" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "github_app_private_key_haechibot" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "github_personal_access_token" {
@@ -162,4 +175,5 @@ variable "github_personal_access_token" {
     Environments, and Pages read/write.
   EOT
   sensitive   = true
+  ephemeral   = true
 }
