@@ -1,29 +1,3 @@
-# Renamed in place; drop these blocks after the next apply.
-moved {
-  from = random_password.cpa_gateway_signing_secret
-  to   = random_password.model_gateway_signing_secret
-}
-moved {
-  from = cloudflare_zero_trust_access_service_token.cpa_gateway
-  to   = cloudflare_zero_trust_access_service_token.model_gateway
-}
-moved {
-  from = cloudflare_zero_trust_access_policy.cpa_gateway_allow_worker
-  to   = cloudflare_zero_trust_access_policy.model_gateway_allow_worker
-}
-moved {
-  from = cloudflare_zero_trust_access_application.cpa_origin
-  to   = cloudflare_zero_trust_access_application.model_origin
-}
-moved {
-  from = cloudflare_workers_script.cpa_gateway
-  to   = cloudflare_workers_script.model_gateway
-}
-moved {
-  from = cloudflare_workers_custom_domain.cpa_gateway
-  to   = cloudflare_workers_custom_domain.model_gateway
-}
-
 resource "random_password" "model_gateway_signing_secret" {
   length  = 64
   special = false
@@ -60,11 +34,8 @@ resource "cloudflare_zero_trust_access_application" "model_origin" {
   domain                    = "model-origin.bhyoo.com"
   auto_redirect_to_identity = false
   app_launcher_visible      = false
-  # The previous origin host stays covered until its listener is gone; drop it
-  # with the moved blocks.
   destinations = [
     { type = "public", uri = "model-origin.bhyoo.com" },
-    { type = "public", uri = "cpa-origin.bhyoo.com" },
   ]
 
   policies = [{
