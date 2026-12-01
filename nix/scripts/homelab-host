@@ -1599,7 +1599,6 @@ REMOTE_VERIFY
     cluster=${2:-backbone}; test "$cluster" = backbone; context=${BACKBONE_CONTEXT:-homelab-backbone}
     test "${ALLOW_NEW_CLUSTER_BOOTSTRAP:-}" = yes
     grep -q '^  clusterCredentials:' "$root/values/argo-cd/backbone.yaml"
-    sops --decrypt "$root/nix/secrets/kubernetes/backbone-bootstrap.sops.yaml" | kubectl --context "$context" apply --server-side -f -
     helm --kube-context "$context" upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm --version 10.1.4 --namespace argocd --create-namespace --atomic --wait --values "$root/values/argo-cd/backbone.yaml"
     helm --kube-context "$context" upgrade --install argocd-apps argocd-apps --repo https://argoproj.github.io/argo-helm --version 2.0.5 --namespace argocd --atomic --wait --values "$root/values/argocd-apps/backbone.yaml"
     ;;

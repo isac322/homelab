@@ -9,29 +9,6 @@
         - is_k8s_master
 
 - hosts: backbone_k8s_masters
-  name: Install cluster secrets on backbone
-  run_once: yes
-  tasks:
-    - name: Create shared secrets
-      become: yes
-      kubernetes.core.k8s:
-        state: present
-        wait: yes
-        kubeconfig: /etc/rancher/k3s/k3s.yaml
-        definition:
-          apiVersion: v1
-          kind: Secret
-          metadata:
-            name: external-secrets-cluster-store-aws
-            namespace: kube-system
-            annotations:
-              managed-by-ansible: 'true'
-          type: Opaque
-          stringData: "{{ lookup('cloud.terraform.tf_output', 'external_secrets_access_key', project_path='../1-provision/env/backbone') | to_nice_yaml(indent=2) | from_yaml }}"
-      no_log: '{{ ansible_verbosity < 3 }}'
-
-
-- hosts: backbone_k8s_masters
   name: Install argocd
   run_once: yes
   tasks:

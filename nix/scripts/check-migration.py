@@ -128,7 +128,6 @@ def check_ansible_cutover_partition() -> None:
         "cluster-setup/argocd.yaml": [
             "ansible_managed:&backbone",
             "backbone_k8s_masters",
-            "backbone_k8s_masters",
         ],
     }
     for relative, expected in expected_play_hosts.items():
@@ -361,7 +360,6 @@ def check_shell_syntax() -> None:
         "nix/scripts/render-macbook-wireguard",
         "nix/scripts/rollout-peers",
         "nix/scripts/sync-wireguard-runtime",
-        "nix/scripts/sync-bootstrap-secret",
         "nix/scripts/verify-cluster",
         "nix/scripts/wireguard-secrets",
     ]
@@ -4383,12 +4381,6 @@ require(
     "no certificate was issued",
 )
 require(
-    "nix/scripts/sync-bootstrap-secret",
-    ".external_secrets_access_key.value.id",
-    ".external_secrets_access_key.value.secret",
-)
-forbid("nix/scripts/sync-bootstrap-secret", "external_secrets_cluster_store_aws")
-require(
     "nix/modules/linux/k3s-host.nix",
     "LoadCredentialEncrypted",
     "/run/credentials/homelab-k3s.service/k3s-token",
@@ -4580,10 +4572,7 @@ package_apps = source("nix/packages.nix")
 runtime_input_expression = package_apps.split("runtimeInputs =", 1)[1].split("]);", 1)[0]
 if runtime_input_expression.index("darwinNativeSsh") > runtime_input_expression.index("openssh"):
     raise SystemExit("nix/packages.nix: Darwin native ssh must precede packaged OpenSSH")
-for relative in (
-    "nix/scripts/wireguard-secrets",
-    "nix/scripts/sync-bootstrap-secret",
-):
+for relative in ("nix/scripts/wireguard-secrets",):
     forbid(relative, 'strenv(PSK)', 'strenv(PRIVATE)', "--arg token", "secret=$(jq")
 forbid("Makefile", "register-cluster", "/tmp/backbone-cluster-secrets.yaml", "/tmp/public_ip_map.yaml")
 forbid("nix/packages.nix", "register-cluster")

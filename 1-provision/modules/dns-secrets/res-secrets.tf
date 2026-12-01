@@ -116,17 +116,8 @@ resource "aws_ssm_parameter" "github_app_private_key_haechibot" {
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
-# --- External Secrets IAM ---
+# --- External Secrets IAM (read policy for the web-identity role) ---
 
-resource "aws_iam_user" "external_secrets" {
-  name = "${var.k8s_cluster_name}-external-secrets"
-  path = "/homelab/sa/"
-}
-resource "aws_iam_user_policy" "secret_read" {
-  name   = "secret_read"
-  policy = data.aws_iam_policy_document.secret_read.minified_json
-  user   = aws_iam_user.external_secrets.name
-}
 data "aws_iam_policy_document" "secret_read" {
   statement {
     effect  = "Allow"
@@ -149,11 +140,4 @@ data "aws_iam_policy_document" "secret_read" {
       nonsensitive(var.github_app_private_key_haechibot != null) ? [aws_ssm_parameter.github_app_private_key_haechibot[0].arn] : [],
     )
   }
-}
-resource "aws_iam_user_group_membership" "cf_origin_ca" {
-  user   = aws_iam_user.external_secrets.name
-  groups = [var.aws_iam_group_name_cf_origin_ca_cert_issuer]
-}
-resource "aws_iam_access_key" "external_secrets" {
-  user = aws_iam_user.external_secrets.name
 }

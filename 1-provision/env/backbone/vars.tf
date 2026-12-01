@@ -41,10 +41,6 @@ variable "postmark_account_token" {
   sensitive   = true
 }
 
-variable "aws_iam_group_name_cf_origin_ca_cert_issuer" {
-  type = string
-}
-
 variable "openai_api_key" {
   type      = string
   sensitive = true

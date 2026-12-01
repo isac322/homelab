@@ -563,7 +563,6 @@
                   ${./nix/pkgs/nvme-tcp-abi-check} \
                   ${./nix/scripts/rollout-peers} \
                   ${./nix/scripts/sync-wireguard-runtime} \
-                  ${./nix/scripts/sync-bootstrap-secret} \
                   ${./nix/scripts/verify-cluster} \
                   ${./nix/scripts/wireguard-secrets}; do
                   bash -n "$script"
