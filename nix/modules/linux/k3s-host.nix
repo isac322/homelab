@@ -119,14 +119,14 @@ let
   kubeReservedMemory = lib.replaceStrings [ "GiB" "MiB" ] [ "Gi" "Mi" ] config.homelab.k3s.goMemLimit;
   # ServiceAccount token issuers. The first one signs new tokens; every one
   # listed is accepted. The public issuer serves its discovery document and
-  # JWKS from a Cloudflare Worker so AWS can trust ServiceAccount tokens
-  # (web identity) instead of a static access key. The in-cluster default stays
-  # listed so tokens issued under it remain valid.
-  # Rollout: add the public issuer second on every server, then move it first.
+  # JWKS from a Cloudflare Worker (1-provision/env/backbone/res-k8s-oidc.tf) so
+  # AWS can trust ServiceAccount tokens (web identity) instead of a static
+  # access key. The in-cluster default stays listed so tokens issued under it
+  # remain valid; K3s keeps api-audiences at the in-cluster URL and `k3s`.
   publicServiceAccountIssuer = "https://k8s-oidc-backbone.bhyoo.com";
   serviceAccountIssuers = [
-    "https://kubernetes.default.svc.cluster.local"
     publicServiceAccountIssuer
+    "https://kubernetes.default.svc.cluster.local"
   ];
   serverConfig =
     if server then
@@ -158,6 +158,7 @@ let
           - audit-log-compress=true
           - audit-log-mode=batch
         ${lib.concatMapStringsSep "\n" (issuer: "  - service-account-issuer=${issuer}") serviceAccountIssuers}
+          - service-account-jwks-uri=${publicServiceAccountIssuer}/openid/v1/jwks
         tls-san:
           - ${strip wg0Address}
           - ${hostConfig.wireguardEndpointHost}
