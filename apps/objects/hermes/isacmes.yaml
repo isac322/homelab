@@ -413,7 +413,7 @@ spec:
       model:
         default: gpt-6.2-sol
         context_length: 872000
-        base_url: https://cliproxyapi.runbear.io/v1
+        base_url: ${OPENAI_BASE_URL}
         provider: openai-api
         api_mode: codex_responses
       delegation:

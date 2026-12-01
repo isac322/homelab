@@ -1,16 +1,16 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: cpa-gateway
+  name: model-gateway
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: cpa-gateway
+      app: model-gateway
   template:
     metadata:
       labels:
-        app: cpa-gateway
+        app: model-gateway
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -40,8 +40,13 @@ spec:
             - name: MODEL_UPSTREAM
               valueFrom:
                 secretKeyRef:
-                  name: cpa-gateway-upstream
+                  name: model-gateway-upstream
                   key: MODEL_UPSTREAM
+            - name: MODEL_PATH_PREFIX
+              valueFrom:
+                secretKeyRef:
+                  name: model-gateway-upstream
+                  key: MODEL_PATH_PREFIX
           ports:
             - name: http
               containerPort: 8317
@@ -80,7 +85,7 @@ spec:
                 - ALL
           volumeMounts:
             - name: upstream-key
-              mountPath: /run/cpa-gateway
+              mountPath: /run/model-gateway
               readOnly: true
             - name: config
               mountPath: /etc/caddy
@@ -90,14 +95,14 @@ spec:
       volumes:
         - name: upstream-key
           secret:
-            secretName: cpa-gateway-upstream
+            secretName: model-gateway-upstream
             items:
               - key: OPENAI_API_KEY
                 path: OPENAI_API_KEY
             defaultMode: 0440
         - name: config
           configMap:
-            name: cpa-gateway-config
+            name: model-gateway-config
             defaultMode: 0444
         - name: tmp
           emptyDir:

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createGatewayHandler } from "./cpa-gateway-worker.js";
+import { createGatewayHandler } from "./model-gateway-worker.js";
 
 const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
 const GITHUB_JWKS_URL = `${GITHUB_ISSUER}/.well-known/jwks`;
@@ -48,10 +48,10 @@ async function signJwt({ header, payload, privateKey }) {
 
 function makeBaseEnv(overrides = {}) {
   return {
-    OIDC_AUDIENCE: "https://cpa-gw.bhyoo.com",
+    OIDC_AUDIENCE: "https://model-gw.bhyoo.com",
     ALLOWED_OWNER_ID: "4602209",
     ALLOWED_REPOS: "isac322/flareway,isac322/homelab",
-    ORIGIN_BASE_URL: "https://cpa-origin.bhyoo.com",
+    ORIGIN_BASE_URL: "https://model-origin.bhyoo.com",
     TOKEN_TTL_SECONDS: "2700",
     TOKEN_SIGNING_SECRET: "unit-test-hmac-signing-secret-0123456789abcdef",
     CF_ACCESS_CLIENT_ID: "cf-access-client-id-value",
@@ -63,7 +63,7 @@ function makeBaseEnv(overrides = {}) {
 function makeValidClaims(nowSec, overrides = {}) {
   return {
     iss: GITHUB_ISSUER,
-    aud: "https://cpa-gw.bhyoo.com",
+    aud: "https://model-gw.bhyoo.com",
     sub: "repo:isac322/flareway:ref:refs/heads/main",
     repository: "isac322/flareway",
     repository_owner_id: "4602209",
@@ -81,14 +81,14 @@ function makeExchangeRequest(subjectToken) {
     subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
     subject_token: subjectToken,
   });
-  return new Request("https://cpa-gw.bhyoo.com/oidc/v1/token", {
+  return new Request("https://model-gw.bhyoo.com/oidc/v1/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form.toString(),
   });
 }
 
-describe("cpa-gateway-worker", () => {
+describe("model-gateway-worker", () => {
   it("exchanges valid GitHub OIDC JWT and proxies /v1/models + /v1/responses SSE without leaking caller creds", async () => {
     let nowMs = 1_800_000_000_000;
     const { privateKey, publicJwk } = await generateSigningKeyPair("key-1");
@@ -104,13 +104,13 @@ describe("cpa-gateway-worker", () => {
           });
         }
         originCalls.push({ url, method: init.method, headers: new Headers(init.headers), body: init.body });
-        if (url === "https://cpa-origin.bhyoo.com/v1/models") {
+        if (url === "https://model-origin.bhyoo.com/v1/models") {
           return new Response(JSON.stringify({ object: "list", data: [{ id: "gpt-6.2-sol" }] }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
         }
-        if (url === "https://cpa-origin.bhyoo.com/v1/responses") {
+        if (url === "https://model-origin.bhyoo.com/v1/responses") {
           const stream = new ReadableStream({
             start(controller) {
               controller.enqueue(new TextEncoder().encode("data: {\"type\":\"response.completed\"}\n\n"));
@@ -143,7 +143,7 @@ describe("cpa-gateway-worker", () => {
     assert.equal(originCalls.length, 0);
 
     const modelsResp = await handler.fetch(
-      new Request("https://cpa-gw.bhyoo.com/v1/models", {
+      new Request("https://model-gw.bhyoo.com/v1/models", {
         method: "GET",
         headers: {
           Authorization: `Bearer ${tokenBody.access_token}`,
@@ -159,7 +159,7 @@ describe("cpa-gateway-worker", () => {
     assert.equal(modelsJson.data[0].id, "gpt-6.2-sol");
 
     const responsesResp = await handler.fetch(
-      new Request("https://cpa-gw.bhyoo.com/v1/responses", {
+      new Request("https://model-gw.bhyoo.com/v1/responses", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${tokenBody.access_token}`,
@@ -334,7 +334,7 @@ describe("cpa-gateway-worker", () => {
     const parts = token.split(".");
     const tamperedSig = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -2)}AA`;
     const tamperedResp = await handler.fetch(
-      new Request("https://cpa-gw.bhyoo.com/v1/models", {
+      new Request("https://model-gw.bhyoo.com/v1/models", {
         headers: { Authorization: `Bearer ${tamperedSig}` },
       }),
       env
@@ -343,7 +343,7 @@ describe("cpa-gateway-worker", () => {
 
     nowMs += 61_000;
     const expiredResp = await handler.fetch(
-      new Request("https://cpa-gw.bhyoo.com/v1/models", {
+      new Request("https://model-gw.bhyoo.com/v1/models", {
         headers: { Authorization: `Bearer ${token}` },
       }),
       env
@@ -376,34 +376,34 @@ describe("cpa-gateway-worker", () => {
     const { access_token: token } = await (await handler.fetch(makeExchangeRequest(jwt), env)).json();
 
     const blockedRequests = [
-      new Request("https://cpa-gw.bhyoo.com/v1/chat/completions", {
+      new Request("https://model-gw.bhyoo.com/v1/chat/completions", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: "{}",
       }),
-      new Request("https://cpa-gw.bhyoo.com/admin", {
+      new Request("https://model-gw.bhyoo.com/admin", {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
       }),
-      new Request("https://cpa-gw.bhyoo.com/v1/models/../admin", {
+      new Request("https://model-gw.bhyoo.com/v1/models/../admin", {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
       }),
       {
-        url: "https://cpa-gw.bhyoo.com/../v1/models",
+        url: "https://model-gw.bhyoo.com/../v1/models",
         method: "GET",
         headers: new Headers({ Authorization: `Bearer ${token}` }),
       },
       {
-        url: "https://cpa-gw.bhyoo.com/%2e%2e/v1/models",
+        url: "https://model-gw.bhyoo.com/%2e%2e/v1/models",
         method: "GET",
         headers: new Headers({ Authorization: `Bearer ${token}` }),
       },
-      new Request("https://cpa-gw.bhyoo.com/v1/models", {
+      new Request("https://model-gw.bhyoo.com/v1/models", {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       }),
-      new Request("https://cpa-gw.bhyoo.com/v1/models2", {
+      new Request("https://model-gw.bhyoo.com/v1/models2", {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
       }),

@@ -1,5 +1,5 @@
-# Reverse proxy forwarding authenticated LLM traffic from Cloudflare Access/Flareway
-# to cliproxyapi.runbear.io with the real upstream Bearer key injected per request.
+# Forwards authenticated model traffic from Cloudflare Access/Flareway to the
+# model provider with the real upstream Bearer key injected per request.
 {
 	admin off
 	auto_https off
@@ -23,9 +23,10 @@ http://:8317 {
 		path /v1/responses /v1/responses/* /v1/models /v1/models/*
 	}
 	handle @model {
+		rewrite * {$MODEL_PATH_PREFIX}{uri}
 		reverse_proxy {$MODEL_UPSTREAM} {
 			header_up Host {upstream_hostport}
-			header_up Authorization "Bearer {file./run/cpa-gateway/OPENAI_API_KEY}"
+			header_up Authorization "Bearer {file./run/model-gateway/OPENAI_API_KEY}"
 			header_up -Cookie
 			header_up -CF-Access-Client-Id
 			header_up -CF-Access-Client-Secret

@@ -155,9 +155,11 @@ moved {
   to   = tfe_variable.openai_api_key
 }
 
+# The backbone workspace variable is renamed in place; drop this block after
+# the next local apply of 0-configure-saas.
 moved {
-  from = tfe_variable.hermes_openai_proxy
-  to   = tfe_variable.openai_proxy
+  from = tfe_variable.openai_proxy
+  to   = tfe_variable.hermes_model_api
 }
 
 moved {
@@ -177,9 +179,9 @@ resource "tfe_variable" "openai_api_key" {
   }
 }
 
-resource "tfe_variable" "openai_proxy" {
-  key          = "openai_proxy"
-  value        = jsonencode(var.openai_proxy)
+resource "tfe_variable" "hermes_model_api" {
+  key          = "hermes_model_api"
+  value        = jsonencode(var.hermes_model_api)
   category     = "terraform"
   hcl          = true
   sensitive    = true

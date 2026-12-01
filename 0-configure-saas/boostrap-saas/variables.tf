@@ -106,7 +106,7 @@ variable "openai_api_key" {
   sensitive = true
 }
 
-variable "openai_proxy" {
+variable "hermes_model_api" {
   type = object({
     api_key  = string
     base_url = string

@@ -117,6 +117,11 @@ spec:
                 secretKeyRef:
                   name: issue-agent-model-proxy
                   key: MODEL_UPSTREAM
+            - name: MODEL_PATH_PREFIX
+              valueFrom:
+                secretKeyRef:
+                  name: issue-agent-model-proxy
+                  key: MODEL_PATH_PREFIX
           startupProbe:
             exec:
               command:

@@ -45,14 +45,14 @@ resource "aws_ssm_parameter" "hindsight_openai_api_key" {
 
 # --- Hermes agents ---
 
-resource "aws_ssm_parameter" "hermes_openai_proxy" {
-  count       = var.openai_proxy == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/proxy/cliproxyapi/hermes"
-  description = "Shared CLIProxyAPI credentials for Hermes agents"
+resource "aws_ssm_parameter" "hermes_model_api" {
+  count       = var.hermes_model_api == null ? 0 : 1
+  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/hermes/model-api"
+  description = "Model API credentials for Hermes agents"
   type        = "SecureString"
   value = jsonencode({
-    apiKey  = var.openai_proxy.api_key
-    baseUrl = var.openai_proxy.base_url
+    apiKey  = var.hermes_model_api.api_key
+    baseUrl = var.hermes_model_api.base_url
   })
 }
 
@@ -150,7 +150,7 @@ data "aws_iam_policy_document" "secret_read" {
       ],
       var.openai_api_key == null ? [] : [aws_ssm_parameter.hindsight_openai_api_key[0].arn],
       [aws_ssm_parameter.hindsight_api_key.arn],
-      var.openai_proxy == null ? [] : [aws_ssm_parameter.hermes_openai_proxy[0].arn],
+      var.hermes_model_api == null ? [] : [aws_ssm_parameter.hermes_model_api[0].arn],
       var.gemini_api_key == null ? [] : [aws_ssm_parameter.hermes_gemini_api_key[0].arn],
       var.grafana_telegram_chat_id == null ? [] : [aws_ssm_parameter.grafana_telegram_chat_id[0].arn],
       nonsensitive(var.github_app_private_key_ironeater != null) ? [aws_ssm_parameter.github_app_private_key_ironeater[0].arn] : [],
