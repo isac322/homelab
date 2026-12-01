@@ -60,6 +60,12 @@ resource "cloudflare_zero_trust_access_application" "model_origin" {
   domain                    = "model-origin.bhyoo.com"
   auto_redirect_to_identity = false
   app_launcher_visible      = false
+  # The previous origin host stays covered until its listener is gone; drop it
+  # with the moved blocks.
+  destinations = [
+    { type = "public", uri = "model-origin.bhyoo.com" },
+    { type = "public", uri = "cpa-origin.bhyoo.com" },
+  ]
 
   policies = [{
     id         = cloudflare_zero_trust_access_policy.model_gateway_allow_worker.id
