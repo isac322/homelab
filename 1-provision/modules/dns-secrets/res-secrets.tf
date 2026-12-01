@@ -97,20 +97,20 @@ resource "aws_ssm_parameter" "hermes_yjyou_telegram_token" {
   value       = var.hermes_yjyou_telegram_token
 }
 
-resource "aws_ssm_parameter" "github_app_private_key_ironeater" {
-  count       = nonsensitive(var.github_app_private_key_ironeater != null) ? 1 : 0
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/github-app/ironeater/private-key"
-  description = "Private key of the ironeater GitHub App (issue-agent)"
+resource "aws_ssm_parameter" "github_app_private_key_bulgasaribot" {
+  count       = nonsensitive(var.github_app_private_key_bulgasaribot != null) ? 1 : 0
+  name        = "/homelab/cluster/${var.k8s_cluster_name}/github-app/bulgasaribot/private-key"
+  description = "Private key of the bulgasaribot GitHub App (issue-agent)"
   type        = "SecureString"
-  value       = var.github_app_private_key_ironeater
+  value       = var.github_app_private_key_bulgasaribot
 }
 
-resource "aws_ssm_parameter" "github_app_private_key_ironeater_reviewer" {
-  count       = nonsensitive(var.github_app_private_key_ironeater_reviewer != null) ? 1 : 0
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/github-app/ironeater-reviewer/private-key"
-  description = "Private key of the ironeater-reviewer GitHub App (issue-agent PR reviews)"
+resource "aws_ssm_parameter" "github_app_private_key_haechibot" {
+  count       = nonsensitive(var.github_app_private_key_haechibot != null) ? 1 : 0
+  name        = "/homelab/cluster/${var.k8s_cluster_name}/github-app/haechibot/private-key"
+  description = "Private key of the haechibot GitHub App (issue-agent PR reviews)"
   type        = "SecureString"
-  value       = var.github_app_private_key_ironeater_reviewer
+  value       = var.github_app_private_key_haechibot
 }
 
 data "aws_region" "current" {}
@@ -145,8 +145,8 @@ data "aws_iam_policy_document" "secret_read" {
       [aws_ssm_parameter.hindsight_api_key.arn],
       var.hermes_model_api == null ? [] : [aws_ssm_parameter.hermes_model_api[0].arn],
       var.grafana_telegram_chat_id == null ? [] : [aws_ssm_parameter.grafana_telegram_chat_id[0].arn],
-      nonsensitive(var.github_app_private_key_ironeater != null) ? [aws_ssm_parameter.github_app_private_key_ironeater[0].arn] : [],
-      nonsensitive(var.github_app_private_key_ironeater_reviewer != null) ? [aws_ssm_parameter.github_app_private_key_ironeater_reviewer[0].arn] : [],
+      nonsensitive(var.github_app_private_key_bulgasaribot != null) ? [aws_ssm_parameter.github_app_private_key_bulgasaribot[0].arn] : [],
+      nonsensitive(var.github_app_private_key_haechibot != null) ? [aws_ssm_parameter.github_app_private_key_haechibot[0].arn] : [],
     )
   }
 }

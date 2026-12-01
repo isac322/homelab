@@ -453,7 +453,7 @@ docker buildx build --builder orbstack --platform linux/arm64 \
 
 n8n 관리자 이메일은 사용자 지정 `bhyoo@bhyoo.com`이다. 비밀번호는 암호학적으로 안전한 난수로 생성하여 Kubernetes Secret에 보관한다. 비밀번호·HAPI 접속 토큰·GitHub 자격증명은 채팅, 로그, 저장소, 이미지에 출력하거나 포함하지 않는다. 재시작 때 비밀번호를 재생성하거나 기존 계정을 임의로 초기화하지 않는다. 최종 운영 안내에는 로그인 주소와 Secret의 namespace·이름·키만 기록한다.
 
-GitHub App 이름은 `bulgasaribot`(작성)·`haechibot`(리뷰)이지만 인증 인프라 식별자는 바꾸지 않는다. Terraform Cloud 변수 `github_app_private_key_ironeater`/`github_app_private_key_ironeater_reviewer`, SSM `/homelab/cluster/backbone/github-app/ironeater/private-key`와 `…/ironeater-reviewer/private-key`, 연결된 Secret·ExternalSecret 이름은 git-crypt로 잠긴 Terraform apply가 필요하므로 예전 `ironeater*` 이름을 유지한다.
+GitHub App 이름은 `bulgasaribot`(작성)·`haechibot`(리뷰)이고, 인증 인프라 식별자도 같은 이름을 쓴다: Terraform Cloud 변수 `github_app_private_key_bulgasaribot`/`github_app_private_key_haechibot`, SSM `/homelab/cluster/backbone/github-app/bulgasaribot/private-key`와 `…/haechibot/private-key`.
 
 ### 승인된 초기 자원 예외
 

@@ -1,6 +1,11 @@
 import {
-  to = module.saas.tfe_variable.github_app_private_key_ironeater_reviewer
-  id = "bhyoo/homelab-backbone/var-BFVj7QKuHNrEPC6W"
+  to = module.saas.tfe_variable.github_app_private_key_bulgasaribot
+  id = "bhyoo/homelab-backbone/var-wQ7GMQe1eYsbu6uF"
+}
+
+import {
+  to = module.saas.tfe_variable.github_app_private_key_haechibot
+  id = "bhyoo/homelab-backbone/var-euAyxXFRf4ET8sNh"
 }
 
 import {

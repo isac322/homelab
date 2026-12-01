@@ -64,15 +64,15 @@ variable "hermes_yjyou_telegram_token" {
   sensitive = true
 }
 
-variable "github_app_private_key_ironeater" {
+variable "github_app_private_key_bulgasaribot" {
   type        = string
-  description = "Private key of the ironeater GitHub App (App ID 5063990) used by the issue-agent platform."
+  description = "Private key of the bulgasaribot GitHub App (App ID 5063990) used by the issue-agent platform."
   sensitive   = true
 }
 
-variable "github_app_private_key_ironeater_reviewer" {
+variable "github_app_private_key_haechibot" {
   type        = string
-  description = "Private key of the ironeater-reviewer GitHub App (App ID 5118831) that submits the issue-agent's pull request reviews."
+  description = "Private key of the haechibot GitHub App (App ID 5118831) that submits the issue-agent's pull request reviews."
   sensitive   = true
 }
 

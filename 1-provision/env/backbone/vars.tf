@@ -95,13 +95,13 @@ variable "hermes_yjyou_telegram_token" {
 }
 
 
-variable "github_app_private_key_ironeater" {
+variable "github_app_private_key_bulgasaribot" {
   type      = string
   sensitive = true
   default   = null
 }
 
-variable "github_app_private_key_ironeater_reviewer" {
+variable "github_app_private_key_haechibot" {
   type      = string
   sensitive = true
   default   = null

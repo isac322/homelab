@@ -144,12 +144,12 @@ variable "hermes_yjyou_telegram_token" {
   sensitive = true
 }
 
-variable "github_app_private_key_ironeater" {
+variable "github_app_private_key_bulgasaribot" {
   type      = string
   sensitive = true
 }
 
-variable "github_app_private_key_ironeater_reviewer" {
+variable "github_app_private_key_haechibot" {
   type      = string
   sensitive = true
 }
