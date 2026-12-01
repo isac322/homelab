@@ -6,8 +6,9 @@ resource "random_password" "hindsight_api_key" {
 }
 
 resource "aws_ssm_parameter" "hindsight_api_key" {
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/hindsight/api"
-  description = "Bearer token for the self-hosted Hindsight API and its authorized clients"
-  type        = "SecureString"
-  value       = random_password.hindsight_api_key.result
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/hindsight/api"
+  description      = "Bearer token for the self-hosted Hindsight API and its authorized clients"
+  type             = "SecureString"
+  value_wo         = random_password.hindsight_api_key.result
+  value_wo_version = parseint(substr(sha256(random_password.hindsight_api_key.result), 0, 12), 16)
 }
