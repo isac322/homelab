@@ -1,29 +1,35 @@
 variable "cloudflare_email" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 variable "cloudflare_global_api_key" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 variable "cloudflare_origin_ca_key" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "vultr_personal_access_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "postmark_account_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "openai_api_key" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "hermes_model_api" {
@@ -33,11 +39,13 @@ variable "hermes_model_api" {
     gemini_base_url = string
   })
   sensitive = true
+  ephemeral = true
 }
 
 variable "grafana_telegram_bot_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "grafana_telegram_chat_id" {
@@ -52,28 +60,33 @@ variable "grafana_telegram_chat_id" {
 variable "hermes_isacmes_telegram_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "hermes_isacmes_jay_telegram_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "hermes_yjyou_telegram_token" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "github_app_private_key_bulgasaribot" {
   type        = string
   description = "Private key of the bulgasaribot GitHub App (App ID 5063990) used by the issue-agent platform."
   sensitive   = true
+  ephemeral   = true
 }
 
 variable "github_app_private_key_haechibot" {
   type        = string
   description = "Private key of the haechibot GitHub App (App ID 5118831) that submits the issue-agent's pull request reviews."
   sensitive   = true
+  ephemeral   = true
 }
 
 variable "github_personal_access_token" {
@@ -86,4 +99,5 @@ variable "github_personal_access_token" {
     Metadata Read is granted automatically; no Contents, Actions, or Workflows Write permission is required.
   EOT
   sensitive   = true
+  ephemeral   = true
 }

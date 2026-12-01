@@ -154,7 +154,10 @@ resource "aws_ssm_parameter" "cloudflare_origin_ca_key" {
   name        = "/homelab/shared/cloudflare/token/origin-ca"
   description = "https://developers.cloudflare.com/fundamentals/api/get-started/ca-keys/#viewchange-your-origin-ca-keys"
   type        = "SecureString"
-  value       = var.cloudflare_origin_ca_key
+  value_wo    = var.cloudflare_origin_ca_key
+  # Terraform cannot see a write-only value change. Bump this after
+  # rotating cloudflare_origin_ca_key so the new value is written.
+  value_wo_version = 1
 }
 
 

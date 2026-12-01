@@ -10,7 +10,7 @@ resource "tfe_workspace" "backbone" {
   description         = "backbone cluster of homelab"
   organization        = tfe_organization.this.name
   speculative_enabled = false
-  terraform_version   = "1.17.1"
+  terraform_version   = "1.17.2"
   project_id          = tfe_project.homelab.id
 }
 
@@ -95,7 +95,7 @@ resource "tfe_workspace_variable_set" "cf_to_vultr" {
 }
 resource "tfe_variable" "cf_token_generator" {
   key             = "cloudflare_token_for_token_issuing"
-  value           = cloudflare_api_token.homelab_api_token_create.value
+  value_wo        = cloudflare_api_token.homelab_api_token_create.value
   category        = "terraform"
   sensitive       = true
   variable_set_id = tfe_variable_set.cloudflare.id
@@ -132,7 +132,7 @@ resource "tfe_workspace_variable_set" "vultr_pat_to_vultr" {
 }
 resource "tfe_variable" "vultr_pat" {
   key             = "vultr_pat"
-  value           = var.vultr_personal_access_token
+  value_wo        = var.vultr_personal_access_token
   category        = "terraform"
   sensitive       = true
   variable_set_id = tfe_variable_set.vultr.id
@@ -142,7 +142,7 @@ resource "tfe_variable" "vultr_pat" {
 
 resource "tfe_variable" "postmark_account_token" {
   key          = "postmark_account_token"
-  value        = var.postmark_account_token
+  value_wo     = var.postmark_account_token
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
@@ -157,7 +157,7 @@ moved {
 
 resource "tfe_variable" "openai_api_key" {
   key          = "openai_api_key"
-  value        = var.openai_api_key
+  value_wo     = var.openai_api_key
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
@@ -169,7 +169,7 @@ resource "tfe_variable" "openai_api_key" {
 
 resource "tfe_variable" "hermes_model_api" {
   key          = "hermes_model_api"
-  value        = jsonencode(var.hermes_model_api)
+  value_wo     = jsonencode(var.hermes_model_api)
   category     = "terraform"
   hcl          = true
   sensitive    = true
@@ -182,7 +182,7 @@ resource "tfe_variable" "hermes_model_api" {
 
 resource "tfe_variable" "grafana_telegram_bot_token" {
   key          = "grafana_telegram_bot_token"
-  value        = var.grafana_telegram_bot_token
+  value_wo     = var.grafana_telegram_bot_token
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
@@ -197,7 +197,7 @@ resource "tfe_variable" "grafana_telegram_chat_id" {
 
 resource "tfe_variable" "hermes_isacmes_telegram_token" {
   key          = "hermes_isacmes_telegram_token"
-  value        = var.hermes_isacmes_telegram_token
+  value_wo     = var.hermes_isacmes_telegram_token
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
@@ -205,7 +205,7 @@ resource "tfe_variable" "hermes_isacmes_telegram_token" {
 
 resource "tfe_variable" "hermes_isacmes_jay_telegram_token" {
   key          = "hermes_isacmes_jay_telegram_token"
-  value        = var.hermes_isacmes_jay_telegram_token
+  value_wo     = var.hermes_isacmes_jay_telegram_token
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
@@ -213,7 +213,7 @@ resource "tfe_variable" "hermes_isacmes_jay_telegram_token" {
 
 resource "tfe_variable" "hermes_yjyou_telegram_token" {
   key          = "hermes_yjyou_telegram_token"
-  value        = var.hermes_yjyou_telegram_token
+  value_wo     = var.hermes_yjyou_telegram_token
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
@@ -221,7 +221,7 @@ resource "tfe_variable" "hermes_yjyou_telegram_token" {
 
 resource "tfe_variable" "github_app_private_key_bulgasaribot" {
   key          = "github_app_private_key_bulgasaribot"
-  value        = var.github_app_private_key_bulgasaribot
+  value_wo     = var.github_app_private_key_bulgasaribot
   description  = "Private key of the bulgasaribot GitHub App (issue-agent)"
   category     = "terraform"
   sensitive    = true
@@ -230,7 +230,7 @@ resource "tfe_variable" "github_app_private_key_bulgasaribot" {
 
 resource "tfe_variable" "github_app_private_key_haechibot" {
   key          = "github_app_private_key_haechibot"
-  value        = var.github_app_private_key_haechibot
+  value_wo     = var.github_app_private_key_haechibot
   description  = "Private key of the haechibot GitHub App (issue-agent PR reviews)"
   category     = "terraform"
   sensitive    = true
@@ -239,7 +239,7 @@ resource "tfe_variable" "github_app_private_key_haechibot" {
 
 resource "tfe_variable" "github_personal_access_token" {
   key          = "github_personal_access_token"
-  value        = var.github_personal_access_token
+  value_wo     = var.github_personal_access_token
   description  = "Fine-grained PAT for managing isac322/flareway repository settings and cloudflare-e2e Environment secrets"
   category     = "terraform"
   sensitive    = true
