@@ -155,13 +155,6 @@ moved {
   to   = tfe_variable.openai_api_key
 }
 
-# The backbone workspace variable is renamed in place; drop this block after
-# the next local apply of 0-configure-saas.
-moved {
-  from = tfe_variable.openai_proxy
-  to   = tfe_variable.hermes_model_api
-}
-
 moved {
   from = tfe_variable.hermes_gemini_api_key
   to   = tfe_variable.gemini_api_key
