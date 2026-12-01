@@ -117,6 +117,17 @@ let
   # no cgroup cap); K3s server RSS is held near GOMEMLIMIT (measured max +6%).
   # eviction-hard replaces kubelet's defaults, so the 5% disk thresholds repeat.
   kubeReservedMemory = lib.replaceStrings [ "GiB" "MiB" ] [ "Gi" "Mi" ] config.homelab.k3s.goMemLimit;
+  # ServiceAccount token issuers. The first one signs new tokens; every one
+  # listed is accepted. The public issuer serves its discovery document and
+  # JWKS from a Cloudflare Worker so AWS can trust ServiceAccount tokens
+  # (web identity) instead of a static access key. The in-cluster default stays
+  # listed so tokens issued under it remain valid.
+  # Rollout: add the public issuer second on every server, then move it first.
+  publicServiceAccountIssuer = "https://k8s-oidc-backbone.bhyoo.com";
+  serviceAccountIssuers = [
+    "https://kubernetes.default.svc.cluster.local"
+    publicServiceAccountIssuer
+  ];
   serverConfig =
     if server then
       ''
@@ -146,6 +157,7 @@ let
           - audit-log-maxsize=20
           - audit-log-compress=true
           - audit-log-mode=batch
+        ${lib.concatMapStringsSep "\n" (issuer: "  - service-account-issuer=${issuer}") serviceAccountIssuers}
         tls-san:
           - ${strip wg0Address}
           - ${hostConfig.wireguardEndpointHost}
