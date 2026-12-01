@@ -79,6 +79,7 @@ module "dns_secrets" {
   aws_iam_group_name_cf_origin_ca_cert_issuer = var.aws_iam_group_name_cf_origin_ca_cert_issuer
   openai_api_key                              = var.openai_api_key
   hermes_model_api                            = var.hermes_model_api
+  gemini_api_key                              = var.gemini_api_key
   grafana_telegram_bot_token                  = var.grafana_telegram_bot_token
   grafana_telegram_chat_id                    = var.grafana_telegram_chat_id
   hermes_isacmes_telegram_token               = var.hermes_isacmes_telegram_token

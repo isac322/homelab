@@ -155,6 +155,11 @@ moved {
   to   = tfe_variable.openai_api_key
 }
 
+moved {
+  from = tfe_variable.hermes_gemini_api_key
+  to   = tfe_variable.gemini_api_key
+}
+
 resource "tfe_variable" "openai_api_key" {
   key          = "openai_api_key"
   value        = var.openai_api_key
@@ -172,6 +177,18 @@ resource "tfe_variable" "hermes_model_api" {
   value        = jsonencode(var.hermes_model_api)
   category     = "terraform"
   hcl          = true
+  sensitive    = true
+  workspace_id = tfe_workspace.backbone.id
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "tfe_variable" "gemini_api_key" {
+  key          = "gemini_api_key"
+  value        = var.gemini_api_key
+  category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
 

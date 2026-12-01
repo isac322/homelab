@@ -115,6 +115,11 @@ variable "hermes_model_api" {
   sensitive = true
 }
 
+variable "gemini_api_key" {
+  type      = string
+  sensitive = true
+}
+
 variable "grafana_telegram_bot_token" {
   type      = string
   sensitive = true

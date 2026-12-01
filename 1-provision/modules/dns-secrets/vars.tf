@@ -32,6 +32,12 @@ variable "hermes_model_api" {
   default   = null
 }
 
+variable "gemini_api_key" {
+  type      = string
+  sensitive = true
+  default   = null
+}
+
 variable "grafana_telegram_bot_token" {
   type      = string
   sensitive = true
