@@ -38,21 +38,21 @@ provider "cloudflare" {
 module "saas" {
   source = "./boostrap-saas"
 
-  cloudflare_email                          = var.cloudflare_email
-  cloudflare_global_api_key                 = var.cloudflare_global_api_key
-  cloudflare_origin_ca_key                  = var.cloudflare_origin_ca_key
-  vultr_personal_access_token               = var.vultr_personal_access_token
-  postmark_account_token                    = var.postmark_account_token
-  openai_api_key                            = var.openai_api_key
-  hermes_model_api                          = var.hermes_model_api
-  grafana_telegram_bot_token                = var.grafana_telegram_bot_token
-  grafana_telegram_chat_id                  = var.grafana_telegram_chat_id
-  hermes_isacmes_telegram_token             = var.hermes_isacmes_telegram_token
-  hermes_isacmes_jay_telegram_token         = var.hermes_isacmes_jay_telegram_token
-  hermes_yjyou_telegram_token               = var.hermes_yjyou_telegram_token
-  github_app_private_key_ironeater          = var.github_app_private_key_ironeater
-  github_app_private_key_ironeater_reviewer = var.github_app_private_key_ironeater_reviewer
-  github_personal_access_token              = var.github_personal_access_token
+  cloudflare_email                    = var.cloudflare_email
+  cloudflare_global_api_key           = var.cloudflare_global_api_key
+  cloudflare_origin_ca_key            = var.cloudflare_origin_ca_key
+  vultr_personal_access_token         = var.vultr_personal_access_token
+  postmark_account_token              = var.postmark_account_token
+  openai_api_key                      = var.openai_api_key
+  hermes_model_api                    = var.hermes_model_api
+  grafana_telegram_bot_token          = var.grafana_telegram_bot_token
+  grafana_telegram_chat_id            = var.grafana_telegram_chat_id
+  hermes_isacmes_telegram_token       = var.hermes_isacmes_telegram_token
+  hermes_isacmes_jay_telegram_token   = var.hermes_isacmes_jay_telegram_token
+  hermes_yjyou_telegram_token         = var.hermes_yjyou_telegram_token
+  github_app_private_key_bulgasaribot = var.github_app_private_key_bulgasaribot
+  github_app_private_key_haechibot    = var.github_app_private_key_haechibot
+  github_personal_access_token        = var.github_personal_access_token
 
   aws_admin_account_id  = 825808295984
   aws_admin_family_name = "Yoo"
