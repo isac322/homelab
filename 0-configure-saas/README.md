@@ -39,11 +39,16 @@ and SSM only through write-only arguments (`value_wo`), so the committed
   Terraform (in the HCP Terraform UI) does not.
 - `aws_ssm_parameter.cloudflare_origin_ca_key` is written only when its
   `value_wo_version` changes. After rotating `cloudflare_origin_ca_key`,
-  increment `value_wo_version` in `boostrap-saas/resources-aws.tf`.
+  increment `value_wo_version` in `boostrap-saas/resources-aws.tf`. Bump it
+  in the same change as any other edit to that parameter (description, type),
+  because an update without a version change is sent without the value.
 
 `cloudflare_api_token.homelab_api_token_create` is the exception: the
 Cloudflare provider has no write-only token, so the token it creates is still
 stored in the state.
+
+Earlier commits of `terraform.tfstate` still contain the values that were in
+the state at the time; git-crypt protects them, but they stay in the history.
 
 ## Get credential
 
