@@ -31,15 +31,12 @@ provider "aws" {
 }
 
 provider "cloudflare" {
-  api_key = var.cloudflare_global_api_key
-  email   = var.cloudflare_email
+  api_token = var.cloudflare_bootstrap_api_token
 }
 
 module "saas" {
   source = "./boostrap-saas"
 
-  cloudflare_email                    = var.cloudflare_email
-  cloudflare_global_api_key           = var.cloudflare_global_api_key
   cloudflare_origin_ca_key            = var.cloudflare_origin_ca_key
   vultr_personal_access_token         = var.vultr_personal_access_token
   postmark_account_token              = var.postmark_account_token

@@ -1,19 +1,3 @@
-variable "cloudflare_email" {
-  type        = string
-  description = "email address of cloudflare-global-api-key"
-  sensitive   = true
-  ephemeral   = true
-}
-variable "cloudflare_global_api_key" {
-  type        = string
-  description = "https://developers.cloudflare.com/fundamentals/api/get-started/keys/"
-  sensitive   = true
-  ephemeral   = true
-  validation {
-    condition     = length(var.cloudflare_global_api_key) > 0
-    error_message = "requires non-zero cloudflare_global_api_key"
-  }
-}
 variable "cloudflare_origin_ca_key" {
   type        = string
   description = "https://developers.cloudflare.com/fundamentals/api/get-started/ca-keys/"
