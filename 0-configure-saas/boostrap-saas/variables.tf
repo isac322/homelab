@@ -108,8 +108,9 @@ variable "openai_api_key" {
 
 variable "hermes_model_api" {
   type = object({
-    api_key  = string
-    base_url = string
+    api_key         = string
+    base_url        = string
+    gemini_base_url = string
   })
   sensitive = true
 }

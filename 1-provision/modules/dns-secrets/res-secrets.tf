@@ -51,8 +51,9 @@ resource "aws_ssm_parameter" "hermes_model_api" {
   description = "Model API credentials for Hermes agents"
   type        = "SecureString"
   value = jsonencode({
-    apiKey  = var.hermes_model_api.api_key
-    baseUrl = var.hermes_model_api.base_url
+    apiKey        = var.hermes_model_api.api_key
+    baseUrl       = var.hermes_model_api.base_url
+    geminiBaseUrl = var.hermes_model_api.gemini_base_url
   })
 }
 

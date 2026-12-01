@@ -201,6 +201,34 @@ spec:
           readOnly: true
         - name: hermes-patched-files
           mountPath: /patched
+    - name: patch-gemini-native-proxy
+      image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+      command:
+        - /opt/hermes/.venv/bin/python
+        - /patch/patch.py
+        - /opt/hermes/agent/gemini_native_adapter.py
+        - /patched/gemini_native_adapter.py
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        readOnlyRootFilesystem: true
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 64Mi
+      volumeMounts:
+        - name: hermes-gemini-native-proxy-patch
+          mountPath: /patch
+          readOnly: true
+        - name: hermes-patched-files
+          mountPath: /patched
     - name: prepare-camofox-home
       image: ghcr.io/jo-inc/camofox-browser:1.19.0@sha256:49f8e02f9fb0e191b406845482745efc72f835db06789e3a34e77a6ff1497046
       command:
@@ -248,6 +276,9 @@ spec:
     - name: hermes-native-web-search-patch
       configMap:
         name: hermes-native-web-search-patch
+    - name: hermes-gemini-native-proxy-patch
+      configMap:
+        name: hermes-gemini-native-proxy-patch
     - name: camofox-runtime
       configMap:
         name: camofox-runtime
@@ -288,6 +319,10 @@ spec:
     - name: hermes-patched-files
       mountPath: /opt/hermes/.venv/lib/python3.14/site-packages/pvc_user_site.pth
       subPath: pvc_user_site.pth
+      readOnly: true
+    - name: hermes-patched-files
+      mountPath: /opt/hermes/agent/gemini_native_adapter.py
+      subPath: gemini_native_adapter.py
       readOnly: true
   sidecars:
     - name: camofox
@@ -430,7 +465,7 @@ spec:
                 model: gpt-6.2-sol
                 reasoning_effort: medium
               - provider: gemini
-                model: gemini-3.8-flash
+                model: gemini-3.8-flash-tiered
             aggregator:
               provider: openai-api
               model: gpt-6.2-astra
@@ -497,7 +532,7 @@ spec:
       auxiliary:
         vision:
           provider: gemini
-          model: gemini-3.8-flash
+          model: gemini-3.8-flash-tiered
         compression:
           provider: main
           model: gpt-6.2-sol
@@ -561,7 +596,7 @@ spec:
           model: gemini-3.5-flash-lite
         assertion_extraction:
           provider: gemini
-          model: gemini-3.8-flash
+          model: gemini-3.8-flash-tiered
         selective_evidence_selector:
           provider: main
           model: gpt-6-luna
@@ -642,7 +677,17 @@ spec:
       valueFrom:
         secretKeyRef:
           name: isacmes-credentials
-          key: geminiApiKey
+          key: apiKey
+    - name: GEMINI_BASE_URL
+      valueFrom:
+        secretKeyRef:
+          name: isacmes-credentials
+          key: geminiBaseUrl
+    - name: HERMES_GEMINI_NATIVE_BASE_URLS
+      valueFrom:
+        secretKeyRef:
+          name: isacmes-credentials
+          key: geminiBaseUrl
     - name: HERMES_OPENAI_NATIVE_WEB_SEARCH
       value: "true"
     - name: HERMES_API_CALL_STALE_TIMEOUT
