@@ -48,8 +48,8 @@ provider "cloudflare" {
   api_token = module.dns_secrets.flareway_e2e.api_token
 }
 provider "cloudflare" {
-  alias     = "cpa_gateway"
-  api_token = module.dns_secrets.cpa_gateway_tf.api_token
+  alias     = "model_gateway"
+  api_token = module.dns_secrets.model_gateway_tf.api_token
 }
 provider "github" {
   owner = "isac322"
@@ -78,7 +78,7 @@ module "dns_secrets" {
   cloudflare_main_zone_id                     = var.cloudflare_main_zone_id
   aws_iam_group_name_cf_origin_ca_cert_issuer = var.aws_iam_group_name_cf_origin_ca_cert_issuer
   openai_api_key                              = var.openai_api_key
-  openai_proxy                                = var.openai_proxy
+  hermes_model_api                            = var.hermes_model_api
   gemini_api_key                              = var.gemini_api_key
   grafana_telegram_bot_token                  = var.grafana_telegram_bot_token
   grafana_telegram_chat_id                    = var.grafana_telegram_chat_id

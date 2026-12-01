@@ -156,11 +156,6 @@ moved {
 }
 
 moved {
-  from = tfe_variable.hermes_openai_proxy
-  to   = tfe_variable.openai_proxy
-}
-
-moved {
   from = tfe_variable.hermes_gemini_api_key
   to   = tfe_variable.gemini_api_key
 }
@@ -177,9 +172,9 @@ resource "tfe_variable" "openai_api_key" {
   }
 }
 
-resource "tfe_variable" "openai_proxy" {
-  key          = "openai_proxy"
-  value        = jsonencode(var.openai_proxy)
+resource "tfe_variable" "hermes_model_api" {
+  key          = "hermes_model_api"
+  value        = jsonencode(var.hermes_model_api)
   category     = "terraform"
   hcl          = true
   sensitive    = true

@@ -1,10 +1,10 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: cpa-gateway
+  name: model-gateway
 spec:
   selector:
-    app: cpa-gateway
+    app: model-gateway
   ports:
     - name: http
       port: 8317

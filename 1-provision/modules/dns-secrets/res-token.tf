@@ -133,8 +133,14 @@ resource "cloudflare_api_token" "flareway_e2e" {
   }
 }
 
-resource "cloudflare_api_token" "cpa_gateway_tf" {
-  name = "${var.k8s_cluster_name}_cpa_gateway_tf"
+# Renamed in place; drop this block after the next apply.
+moved {
+  from = cloudflare_api_token.cpa_gateway_tf
+  to   = cloudflare_api_token.model_gateway_tf
+}
+
+resource "cloudflare_api_token" "model_gateway_tf" {
+  name = "${var.k8s_cluster_name}_model_gateway_tf"
 
   policies = [
     {

@@ -35,6 +35,7 @@ http://127.0.0.1:8317 {
 		path /v1/responses /v1/responses/* /v1/models /v1/models/* /v1/memories /v1/memories/* /backend-api/codex/responses /backend-api/codex/responses/* /backend-api/codex/alpha/search
 	}
 	handle @model {
+		rewrite * {$MODEL_PATH_PREFIX}{uri}
 		reverse_proxy {$MODEL_UPSTREAM} {
 			header_up Host {upstream_hostport}
 			header_up Authorization "Bearer {file./run/issue-agent/model-proxy/OPENAI_API_KEY}"

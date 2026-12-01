@@ -1,16 +1,16 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: cpa-gateway
+  name: model-gateway
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
   destination:
     name: backbone
-    namespace: cpa-gateway
+    namespace: model-gateway
   project: issue-agent
   source:
-    path: apps/objects/cpa-gateway
+    path: apps/objects/model-gateway
     repoURL: https://github.com/isac322/homelab.git
     targetRevision: HEAD
   syncPolicy:
