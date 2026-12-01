@@ -1,15 +1,14 @@
 clusterSecretStore:
   aws:
     region: ap-northeast-2
+    # Web identity: ESO mints a token for this ServiceAccount (audience
+    # sts.amazonaws.com) and assumes the role in its eks.amazonaws.com/role-arn
+    # annotation. See values/external-secrets/backbone.yaml and
+    # 1-provision/env/backbone/res-k8s-oidc.tf.
     auth:
-      secretRef:
-        accessKeyIDSecretRef:
-          key: id
-          name: external-secrets-cluster-store-aws
-          namespace: kube-system
-        secretAccessKeySecretRef:
-          key: secret
-          name: external-secrets-cluster-store-aws
+      jwt:
+        serviceAccountRef:
+          name: external-secrets-aws
           namespace: kube-system
 
 clusterExternalSecret:
