@@ -158,7 +158,6 @@ let
           - audit-log-compress=true
           - audit-log-mode=batch
         ${lib.concatMapStringsSep "\n" (issuer: "  - service-account-issuer=${issuer}") serviceAccountIssuers}
-          - service-account-jwks-uri=${publicServiceAccountIssuer}/openid/v1/jwks
         tls-san:
           - ${strip wg0Address}
           - ${hostConfig.wireguardEndpointHost}
