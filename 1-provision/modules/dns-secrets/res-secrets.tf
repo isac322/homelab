@@ -1,29 +1,68 @@
+# SecureString parameters use the write-only `value_wo`, so the secret is sent
+# to SSM but never stored in this workspace's state.
+#
+# `value_wo_version` is derived from the SHA-256 of the description and the
+# value, so rotating a value or editing a description triggers the write and
+# only a one-way hash reaches the state. The description must be part of it:
+# AWS provider 6.74 sends an empty value for any non-tag update that does not
+# change `value_wo_version`, and SSM rejects it
+# (hashicorp/terraform-provider-aws#50182). Keep each description in
+# `local.secure_parameter_descriptions` so both arguments read the same text.
+# The `+ 1` keeps the version non-zero, which the provider treats as unset.
+locals {
+  hermes_model_api_json = var.hermes_model_api == null ? null : jsonencode({
+    apiKey        = var.hermes_model_api.api_key
+    baseUrl       = var.hermes_model_api.base_url
+    geminiBaseUrl = var.hermes_model_api.gemini_base_url
+  })
+
+  secure_parameter_descriptions = {
+    cf_api_token_for_external_dns               = "Cloudflare API token for external-dns"
+    cf_api_token_for_cert_manager_dns_challenge = "Cloudflare API token for dns-challenge of cert-manager"
+    cf_api_token_for_flareway                   = "Cloudflare API token for Flareway public ingress"
+    postmark_smtp_token_for_immich              = "Postmark SMTP token for Immich"
+    hindsight_api_key                           = "Bearer token for the self-hosted Hindsight API and its authorized clients"
+    hindsight_openai_api_key                    = "OpenAI API key for Hindsight's LLM and embeddings"
+    hermes_model_api                            = "Model API credentials for Hermes agents"
+    grafana_telegram_bot_token                  = "Telegram bot token for Grafana-managed alerts"
+    hermes_isacmes_telegram_token               = "Telegram bot token for the Isacmes Hermes instance"
+    hermes_isacmes_jay_telegram_token           = "Telegram bot token for the Isacmes Jay Hermes instance"
+    hermes_yjyou_telegram_token                 = "Telegram bot token for the Yjyou Hermes instance"
+    github_app_private_key_bulgasaribot         = "Private key of the bulgasaribot GitHub App (issue-agent)"
+    github_app_private_key_haechibot            = "Private key of the haechibot GitHub App (issue-agent PR reviews)"
+  }
+}
+
 resource "aws_ssm_parameter" "cf_api_token_for_external_dns" {
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/cloudflare/external-dns"
-  description = "Cloudflare API token for external-dns"
-  type        = "SecureString"
-  value       = cloudflare_api_token.k8s_external_dns.value
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/cloudflare/external-dns"
+  description      = local.secure_parameter_descriptions.cf_api_token_for_external_dns
+  type             = "SecureString"
+  value_wo         = cloudflare_api_token.k8s_external_dns.value
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.cf_api_token_for_external_dns}\n${cloudflare_api_token.k8s_external_dns.value}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "cf_api_token_for_cert_manager_dns_challenge" {
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/cloudflare/cert-manager-dns-challenge"
-  description = "Cloudflare API token for dns-challenge of cert-manager"
-  type        = "SecureString"
-  value       = cloudflare_api_token.k8s_cert_manager_dns_challenge.value
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/cloudflare/cert-manager-dns-challenge"
+  description      = local.secure_parameter_descriptions.cf_api_token_for_cert_manager_dns_challenge
+  type             = "SecureString"
+  value_wo         = cloudflare_api_token.k8s_cert_manager_dns_challenge.value
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.cf_api_token_for_cert_manager_dns_challenge}\n${cloudflare_api_token.k8s_cert_manager_dns_challenge.value}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "cf_api_token_for_flareway" {
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/cloudflare/flareway"
-  description = "Cloudflare API token for Flareway public ingress"
-  type        = "SecureString"
-  value       = cloudflare_api_token.k8s_flareway.value
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/cloudflare/flareway"
+  description      = local.secure_parameter_descriptions.cf_api_token_for_flareway
+  type             = "SecureString"
+  value_wo         = cloudflare_api_token.k8s_flareway.value
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.cf_api_token_for_flareway}\n${cloudflare_api_token.k8s_flareway.value}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "postmark_smtp_token_for_immich" {
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/postmark/immich-smtp"
-  description = "Postmark SMTP token for Immich"
-  type        = "SecureString"
-  value       = one(postmark_server.immich.api_tokens)
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/postmark/immich-smtp"
+  description      = local.secure_parameter_descriptions.postmark_smtp_token_for_immich
+  type             = "SecureString"
+  value_wo         = one(postmark_server.immich.api_tokens)
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.postmark_smtp_token_for_immich}\n${one(postmark_server.immich.api_tokens)}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "cf_account_id" {
@@ -36,33 +75,32 @@ resource "aws_ssm_parameter" "cf_account_id" {
 # --- Hindsight agent memory server ---
 
 resource "aws_ssm_parameter" "hindsight_openai_api_key" {
-  count       = var.openai_api_key == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/openai/hindsight-embeddings"
-  description = "OpenAI API key for Hindsight's LLM and embeddings"
-  type        = "SecureString"
-  value       = var.openai_api_key
+  count            = var.openai_api_key == null ? 0 : 1
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/openai/hindsight-embeddings"
+  description      = local.secure_parameter_descriptions.hindsight_openai_api_key
+  type             = "SecureString"
+  value_wo         = var.openai_api_key
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.hindsight_openai_api_key}\n${var.openai_api_key}"), 0, 12), 16) + 1
 }
 
 # --- Hermes agents ---
 
 resource "aws_ssm_parameter" "hermes_model_api" {
-  count       = var.hermes_model_api == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/hermes/model-api"
-  description = "Model API credentials for Hermes agents"
-  type        = "SecureString"
-  value = jsonencode({
-    apiKey        = var.hermes_model_api.api_key
-    baseUrl       = var.hermes_model_api.base_url
-    geminiBaseUrl = var.hermes_model_api.gemini_base_url
-  })
+  count            = var.hermes_model_api == null ? 0 : 1
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/hermes/model-api"
+  description      = local.secure_parameter_descriptions.hermes_model_api
+  type             = "SecureString"
+  value_wo         = local.hermes_model_api_json
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.hermes_model_api}\n${local.hermes_model_api_json}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "grafana_telegram_bot_token" {
-  count       = var.grafana_telegram_bot_token == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/grafana"
-  description = "Telegram bot token for Grafana-managed alerts"
-  type        = "SecureString"
-  value       = var.grafana_telegram_bot_token
+  count            = var.grafana_telegram_bot_token == null ? 0 : 1
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/grafana"
+  description      = local.secure_parameter_descriptions.grafana_telegram_bot_token
+  type             = "SecureString"
+  value_wo         = var.grafana_telegram_bot_token
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.grafana_telegram_bot_token}\n${var.grafana_telegram_bot_token}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "grafana_telegram_chat_id" {
@@ -74,43 +112,48 @@ resource "aws_ssm_parameter" "grafana_telegram_chat_id" {
 }
 
 resource "aws_ssm_parameter" "hermes_isacmes_telegram_token" {
-  count       = var.hermes_isacmes_telegram_token == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/isacmes"
-  description = "Telegram bot token for the Isacmes Hermes instance"
-  type        = "SecureString"
-  value       = var.hermes_isacmes_telegram_token
+  count            = var.hermes_isacmes_telegram_token == null ? 0 : 1
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/isacmes"
+  description      = local.secure_parameter_descriptions.hermes_isacmes_telegram_token
+  type             = "SecureString"
+  value_wo         = var.hermes_isacmes_telegram_token
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.hermes_isacmes_telegram_token}\n${var.hermes_isacmes_telegram_token}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "hermes_isacmes_jay_telegram_token" {
-  count       = var.hermes_isacmes_jay_telegram_token == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/isacmes-jay"
-  description = "Telegram bot token for the Isacmes Jay Hermes instance"
-  type        = "SecureString"
-  value       = var.hermes_isacmes_jay_telegram_token
+  count            = var.hermes_isacmes_jay_telegram_token == null ? 0 : 1
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/isacmes-jay"
+  description      = local.secure_parameter_descriptions.hermes_isacmes_jay_telegram_token
+  type             = "SecureString"
+  value_wo         = var.hermes_isacmes_jay_telegram_token
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.hermes_isacmes_jay_telegram_token}\n${var.hermes_isacmes_jay_telegram_token}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "hermes_yjyou_telegram_token" {
-  count       = var.hermes_yjyou_telegram_token == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/yjyou"
-  description = "Telegram bot token for the Yjyou Hermes instance"
-  type        = "SecureString"
-  value       = var.hermes_yjyou_telegram_token
+  count            = var.hermes_yjyou_telegram_token == null ? 0 : 1
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/telegram/yjyou"
+  description      = local.secure_parameter_descriptions.hermes_yjyou_telegram_token
+  type             = "SecureString"
+  value_wo         = var.hermes_yjyou_telegram_token
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.hermes_yjyou_telegram_token}\n${var.hermes_yjyou_telegram_token}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "github_app_private_key_bulgasaribot" {
-  count       = nonsensitive(var.github_app_private_key_bulgasaribot != null) ? 1 : 0
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/github-app/bulgasaribot/private-key"
-  description = "Private key of the bulgasaribot GitHub App (issue-agent)"
-  type        = "SecureString"
-  value       = var.github_app_private_key_bulgasaribot
+  count            = nonsensitive(var.github_app_private_key_bulgasaribot != null) ? 1 : 0
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/github-app/bulgasaribot/private-key"
+  description      = local.secure_parameter_descriptions.github_app_private_key_bulgasaribot
+  type             = "SecureString"
+  value_wo         = var.github_app_private_key_bulgasaribot
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.github_app_private_key_bulgasaribot}\n${var.github_app_private_key_bulgasaribot}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "github_app_private_key_haechibot" {
-  count       = nonsensitive(var.github_app_private_key_haechibot != null) ? 1 : 0
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/github-app/haechibot/private-key"
-  description = "Private key of the haechibot GitHub App (issue-agent PR reviews)"
-  type        = "SecureString"
-  value       = var.github_app_private_key_haechibot
+  count            = nonsensitive(var.github_app_private_key_haechibot != null) ? 1 : 0
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/github-app/haechibot/private-key"
+  description      = local.secure_parameter_descriptions.github_app_private_key_haechibot
+  type             = "SecureString"
+  value_wo         = var.github_app_private_key_haechibot
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.github_app_private_key_haechibot}\n${var.github_app_private_key_haechibot}"), 0, 12), 16) + 1
 }
 
 data "aws_region" "current" {}
