@@ -51,6 +51,10 @@ provider "cloudflare" {
   alias     = "model_gateway"
   api_token = module.dns_secrets.model_gateway_tf.api_token
 }
+provider "cloudflare" {
+  alias     = "k8s_oidc"
+  api_token = module.dns_secrets.k8s_oidc_tf.api_token
+}
 provider "github" {
   owner = "isac322"
   token = var.github_personal_access_token
