@@ -16,17 +16,22 @@ The `homelab-backbone` workspace also needs a fine-grained GitHub PAT:
 github_personal_access_token = "<fine-grained PAT>"
 ```
 
-Create it under the `isac322` resource owner, select only
-`isac322/flareway`, and grant these repository permissions:
+Create it under the `isac322` resource owner, select only the repositories
+the backbone workspace manages (`isac322/flareway`, `isac322/krema`,
+`isac322/pillar-csi`, `isac322/cc-lb`, `isac322/kwin-mcp`), and grant these
+repository permissions:
 
 - `Administration`: Read and write
 - `Environments`: Read and write
+- `Pages`: Read and write
+- `Variables`: Read and write
 
 GitHub grants `Metadata: Read` automatically. `Contents`, `Actions`, and
 `Workflows` write permissions are not required. The bootstrap configuration
 stores this value as the sensitive Terraform variable
 `github_personal_access_token` in the `bhyoo/homelab-backbone` HCP Terraform
-workspace.
+workspace. The existing token is "Terraform - homelab-backbone"; regenerate it
+(same repositories and permissions) instead of creating a new one.
 
 ## Secrets stay out of the state
 
