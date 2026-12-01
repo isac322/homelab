@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hermes-gemini-native-proxy-patch
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+data:
+  # Hermes sends Gemini requests to its native generateContent client only for
+  # generativelanguage.googleapis.com and Vertex express; any other base URL gets
+  # the OpenAI-compatible client. Our model API serves only the native Gemini
+  # surface, so base URLs listed in HERMES_GEMINI_NATIVE_BASE_URLS (comma-separated
+  # prefixes) are treated as native too. The init container fails if the upstream
+  # predicate changes, so an upgrade cannot drop the patch silently.
+  patch.py: |
+    from __future__ import annotations
+
+    import shutil
+    import sys
+    from pathlib import Path
+
+    OLD = (
+        '    return "generativelanguage.googleapis.com" in normalized'
+        " or is_vertex_express_base_url(normalized)\n"
+    )
+    NEW = "\n".join(
+        (
+            '    if "generativelanguage.googleapis.com" in normalized or is_vertex_express_base_url(normalized):',
+            "        return True",
+            "    import os",
+            "",
+            "    prefixes = (",
+            '        p.strip().rstrip("/").lower()',
+            '        for p in os.getenv("HERMES_GEMINI_NATIVE_BASE_URLS", "").split(",")',
+            "    )",
+            '    return any(p and (normalized == p or normalized.startswith(p + "/")) for p in prefixes)',
+            "",
+        )
+    )
+
+    source = Path(sys.argv[1])
+    target = Path(sys.argv[2])
+    shutil.copyfile(source, target)
+    text = target.read_text()
+    count = text.count(OLD)
+    if count != 1:
+        raise RuntimeError(f"expected one native Gemini predicate, found {count}")
+    text = text.replace(OLD, NEW, 1)
+    target.write_text(text)
+    compile(text, str(target), "exec")
+    print("patched native Gemini base URL predicate")

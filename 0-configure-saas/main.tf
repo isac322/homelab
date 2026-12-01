@@ -45,7 +45,6 @@ module "saas" {
   postmark_account_token                    = var.postmark_account_token
   openai_api_key                            = var.openai_api_key
   hermes_model_api                          = var.hermes_model_api
-  gemini_api_key                            = var.gemini_api_key
   grafana_telegram_bot_token                = var.grafana_telegram_bot_token
   grafana_telegram_chat_id                  = var.grafana_telegram_chat_id
   hermes_isacmes_telegram_token             = var.hermes_isacmes_telegram_token

@@ -51,17 +51,10 @@ resource "aws_ssm_parameter" "hermes_model_api" {
   description = "Model API credentials for Hermes agents"
   type        = "SecureString"
   value = jsonencode({
-    apiKey  = var.hermes_model_api.api_key
-    baseUrl = var.hermes_model_api.base_url
+    apiKey        = var.hermes_model_api.api_key
+    baseUrl       = var.hermes_model_api.base_url
+    geminiBaseUrl = var.hermes_model_api.gemini_base_url
   })
-}
-
-resource "aws_ssm_parameter" "hermes_gemini_api_key" {
-  count       = var.gemini_api_key == null ? 0 : 1
-  name        = "/homelab/cluster/${var.k8s_cluster_name}/token/google/hermes"
-  description = "Shared direct Gemini API key for Hermes agents"
-  type        = "SecureString"
-  value       = var.gemini_api_key
 }
 
 resource "aws_ssm_parameter" "grafana_telegram_bot_token" {
@@ -151,7 +144,6 @@ data "aws_iam_policy_document" "secret_read" {
       var.openai_api_key == null ? [] : [aws_ssm_parameter.hindsight_openai_api_key[0].arn],
       [aws_ssm_parameter.hindsight_api_key.arn],
       var.hermes_model_api == null ? [] : [aws_ssm_parameter.hermes_model_api[0].arn],
-      var.gemini_api_key == null ? [] : [aws_ssm_parameter.hermes_gemini_api_key[0].arn],
       var.grafana_telegram_chat_id == null ? [] : [aws_ssm_parameter.grafana_telegram_chat_id[0].arn],
       nonsensitive(var.github_app_private_key_ironeater != null) ? [aws_ssm_parameter.github_app_private_key_ironeater[0].arn] : [],
       nonsensitive(var.github_app_private_key_ironeater_reviewer != null) ? [aws_ssm_parameter.github_app_private_key_ironeater_reviewer[0].arn] : [],
