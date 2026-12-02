@@ -185,6 +185,7 @@ REMOTE_PREFLIGHT
       "$previous" "$legacy" "$firewall_service" "$ssh_service" "$default_interface" "$interfaces" "$role" "$backend" "$preserve" "$manage_rules" "$k3s_binary_present" "$preserve_secrets"
     remote "$host" "$command" <<'REMOTE_ARM'
 set -eu
+umask 077
 base=/var/lib/homelab-host-rollback
 staging=$base/.staging
 dir=$base/current
@@ -215,6 +216,19 @@ if test "$PRESERVE_NAS_STATE" = true; then
   test -s "$staging/manifest.txt"
   test -s "$staging/manifest.sha256"
   test -s "$staging/manifest-remote"
+fi
+if test "$ROLE" = server && test "$K3S_STATE_PRESENT" = true; then
+  # K3s can rewrite these local files when server or agent tokens change.
+  # Keep the snapshot on the host and preserve symlinks and mtimes.
+  k3s_server=/var/lib/rancher/k3s/server
+  snapshot="$staging/k3s-server-bootstrap"
+  mkdir -p "$snapshot/cred"
+  printf '%s\n' cred/passwd token agent-token node-token > "$snapshot/paths"
+  while IFS= read -r path; do
+    if test -e "$k3s_server/$path" || test -L "$k3s_server/$path"; then
+      cp -a "$k3s_server/$path" "$snapshot/$path"
+    fi
+  done < "$snapshot/paths"
 fi
 mv "$staging" "$dir"
 chmod 0600 "$dir/etc-state.tar" "$dir/firewall-runtime.rules" "$dir/distro-packages.txt" "$dir/distro-packages-remove.txt"
@@ -247,6 +261,13 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
 umask 077
 dir=/var/lib/homelab-host-rollback/current
 stages="$dir/stages"
+exec >> "$dir/rollback.log" 2>&1
+# Starting a rollback consumes the watchdog. Manual retries can use the same stages.
+mkdir -p "$stages"
+if ! systemctl disable --now homelab-host-rollback.timer; then
+  echo "could not disable rollback timer; the attempt marker prevents rearming on boot" >&2
+fi
+printf 'rollback started %s\n' "$(date -u +%FT%TZ)"
 {
   IFS= read -r previous_generation
   IFS= read -r legacy_unit
@@ -271,8 +292,6 @@ if test -f "$dir/preserve-secrets"; then
 fi
 case "$preserve_secrets" in true|false) ;; *) exit 2 ;; esac
 if test "$preserve_nas_state" = true; then test "$manage_firewall_rules" = false; fi
-exec >> "$dir/rollback.log" 2>&1
-printf 'rollback started %s\n' "$(date -u +%FT%TZ)"
 verify_nas_manifest() {
   test -s "$dir/manifest.txt"
   test -s "$dir/manifest.sha256"
@@ -292,12 +311,12 @@ verify_nas_manifest() {
   rm -f "$current"
 }
 if test "$preserve_nas_state" = true; then verify_nas_manifest; fi
-mkdir -p "$stages"
-if systemctl is-active homelab-k3s.service >/dev/null 2>&1; then
-  systemctl stop homelab-k3s.service
+if ! test -e "$stages/system-manager-restored"; then
+  case "$(systemctl show -p LoadState --value homelab-k3s.service)" in
+    not-found) ;;
+    *) systemctl stop homelab-k3s.service ;;
+  esac
 fi
-test "$(systemctl is-active homelab-k3s.service 2>/dev/null || true)" != active
-systemctl disable homelab-k3s.service >/dev/null 2>&1 || true
 rm -f /run/homelab-k3s-firewall-reconcile.defer
 systemctl stop dev-zram0.swap systemd-zram-setup@zram0.service >/dev/null 2>&1 || true
 base=/var/lib/homelab-secrets
@@ -324,6 +343,20 @@ if ! test -e "$stages/secrets-restored"; then
 fi
 profile=/nix/var/nix/profiles/system-manager-profiles/system-manager
 if ! test -e "$stages/system-manager-restored"; then
+  if test "$role" = server && test "$k3s_state_present" = true; then
+    k3s_server=/var/lib/rancher/k3s/server
+    snapshot="$dir/k3s-server-bootstrap"
+    # Deletion restores baseline absence; copying retains the original mtime
+    # so K3s can reconcile cred/passwd against the live datastore.
+    while IFS= read -r path; do
+      destination="$k3s_server/$path"
+      rm -f -- "$destination"
+      if test -e "$snapshot/$path" || test -L "$snapshot/$path"; then
+        mkdir -p "${destination%/*}"
+        cp -a "$snapshot/$path" "$destination"
+      fi
+    done < "$snapshot/paths"
+  fi
   if test -n "$previous_generation"; then
     nix_env=$(command -v nix-env || true)
     test -n "$nix_env" || nix_env=/nix/var/nix/profiles/default/bin/nix-env
@@ -447,6 +480,7 @@ if test "$(timedatectl show -p NTPSynchronized --value)" = yes; then
 else
   echo "system clock did not synchronize within 90 seconds; continuing service recovery" >&2
 fi
+k3s_unit=$legacy_unit
 if test -n "$legacy_unit"; then
   if systemctl is-active homelab-k3s.service >/dev/null 2>&1; then
     systemctl disable --now homelab-k3s.service
@@ -454,9 +488,18 @@ if test -n "$legacy_unit"; then
   test "$(systemctl is-active homelab-k3s.service 2>/dev/null || true)" != active
   systemctl enable --now "$legacy_unit"
   test "$(systemctl is-active "$legacy_unit" 2>/dev/null || true)" = active
-elif test "$role" = server || test "$role" = agent; then
-  if systemctl cat homelab-k3s.service >/dev/null 2>&1; then
-    systemctl is-active homelab-k3s.service
+elif { test "$role" = server || test "$role" = agent; } && test -n "$previous_generation"; then
+  k3s_unit=homelab-k3s.service
+  # The previous generation and /etc snapshot own these links. Disabling
+  # the unit would remove them, including on a retry that skips both stages.
+  if ! systemctl is-enabled homelab-k3s.service; then
+    echo "homelab-k3s.service is not enabled after rollback; check the restored unit links" >&2
+    exit 1
+  fi
+  systemctl reset-failed homelab-k3s.service 2>/dev/null || true
+  if ! systemctl start homelab-k3s.service || ! systemctl is-active homelab-k3s.service; then
+    echo "homelab-k3s.service is not active after rollback; check its journal before retrying" >&2
+    exit 1
   fi
 fi
 if ! test -e "$stages/firewall-restored"; then
@@ -475,7 +518,7 @@ if ! test -e "$stages/firewall-restored"; then
     printf 'rollback failed while restoring the runtime firewall (exit %s)\n' "$rc" >&2
     exit "$rc"
   }
-  if test "$k3s_state_present" = true && grep -q 'CILIUM_' "$dir/firewall-runtime.rules"; then
+  if test -n "$k3s_unit" && test "$k3s_state_present" = true && grep -q 'CILIUM_' "$dir/firewall-runtime.rules"; then
     crictl=/usr/local/bin/crictl
     runtime_endpoint=unix:///run/k3s/containerd/containerd.sock
     test -x "$crictl"
@@ -615,15 +658,14 @@ for unit in systemd-networkd.service systemd-resolved.service systemd-timesyncd.
   systemctl is-active "$unit"
 done
 if test "$package_restore_blocked" = true; then
-  echo "legacy services restored, but distro package restore requires synchronized time; rollback remains armed" >&2
+  echo "legacy services restored, but distro package restore requires synchronized time; retry rollback after the clock synchronizes" >&2
   exit 1
 fi
 if test "$preserve_nas_state" = true; then verify_nas_manifest; fi
 if test "$wireguard_restore_failed" = true; then
-  echo "legacy services and firewall restored, but WireGuard runtime restoration failed; rollback remains armed" >&2
+  echo "legacy services and firewall restored, but WireGuard runtime restoration failed; retry rollback after checking WireGuard" >&2
   exit 1
 fi
-systemctl disable --now homelab-host-rollback.timer >/dev/null 2>&1 || true
 touch "$dir/restored"
 printf 'rollback completed %s\n' "$(date -u +%FT%TZ)"
 ROLLBACK
@@ -641,6 +683,7 @@ SERVICE
 cat > /etc/systemd/system/$service.timer <<'TIMER'
 [Unit]
 Description=Rollback an unaccepted homelab host activation
+ConditionPathExists=!/var/lib/homelab-host-rollback/current/stages
 
 [Timer]
 OnActiveSec=15min
