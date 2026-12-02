@@ -19,20 +19,30 @@ github_personal_access_token = "<fine-grained PAT>"
 Create it under the `isac322` resource owner, select only the repositories
 the backbone workspace manages (`isac322/flareway`, `isac322/krema`,
 `isac322/pillar-csi`, `isac322/cc-lb`, `isac322/kwin-mcp`,
-`isac322/herdr-veil`, `isac322/herdr-keep`), and grant these
+`isac322/herdr-veil`, `isac322/herdr-keep`, `isac322/homelab`), and grant these
 repository permissions:
 
 - `Administration`: Read and write
 - `Environments`: Read and write
 - `Pages`: Read and write
 - `Variables`: Read and write
+- `Secrets`: Read and write (required for the `isac322/homelab` secret import)
 
 GitHub grants `Metadata: Read` automatically. `Contents`, `Actions`, and
 `Workflows` write permissions are not required. The bootstrap configuration
 stores this value as the sensitive Terraform variable
 `github_personal_access_token` in the `bhyoo/homelab-backbone` HCP Terraform
-workspace. The existing token is "Terraform - homelab-backbone"; regenerate it
-(same repositories and permissions) instead of creating a new one.
+workspace. Update the existing "Terraform - homelab-backbone" token to cover
+the repositories and permissions above. If GitHub issues a replacement value,
+update the sensitive workspace variable before merging the import.
+
+### Rotating `CHART_GITHUB_TOKEN`
+
+Create a fine-grained PAT for `isac322/helm-charts` only, with `Contents: Read
+and write`. Run `gh secret set CHART_GITHUB_TOKEN --repo isac322/homelab` and
+paste the token at the prompt. Keep the token out of Terraform inputs and Git.
+If the secret is missing, restore it with this command before applying; a
+Terraform create would install only the placeholder.
 
 ## Secrets stay out of the state
 
