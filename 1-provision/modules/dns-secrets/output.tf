@@ -9,7 +9,7 @@ output "flareway_e2e" {
 
 output "model_gateway_tf" {
   value = {
-    api_token = cloudflare_api_token.model_gateway_tf.value
+    api_token = one(cloudflare_api_token.model_gateway_tf[*].value)
   }
   sensitive = true
 }

@@ -133,9 +133,16 @@ resource "cloudflare_api_token" "flareway_e2e" {
   }
 }
 
-# Model gateway manages the Worker and its custom domain. Cloudflare's
-# per-Worker roles cannot create Workers or manage custom domains.
+moved {
+  from = cloudflare_api_token.model_gateway_tf
+  to   = cloudflare_api_token.model_gateway_tf[0]
+}
+
+# Keep the current provider credential valid until bootstrap publishes its
+# replacement. The replacement needs no DNS Write grant.
 resource "cloudflare_api_token" "model_gateway_tf" {
+  count = var.retain_legacy_model_gateway_token ? 1 : 0
+
   name = "${var.k8s_cluster_name}_model_gateway_tf"
 
   policies = [
@@ -155,7 +162,7 @@ resource "cloudflare_api_token" "model_gateway_tf" {
       effect = "allow"
       permission_groups = [
         { id = local.zone_permission_groups["Zone Read"] },
-        { id = local.zone_permission_groups["Workers Routes Write"] },
+        { id = local.zone_permission_groups["DNS Write"] },
       ]
       resources = jsonencode({
         "com.cloudflare.api.account.zone.${var.cloudflare_main_zone_id}" = "*"

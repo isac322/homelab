@@ -53,9 +53,8 @@ write-only value, so changing a value in `.tfvars` still shows up as an update
 in the plan. A value changed outside Terraform (in the HCP Terraform UI) does
 not.
 
-Terraform stores the values of `cloudflare_api_token.homelab_api_token_create`
-and `cloudflare_api_token.vultr_dns` in the encrypted state. The Cloudflare
-provider does not expose write-only token values.
+Terraform stores the Cloudflare token values it creates in the encrypted
+state. The Cloudflare provider does not expose write-only token values.
 
 Earlier commits of `terraform.tfstate` still contain the values that were in
 the state at the time; git-crypt protects them, but they stay in the history.
@@ -127,7 +126,13 @@ now supplies a zone-scoped DNS token instead of the backbone issuer token.
    Let any in-flight runs finish first. The workspace values take precedence
    over the non-priority set. Check that a Vultr plan can still read its zone
    and node records. The next full bootstrap apply detaches the old set.
-4. For the first full bootstrap apply and every later rotation, plan and
+4. Stage the replacement model gateway credential with a targeted bootstrap
+   plan and apply for `module.saas.tfe_variable.model_gateway_cf_token`.
+   The next backbone plan must read the existing model gateway resources
+   using that credential and plan to revoke the old token. Apply only after
+   those reads succeed. Until bootstrap publishes the replacement, the
+   previous token remains active and its scope does not change.
+5. For the first full bootstrap apply and every later rotation, plan and
    apply with `-replace=module.saas.cloudflare_api_token.homelab_api_token_create`.
    Choose a fresh expiry for each rotation. Check that Terraform creates the
    replacement and updates the secure HCP variable before deleting the old

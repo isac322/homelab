@@ -106,6 +106,14 @@ resource "tfe_variable" "vultr_cf_main_zone_id" {
   workspace_id = tfe_workspace.vultr.id
 }
 
+resource "tfe_variable" "model_gateway_cf_token" {
+  key          = "cloudflare_model_gateway_api_token"
+  value_wo     = cloudflare_api_token.model_gateway.value
+  category     = "terraform"
+  sensitive    = true
+  workspace_id = tfe_workspace.backbone.id
+}
+
 ##
 
 resource "tfe_variable_set" "vultr" {

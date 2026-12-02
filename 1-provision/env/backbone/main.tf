@@ -49,7 +49,7 @@ provider "cloudflare" {
 }
 provider "cloudflare" {
   alias     = "model_gateway"
-  api_token = module.dns_secrets.model_gateway_tf.api_token
+  api_token = var.cloudflare_model_gateway_api_token != null ? var.cloudflare_model_gateway_api_token : module.dns_secrets.model_gateway_tf.api_token
 }
 # Terraform still needs the historical alias to forget the Worker state.
 # A forget plan does not refresh or destroy it and needs no Workers access.
@@ -91,6 +91,8 @@ module "dns_secrets" {
   hermes_yjyou_telegram_token         = var.hermes_yjyou_telegram_token
   github_app_private_key_bulgasaribot = var.github_app_private_key_bulgasaribot
   github_app_private_key_haechibot    = var.github_app_private_key_haechibot
+
+  retain_legacy_model_gateway_token = nonsensitive(var.cloudflare_model_gateway_api_token == null)
 
   providers = {
     aws        = aws
