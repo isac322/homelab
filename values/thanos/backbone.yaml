@@ -34,7 +34,7 @@ extraDeploy:
           app.kubernetes.io/component: query
       policyTypes: [Ingress]
       ingress:
-        # Query Frontend proxies Grafana requests; Prometheus scrapes metrics.
+        # The Service maps HTTP port 9090 to the Query pod's port 10902.
         - from:
             - podSelector:
                 matchLabels:
@@ -46,7 +46,7 @@ extraDeploy:
                   app.kubernetes.io/name: prometheus
                   operator.prometheus.io/name: shared
           ports:
-            - port: 9090
+            - port: 10902
   - apiVersion: networking.k8s.io/v1
     kind: NetworkPolicy
     metadata:
@@ -98,7 +98,7 @@ extraDeploy:
                   app.kubernetes.io/name: prometheus
                   operator.prometheus.io/name: shared
           ports:
-            - port: 9090
+            - port: 10902
 
 query:
   enabled: true
