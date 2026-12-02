@@ -6,15 +6,10 @@ fullnameOverride: ""
 image:
   tag: 12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
 
-# Recreate existing Pods when disabling ServiceAccount token projection.
-podAnnotations:
-  homelab.bhyoo.com/service-account-token-mount: disabled
+# -- Annotations to add to the pod.
+podAnnotations: {}
 # -- Additional labels to add to the pod.
 podLabels: {}
-
-# The chart uses the ServiceAccount to disable token projection onto Pods.
-serviceAccount:
-  automount: false
 
 # -- Security context for the pod.
 podSecurityContext:
@@ -82,14 +77,14 @@ service:
   port: 8096
   # -- Name of the port in the service.
   portName: service
-  # Chart 3.7.0 reads service.name for the ServiceMonitor's port.
-  name: service
   # -- Annotations for the service.
   annotations: {}
   # -- Labels for the service.
   labels: {}
-  externalTrafficPolicy: Cluster
-  nodePort: 30125
+  # -- External traffic policy (Cluster or Local).
+  #  externalTrafficPolicy: Local
+  # -- NodePort for the service (if applicable).
+  #  nodePort:
 
 httpRoute:
   enabled: true

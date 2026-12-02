@@ -57,9 +57,6 @@ spec:
           - $homelab/values/immich/backbone.yaml
       repoURL: ghcr.io/immich-app/immich-charts
       targetRevision: 0.13.4
-    - repoURL: https://github.com/isac322/homelab.git
-      targetRevision: HEAD
-      path: apps/objects/immich-app
   syncPolicy:
     automated:
       prune: true
