@@ -59,7 +59,12 @@ spec:
         'default'
   validations:
     # ClusterRoleBindings have no namespace and none of these controllers owns one.
-    - expression: variables.isManagedNamespace
+    # CNPG creates and rotates webhook TLS Secrets in its own namespace.
+    - expression: >-
+        variables.isManagedNamespace ||
+        (request.resource.resource == 'secrets' &&
+          request.namespace == 'cnpg-system' &&
+          request.userInfo.username == 'system:serviceaccount:cnpg-system:cnpg-operator-cloudnative-pg')
       message: Operator may only write to its managed namespaces and may not write ClusterRoleBindings.
     # Flareway's gateway Deployment uses the default account with token automount disabled.
     - expression: >-

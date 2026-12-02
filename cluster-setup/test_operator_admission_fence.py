@@ -78,14 +78,16 @@ class OperatorAdmissionFenceTest(unittest.TestCase):
         rbac = "rbac.authorization.k8s.io/v1"
         group = "rbac.authorization.k8s.io"
         access = {"apiGroup": group, "kind": "ClusterRole", "name": "fence-test-access"}
-        fixtures = [resource("v1", "Namespace", ns) for ns in ("hermes", "immich", "hindsight", "flareway-system")]
+        fixtures = [resource("v1", "Namespace", ns) for ns in ("hermes", "immich", "hindsight", "flareway-system", "cnpg-system")]
         fixtures.extend(resource("v1", "ServiceAccount", sa, ns) for ns, sa in (("hermes", "isacmes"), ("immich", "cnpg-immich")))
         for role in ("fence-test-empty", "cluster-admin", "admin", "edit"):
             fixtures.append(resource(rbac, "Role", role, "hermes", rules=[]))
+        fixtures.append(resource(rbac, "Role", "fence-test-empty", "cnpg-system", rules=[]))
         fixtures.extend([
             resource(rbac, "ClusterRole", "fence-test-empty", rules=[]),
             resource(rbac, "ClusterRole", "fence-test-access", rules=[
-                {"apiGroups": [""], "resources": ["pods", "secrets"], "verbs": ["create", "patch"]},
+                {"apiGroups": [""], "resources": ["pods"], "verbs": ["create"]},
+                {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "create", "patch"]},
                 {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get", "create", "patch"]},
                 {"apiGroups": ["apps"], "resources": ["statefulsets", "daemonsets", "replicasets"], "verbs": ["create"]},
                 {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["create", "patch"]},
@@ -95,6 +97,7 @@ class OperatorAdmissionFenceTest(unittest.TestCase):
                 {"apiGroup": group, "kind": "User", "name": user} for user in (HERMES, FLAREWAY, CNPG, "fence-test-unrelated")
             ]),
             workload("Deployment", "immich", "fence-update", serviceAccountName="cnpg-immich"),
+            resource("v1", "Secret", "cnpg-webhook-cert", "cnpg-system"),
         ])
         kubectl("apply", "--server-side", "-f", "-", payload=json.dumps({"apiVersion": "v1", "kind": "List", "items": fixtures}))
         kubectl("apply", "--server-side", "-f", "-", payload=POLICY.read_text())
@@ -118,6 +121,22 @@ class OperatorAdmissionFenceTest(unittest.TestCase):
         self.assertEqual(dry_create("fence-test-unrelated", workload("Deployment", "kube-system")), "")
         self.assertEqual(dry_create(CNPG, resource("v1", "Secret", "fence-probe", "hindsight")), "")
         self.assertIn(NAMESPACE_WARNING, dry_create(HERMES, workload("Deployment", "immich", serviceAccountName="cnpg-immich")))
+
+    def test_cnpg_operator_certificate_secrets(self):
+        secret = resource("v1", "Secret", "cnpg-ca-secret", "cnpg-system")
+        self.assertEqual(dry_create(CNPG, secret), "")
+        result = kubectl(
+            f"--as={CNPG}", "-n", "cnpg-system", "patch", "secret/cnpg-webhook-cert",
+            "--type=merge", "--dry-run=server", "-p", '{"stringData":{"rotation-probe":"fixture"}}',
+        )
+        self.assertEqual(result.stderr, "")
+        self.assertIn(NAMESPACE_WARNING, dry_create(HERMES, secret))
+        self.assertIn(NAMESPACE_WARNING, dry_create(CNPG, workload("Deployment", "cnpg-system")))
+        binding = resource(
+            "rbac.authorization.k8s.io/v1", "RoleBinding", "fence-probe", "cnpg-system",
+            roleRef={"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "fence-test-empty"},
+        )
+        self.assertIn(NAMESPACE_WARNING, dry_create(CNPG, binding))
 
     def test_workload_service_accounts(self):
         for kind in ("Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob"):
