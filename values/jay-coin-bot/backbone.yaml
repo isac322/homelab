@@ -17,3 +17,19 @@ secrets:
 
 imagePullSecrets:
   - name: ghcr-creds
+
+# The bot never calls the Kubernetes API.
+serviceAccount:
+  automount: false
+
+# The image runs as root and writes state into its working directory (/),
+# so runAsNonRoot is not set. Everything else follows the restricted profile.
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
