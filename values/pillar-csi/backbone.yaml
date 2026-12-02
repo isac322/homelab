@@ -130,3 +130,25 @@ agent:
 metrics:
   podMonitor:
     enabled: true
+
+# mTLS for controller -> agent gRPC (rock5bp hostNetwork :9500). Without it
+# any pod can call the agent's export/initiator RPCs. The chart creates a
+# self-signed CA, a CA Issuer and controller/agent leaf Certificates in this
+# namespace. The agent then requires a client certificate signed by that CA;
+# the controller has no plaintext fallback.
+#
+# Both binaries read the certificates only at startup, and cert-manager
+# re-keys the CA on renewal (rotationPolicy Always by default). With the
+# chart's 90d lifetime, a pod that restarts after renewal loads a new CA the
+# other side does not trust, and pods that never restart keep a certificate
+# that expires 15 days later. Either way every attach/detach and export call
+# fails. The chart uses this lifetime for the CA and both leaves, so the
+# long value keeps the CA and the loaded certificates valid for the
+# foreseeable future. A CA reissue does not reissue the leaves: reissue
+# both leaves, then restart the controller and agent together (see README).
+mtls:
+  enabled: true
+  certManager:
+    enabled: true
+    duration: 87600h # 10y
+    renewBefore: 720h # 30d
