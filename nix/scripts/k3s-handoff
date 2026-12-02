@@ -262,11 +262,6 @@ umask 077
 dir=/var/lib/homelab-host-rollback/current
 stages="$dir/stages"
 exec >> "$dir/rollback.log" 2>&1
-# Starting a rollback consumes the watchdog. Manual retries can use the same stages.
-mkdir -p "$stages"
-if ! systemctl disable --now homelab-host-rollback.timer; then
-  echo "could not disable rollback timer; the attempt marker prevents rearming on boot" >&2
-fi
 printf 'rollback started %s\n' "$(date -u +%FT%TZ)"
 {
   IFS= read -r previous_generation
@@ -311,6 +306,11 @@ verify_nas_manifest() {
   rm -f "$current"
 }
 if test "$preserve_nas_state" = true; then verify_nas_manifest; fi
+# Starting a rollback consumes the watchdog. Manual retries can use the same stages.
+mkdir -p "$stages"
+if ! systemctl disable --now homelab-host-rollback.timer; then
+  echo "could not disable rollback timer; the attempt marker prevents rearming on boot" >&2
+fi
 if ! test -e "$stages/system-manager-restored"; then
   case "$(systemctl show -p LoadState --value homelab-k3s.service)" in
     not-found) ;;
@@ -488,7 +488,8 @@ if test -n "$legacy_unit"; then
   test "$(systemctl is-active homelab-k3s.service 2>/dev/null || true)" != active
   systemctl enable --now "$legacy_unit"
   test "$(systemctl is-active "$legacy_unit" 2>/dev/null || true)" = active
-elif { test "$role" = server || test "$role" = agent; } && test -n "$previous_generation"; then
+elif { test "$role" = server || test "$role" = agent; } \
+  && test -n "$previous_generation" && test "$k3s_state_present" = true; then
   k3s_unit=homelab-k3s.service
   # The previous generation and /etc snapshot own these links. Disabling
   # the unit would remove them, including on a retry that skips both stages.
@@ -497,10 +498,24 @@ elif { test "$role" = server || test "$role" = agent; } && test -n "$previous_ge
     exit 1
   fi
   systemctl reset-failed homelab-k3s.service 2>/dev/null || true
-  if ! systemctl start homelab-k3s.service || ! systemctl is-active homelab-k3s.service; then
-    echo "homelab-k3s.service is not active after rollback; check its journal before retrying" >&2
+  if ! systemctl start "$k3s_unit" || ! systemctl is-active --quiet "$k3s_unit"; then
+    echo "$k3s_unit is not active after rollback; check its journal before retrying" >&2
     exit 1
   fi
+  # Type=exec reports a successful start before K3s has read its bootstrap
+  # files. Check the same invocation so a fast auto-restart cannot pass.
+  if ! invocation=$(systemctl show -p InvocationID --value "$k3s_unit") || test -z "$invocation"; then
+    echo "could not identify the running $k3s_unit invocation after rollback; check its journal before retrying" >&2
+    exit 1
+  fi
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 2
+    if ! systemctl is-active --quiet "$k3s_unit" \
+      || test "$(systemctl show -p InvocationID --value "$k3s_unit")" != "$invocation"; then
+      echo "$k3s_unit stopped or restarted during rollback startup; check its journal before retrying" >&2
+      exit 1
+    fi
+  done
 fi
 if ! test -e "$stages/firewall-restored"; then
   if test "$manage_firewall_rules" = true; then

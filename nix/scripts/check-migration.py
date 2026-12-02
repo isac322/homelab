@@ -1825,10 +1825,13 @@ unitdir=$TEST_ROOT/etc/systemd/system
 case "$*" in
   "show -p LoadState --value $unit")
     if test -e "$unitdir/$unit"; then echo loaded; else echo not-found; fi ;;
+  "show -p InvocationID --value $unit")
+    test -e "$TEST_ROOT/k3s-active"
+    if test -f "$TEST_ROOT/k3s-restarted"; then echo invocation-2; else echo invocation-1; fi ;;
   "cat $unit"|"is-enabled $unit")
     test -e "$unitdir/$unit"
     if test "$1" = is-enabled; then test -e "$unitdir/multi-user.target.wants/$unit"; fi ;;
-  "is-active $unit")
+  "is-active $unit"|"is-active --quiet $unit")
     if test -e "$TEST_ROOT/k3s-active"; then echo active
     else echo inactive; exit 3; fi ;;
   "disable $unit"|"disable --now $unit")
@@ -1861,7 +1864,10 @@ esac
             "nix-env": "exit 0",
             "iptables-restore": 'cat >/dev/null; echo firewall >> "$EVENTS"',
             "crictl": 'echo cilium >> "$EVENTS"; exit 1',
-            "sleep": "exit 0",
+            "sleep": '''case "$START_MODE" in
+                exits) rm -f "$TEST_ROOT/k3s-active" ;;
+                restarts) touch "$TEST_ROOT/k3s-restarted" ;;
+            esac''',
         }.items():
             path = commands / command
             path.write_text(f"#!/bin/sh\n{body}\n")
@@ -1875,17 +1881,23 @@ esac
                 .replace("/run/", "$TEST_ROOT/run/")
                 .replace("/etc/", "$TEST_ROOT/etc/")
                 .replace("$TEST_ROOT/var/lib/rancher/k3s/agent$TEST_ROOT/etc/", "$TEST_ROOT/var/lib/rancher/k3s/agent/etc/")
+                .replace("/proc/self/mountinfo", "$TEST_ROOT/mountinfo")
                 .replace("tar -C /", 'tar -C "$TEST_ROOT"')
                 .replace("/usr/local/bin/crictl", "$TEST_BIN/crictl")
             )
 
-        for name, role, healthy, start_ok, changed in (
-            ("failed-server-activation", "server", False, True, True),
-            ("healthy-pending-rollback", "server", True, True, True),
-            ("unchanged-unit", "server", True, True, False),
-            ("inactive-server", "server", False, False, True),
-            ("inactive-agent", "agent", False, False, True),
+        for name, role, healthy, start_mode, changed in (
+            ("failed-server-activation", "server", False, "ok", True),
+            ("healthy-pending-rollback", "server", True, "ok", True),
+            ("unchanged-unit", "server", True, "ok", False),
+            ("inactive-server", "server", False, "fails", True),
+            ("inactive-agent", "agent", False, "fails", True),
+            ("k3s-exits-after-start", "agent", False, "exits", True),
+            ("k3s-auto-restarts", "agent", False, "restarts", True),
+            ("onboarding", "agent", False, "absent", False),
         ):
+            baseline_k3s = start_mode != "absent"
+            start_ok = start_mode == "ok"
             test_root = fixture / name
             base = test_root / "var/lib/homelab-host-rollback"
             current = base / "current"
@@ -1899,11 +1911,12 @@ esac
                 credentials / "generation", system,
             ):
                 path.mkdir(parents=True)
+            (test_root / "mountinfo").touch()
             (credentials / "generation/k3s-token.cred").write_text("fixture\n")
             (credentials / "active").symlink_to("generation")
             (test_root / "etc/hostname").write_text("fixture\n")
             (staging / "sync-wireguard-runtime").write_text("fixture\n")
-            (staging / "firewall-runtime.rules").write_text("CILIUM_\n" if not start_ok else "*filter\n")
+            (staging / "firewall-runtime.rules").write_text("CILIUM_\n" if baseline_k3s and not start_ok else "*filter\n")
             for suffix in ("", "-remove"):
                 (staging / f"distro-packages{suffix}.txt").touch()
             previous_unit = profile / unit
@@ -1911,7 +1924,8 @@ esac
             links = [system / prefix / unit for prefix in ("", "multi-user.target.wants", "system-manager.target.wants")]
             for link in links:
                 link.parent.mkdir(exist_ok=True)
-                link.symlink_to(previous_unit)
+                if baseline_k3s:
+                    link.symlink_to(previous_unit)
             with tarfile.open(staging / "etc-state.tar", "w") as archive:
                 archive.add(test_root / "etc", arcname="etc")
             passwd = server / "cred/passwd"
@@ -1933,6 +1947,7 @@ esac
                 "#!/bin/sh\n"
                 + "".join(f'ln -sfn "{previous_unit}" "{link}"\n' for link in links)
                 + ('systemctl start homelab-k3s.service || true\n' if changed else "")
+                if baseline_k3s else "#!/bin/sh\nexit 0\n"
             )
             activate.chmod(0o755)
             env = {
@@ -1945,7 +1960,8 @@ esac
                 "WG_INTERFACES": "", "ROLE": role, "PACKAGE_BACKEND": "apt",
                 "PRESERVE_NAS_STATE": "false", "MANAGE_FIREWALL_RULES": "true",
                 "K3S_BINARY_PRESENT": "true", "PRESERVE_SECRETS": "true",
-                "START_OK": "yes" if start_ok else "no",
+                "START_OK": "no" if start_mode == "fails" else "yes",
+                "START_MODE": start_mode,
             }
 
             def run(script: str) -> subprocess.CompletedProcess[str]:
@@ -1953,12 +1969,17 @@ esac
                     ["sh"], input=script, env=env, text=True, capture_output=True, timeout=20
                 )
 
+            if not baseline_k3s:
+                shutil.rmtree(server.parent)
             result = run(isolate(arm))
             if result.returncode:
                 raise SystemExit(f"rollback snapshot fixture {name}: {result.stderr}")
             staging.rename(current)
+            if not baseline_k3s:
+                (server.parent / "agent").mkdir(parents=True)
             (current / "config").write_text(
-                f"22\n\niptables.service\nsshd.service\neth0\n\n{role}\napt\nfalse\ntrue\ntrue\ntrue\n"
+                f"22\n\niptables.service\nsshd.service\neth0\n\n{role}\napt\nfalse\ntrue\n"
+                f"{str(baseline_k3s).lower()}\ntrue\n"
             )
             (current / "preserve-secrets").write_text("true\n")
             if healthy:
@@ -1993,7 +2014,10 @@ esac
                 or "passwd newer than datastore" in log
             ):
                 errors.append(f"{name}: server bootstrap state was not restored before activation")
-            if start_ok:
+            if not baseline_k3s:
+                if result.returncode or server.parent.exists() or not (current / "restored").exists():
+                    errors.append(f"{name}: rollback did not remove newly created K3s state and finish\n{log}")
+            elif start_ok:
                 if (
                     result.returncode
                     or not (test_root / "k3s-active").exists()
@@ -2002,8 +2026,12 @@ esac
                 ):
                     errors.append(f"{name}: previous K3s did not end active with its original links\n{log}")
             else:
-                if (not result.returncode or not (f"{unit} is not active" in log)
-                    or {"cilium", "firewall"} & set(events.read_text().splitlines())):
+                if (
+                    not result.returncode
+                    or unit not in log
+                    or "check its journal" not in log
+                    or {"cilium", "firewall"} & set(events.read_text().splitlines())
+                ):
                     errors.append(f"{name}: rollback did not fail fast before Cilium/firewall recovery")
                 if (test_root / "timer-enabled").exists():
                     errors.append(f"{name}: a failed rollback left the boot watchdog enabled")
@@ -2013,6 +2041,8 @@ esac
                 # direct/wants links must survive when activation and archive
                 # stages are skipped, as on the second rpi4 rollback attempt.
                 env["START_OK"] = "yes"
+                env["START_MODE"] = "ok"
+                (test_root / "k3s-restarted").unlink(missing_ok=True)
                 (current / "firewall-runtime.rules").write_text("*filter\n")
                 retry = run(isolate(rollback))
                 if (
@@ -2054,8 +2084,11 @@ def check_preserved_rollback_manifest_guard() -> None:
         current.mkdir()
         test_bin.mkdir()
         systemctl = test_bin / "systemctl"
+        timer_enabled = current / "timer-enabled"
+        timer_enabled.touch()
         systemctl.write_text(
-            '#!/bin/sh\ntest "$*" = "disable --now homelab-host-rollback.timer"\n'
+            '#!/bin/sh\nset -eu\ntest "$*" = "disable --now homelab-host-rollback.timer"\n'
+            'rm -f "$TEST_CURRENT/timer-enabled"\n'
         )
         systemctl.chmod(0o755)
         (current / "config").write_text(
@@ -2094,7 +2127,7 @@ def check_preserved_rollback_manifest_guard() -> None:
             text=True,
             env=environment,
         )
-        if result.returncode != 1 or any((current / "stages").iterdir()):
+        if result.returncode != 1 or (current / "stages").exists() or not timer_enabled.exists():
             raise SystemExit(
                 "nix/scripts/k3s-handoff: preserved rollback mutated state after NAS drift"
             )
@@ -2114,7 +2147,7 @@ def check_preserved_rollback_manifest_guard() -> None:
             text=True,
             env={**environment, "MANIFEST_OUTPUT": expected_manifest.rstrip("\n")},
         )
-        if result.returncode != 77:
+        if result.returncode != 77 or not (current / "stages").is_dir() or timer_enabled.exists():
             raise SystemExit(
                 "nix/scripts/k3s-handoff: matching NAS manifest did not pass the pre-mutation gate"
             )
@@ -2427,7 +2460,8 @@ case "$1:$2" in
     test "$(cat "$TEST_UNIT")" = present
     ;;
   start:homelab-k3s.service|reset-failed:homelab-k3s.service) exit 0 ;;
-  is-active:homelab-k3s.service)
+  show:-p) printf 'test-invocation\\n' ;;
+  is-active:--quiet|is-active:homelab-k3s.service)
     state=$(cat "$TEST_STATE")
     printf '%s\n' "$state"
     test "$state" = active
@@ -2439,11 +2473,15 @@ esac
 """
         )
         systemctl.chmod(0o755)
-        for generation, unit_state, service_state, expected_success in (
-            ("", "absent", "inactive", True),
-            ("22", "absent", "inactive", False),
-            ("22", "present", "active", True),
-            ("22", "present", "inactive", False),
+        sleep = directory_path / "sleep"
+        sleep.write_text("#!/bin/sh\nexit 0\n")
+        sleep.chmod(0o755)
+        for generation, k3s_state, unit_state, service_state, expected_success in (
+            ("", "false", "absent", "inactive", True),
+            ("22", "false", "absent", "inactive", True),
+            ("22", "true", "absent", "inactive", False),
+            ("22", "true", "present", "active", True),
+            ("22", "true", "present", "inactive", False),
         ):
             unit.write_text(f"{unit_state}\n")
             state.write_text(f"{service_state}\n")
@@ -2454,6 +2492,7 @@ esac
                     "legacy_unit=\n"
                     "role=agent\n"
                     f"previous_generation={generation}\n"
+                    f"k3s_state_present={k3s_state}\n"
                     f"{match.group(1)}\n"
                 ),
                 text=True,
