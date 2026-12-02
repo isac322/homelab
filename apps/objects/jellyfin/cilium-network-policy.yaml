@@ -1,0 +1,26 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: jellyfin-http-ingress
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: jellyfin
+      app.kubernetes.io/name: jellyfin
+  enableDefaultDeny:
+    ingress: false
+  ingress:
+    - fromEntities:
+        # Gateway API traffic arrives with Envoy's ingress identity.
+        - ingress
+        # NodePort 30125 translates to 8096. Direct LAN/WireGuard clients
+        # arrive as world; cross-node SNAT hides the original client IP.
+        - world
+        - remote-node
+        - host
+      toPorts:
+        - ports:
+            - port: "8096"
+              protocol: TCP
