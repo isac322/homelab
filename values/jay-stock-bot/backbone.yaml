@@ -17,6 +17,11 @@ persistence:
   storageClass: ssd-ha-retain
   size: 1Gi
 
+# The volume is ReadWriteOnce: a rolling update would wait forever for the old
+# pod to release it when the new pod lands on another node.
+strategy:
+  type: Recreate
+
 # The bot never calls the Kubernetes API.
 serviceAccount:
   automount: false
