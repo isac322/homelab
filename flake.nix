@@ -485,7 +485,17 @@
             assert builtins.elem "dev-zram0.swap" rock.systemd.services.homelab-k3s.after;
             assert
               rock.systemd.services.homelab-k3s.serviceConfig.LoadCredentialEncrypted
-              == [ "k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred" ];
+              == [
+                "k3s-agent-token:/var/lib/homelab-secrets/active/k3s-agent-token.cred"
+                "k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred"
+              ];
+            assert
+              macmini.systemd.services.homelab-k3s.serviceConfig.LoadCredentialEncrypted
+              == [ "k3s-agent-token:/var/lib/homelab-secrets/active/k3s-agent-token.cred" ];
+            assert lib.hasInfix "\ntoken-file: /run/credentials/homelab-k3s.service/k3s-token\n" rockK3s;
+            assert lib.hasInfix "\nagent-token-file: /run/credentials/homelab-k3s.service/k3s-agent-token\n" rockK3s;
+            assert lib.hasInfix "\ntoken-file: /run/credentials/homelab-k3s.service/k3s-agent-token\n" macminiK3s;
+            assert !(lib.hasInfix "\nagent-token-file:" macminiK3s);
             assert
               lib.count (line: lib.hasSuffix " k8s.backbone.homelab.bhyoo.com" line) (lib.splitString "\n" hosts)
               == 3;
@@ -529,6 +539,24 @@
         // lib.filterAttrs (name: _: lib.hasPrefix "nvme-tcp-dkms-" name) self.packages.${system}
         // {
           lifecycle-fixtures = lifecycleFixtures;
+          k3s-token-contracts =
+            pkgs.runCommand "homelab-k3s-token-contracts"
+              {
+                nativeBuildInputs = [
+                  pkgs.age
+                  pkgs.bash
+                  pkgs.coreutils
+                  pkgs.gnutar
+                  pkgs.jq
+                  pkgs.openssl
+                  pkgs.sops
+                  pkgs.yq-go
+                ];
+              }
+              ''
+                bash ${./nix/scripts/check-k3s-token} ${./nix/scripts/wireguard-secrets}
+                touch $out
+              '';
           topology =
             pkgs.runCommand "homelab-topology-check"
               {
