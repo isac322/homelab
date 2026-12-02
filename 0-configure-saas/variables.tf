@@ -1,12 +1,8 @@
-variable "cloudflare_email" {
-  type      = string
-  sensitive = true
-  ephemeral = true
-}
-variable "cloudflare_global_api_key" {
-  type      = string
-  sensitive = true
-  ephemeral = true
+variable "cloudflare_bootstrap_api_token" {
+  description = "Custom Cloudflare API token used only by the bootstrap provider. See README.md."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
 }
 variable "cloudflare_origin_ca_key" {
   type      = string

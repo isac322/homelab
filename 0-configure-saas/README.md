@@ -71,6 +71,44 @@ export AWS_SECRET_ACCESS_KEY=...
 export AWS_SESSION_TOKEN=...
 ```
 
+### Cloudflare
+
+The `cloudflare` provider authenticates with a custom API token,
+`cloudflare_bootstrap_api_token`, not the Global API Key. The bootstrap only
+reads the user, the API token permission groups, and the `bhyoo.com` zone, and
+manages `cloudflare_api_token.homelab_api_token_create`. Create the token:
+
+1. Dashboard: My Profile > API Tokens > Create Token > Create Custom Token.
+2. Name: `homelab-bootstrap-saas`.
+3. Permissions:
+   - User > User Details > Read (`data.cloudflare_user.me`)
+   - User > API Tokens > Edit (list permission groups, read and update
+     `homelab_api_token_create`)
+   - Zone > Zone > Read (`data.cloudflare_zone.main`)
+4. Zone Resources: Include > Specific zone > `bhyoo.com`.
+5. Client IP Address Filtering (recommended): Is in > the operator's current
+   public IP, for example the management home IP `125.186.132.27/32`.
+6. TTL (recommended): end date a few days out. Create a new token for the next
+   bootstrap run instead of keeping a long-lived one.
+7. Put it in the ignored `.tfvars` file:
+
+   ```hcl
+   cloudflare_bootstrap_api_token = "<token>"
+   ```
+
+8. `terraform plan`, then `terraform apply`.
+
+Switching from the Global API Key to this token changes only provider
+credentials. The provider configuration is not stored in resources, so the
+plan must show `No changes`. In particular
+`cloudflare_api_token.homelab_api_token_create` must not be replaced or
+updated; stop if the plan shows otherwise.
+
+After a successful apply, roll the Global API Key: My Profile > API Tokens >
+Global API Key > Change. The old key is still in `.tfvars` backups and in
+the encrypted state history, so rolling it is what makes those copies useless.
+Then delete the old Global API Key and email entries from `.tfvars`.
+
 ### Terraform Cloud
 
 https://registry.terraform.io/providers/hashicorp/tfe/latest/docs#authentication
