@@ -198,11 +198,14 @@ the working CloudFront path live through the bridge while removing the CNAME
 and reattaching the Worker Custom Domain. Verify the Worker before disabling
 the bridge. Keep the script and both TLS thumbprints until cutover passes.
 
-The model gateway retains account-wide Workers Scripts Write for its Worker
-and custom domain. Cloudflare cannot restrict that grant to a script. It no
-longer grants DNS Write to that token. The issuer's DNS-only CNAME stays off
-the Worker proxy. This removes the Worker content dependency; any principal
-with DNS Write on the issuer's zone is still trusted for DNS integrity.
+The model gateway retains account-wide Workers Scripts Write and zone-scoped
+Workers Routes Write for the script and its custom domain. Cloudflare's
+[per-Worker roles](https://developers.cloudflare.com/workers/authorization/workers/#limitations)
+do not support Worker creation or Custom Domains. The token can still modify
+other Workers in the account and routes in the managed zone, but it has no
+DNS Write grant. The issuer's DNS-only CNAME stays off the Worker proxy.
+Any principal with DNS Write on the issuer's zone remains trusted for DNS
+integrity.
 
 To rotate the K3s signing key, apply the updated public JWKS from
 `kubectl get --raw /openid/v1/jwks` through this bootstrap. Keep the old public
