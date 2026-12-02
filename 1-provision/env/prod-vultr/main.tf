@@ -14,10 +14,6 @@ terraform {
       source  = "vultr/vultr"
       version = "~> 2.33.2"
     }
-    tls = {
-      source  = "hashicorp/tls"
-      version = "~> 4.4.2"
-    }
   }
 
   cloud {
@@ -35,6 +31,8 @@ provider "vultr" {
 provider "cloudflare" {
   api_token = var.cloudflare_token_for_token_issuing
 }
+# Kept only so the next apply can destroy the AWS resources of the removed
+# dns_secrets module. Remove after that apply.
 provider "aws" {
   region = "ap-northeast-2"
 
@@ -44,20 +42,6 @@ provider "aws" {
       Project             = "homelab"
       terraform-base-path = "homelab/1-provision/env/prod-vultr"
     }
-  }
-}
-
-module "dns_secrets" {
-  source = "./dns-secrets"
-
-  k8s_cluster_name                            = "vultr"
-  cloudflare_account_id                       = var.cloudflare_account_id
-  aws_iam_group_name_cf_origin_ca_cert_issuer = var.aws_iam_group_name_cf_origin_ca_cert_issuer
-
-  providers = {
-    aws        = aws
-    cloudflare = cloudflare
-    tls        = tls
   }
 }
 
