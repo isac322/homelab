@@ -11,5 +11,17 @@ spec:
     - namespace: flareway-system
       name: backbone
   clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+    - group: ''
+      kind: Namespace
+    - group: 'apiextensions.k8s.io'
+      kind: CustomResourceDefinition
+    - group: 'flareway.bhyoo.com'
+      kind: CloudflareAccount
+    - group: 'flareway.bhyoo.com'
+      kind: GatewayClassConfig
+    - group: 'gateway.networking.k8s.io'
+      kind: GatewayClass
+    - group: 'rbac.authorization.k8s.io'
+      kind: ClusterRole
+    - group: 'rbac.authorization.k8s.io'
+      kind: ClusterRoleBinding
