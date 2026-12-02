@@ -27,19 +27,37 @@ let
   wgPorts =
     lib.optional (builtins.elem "wg0" hostConfig.wireguard) topology.wg0.listenPort
     ++ lib.optional (builtins.elem "vpn0" hostConfig.wireguard) topology.vpn0.listenPort;
+  auditedEdgeGroups = [
+    "10.222.0.192/27"
+    "10.222.0.224/27"
+  ];
+  edgeGroups = [ "10.222.0.128/26" ] ++ auditedEdgeGroups;
+  edgeAuditJumps =
+    chain: route:
+    lib.concatMapStringsSep "\n" (
+      source: "-A ${chain} -i wg0 -s ${source}${route} -m conntrack --ctstate NEW -j HOMELAB_EDGE_AUDIT"
+    ) auditedEdgeGroups;
+  # Skip known web traffic. LOG is non-terminating, so both paths resume the original policy.
+  edgeAuditRules = lib.optionalString gateway ''
+    -F HOMELAB_EDGE_AUDIT
+    -A HOMELAB_EDGE_AUDIT -p tcp -m iprange --dst-range 10.222.0.1-10.222.0.4 -m multiport --dports 80,443 -j RETURN
+    -A HOMELAB_EDGE_AUDIT -m limit --limit 6/minute --limit-burst 10 -j LOG --log-prefix "HOMELAB-EDGE-AUDIT "
+    ${edgeAuditJumps "HOMELAB_INPUT" ""}
+    ${edgeAuditJumps "HOMELAB_FORWARD" " -o wg0 -d ${topology.wg0.trustedNetwork}"}
+  '';
   body = ''
     :HOMELAB_INPUT - [0:0]
     :HOMELAB_FORWARD - [0:0]
     :HOMELAB_TCP - [0:0]
     :HOMELAB_UDP - [0:0]
-    -F HOMELAB_INPUT
+    ${lib.optionalString gateway ":HOMELAB_EDGE_AUDIT - [0:0]\n"}-F HOMELAB_INPUT
     -F HOMELAB_FORWARD
     -F HOMELAB_TCP
     -F HOMELAB_UDP
     -A HOMELAB_INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
     -A HOMELAB_INPUT -i lo -j ACCEPT
     -A HOMELAB_INPUT -m conntrack --ctstate INVALID -j DROP
-    -A HOMELAB_INPUT -p icmp --icmp-type echo-request -m conntrack --ctstate NEW -j ACCEPT
+    ${edgeAuditRules}-A HOMELAB_INPUT -p icmp --icmp-type echo-request -m conntrack --ctstate NEW -j ACCEPT
     -A HOMELAB_INPUT -p udp -m conntrack --ctstate NEW -j HOMELAB_UDP
     -A HOMELAB_INPUT -p tcp --syn -m conntrack --ctstate NEW -j HOMELAB_TCP
     -A HOMELAB_INPUT -p udp -j REJECT --reject-with icmp-port-unreachable
@@ -66,7 +84,15 @@ let
       source: "-A HOMELAB_TCP -s ${source} -p tcp --dport 445 -j ACCEPT"
     ) sambaClients}
     ${lib.optionalString netbios "-A HOMELAB_UDP -s ${localNetwork} -p udp --dport 137:138 -j ACCEPT"}
-    ${lib.optionalString gateway "-A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.trustedNetwork} -d ${topology.wg0.edgeNetwork} -j ACCEPT\n-A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.edgeNetwork} -d ${topology.wg0.trustedNetwork} -j ACCEPT\n-A HOMELAB_FORWARD -i wg0 -o wg0 -s 10.222.0.128/26 -d 10.222.0.128/26 -j DROP\n-A HOMELAB_FORWARD -i wg0 -o wg0 -s 10.222.0.192/27 -d 10.222.0.192/27 -j DROP\n-A HOMELAB_FORWARD -i wg0 -o wg0 -s 10.222.0.224/27 -d 10.222.0.224/27 -j DROP"}
+    ${lib.optionalString gateway (
+      ''
+        -A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.trustedNetwork} -d ${topology.wg0.edgeNetwork} -j ACCEPT
+        -A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.edgeNetwork} -d ${topology.wg0.trustedNetwork} -j ACCEPT
+      ''
+      + lib.concatMapStringsSep "\n" (
+        group: "-A HOMELAB_FORWARD -i wg0 -o wg0 -s ${group} -d ${group} -j DROP"
+      ) edgeGroups
+    )}
     ${lib.optionalString vpnServer "-A HOMELAB_FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A HOMELAB_FORWARD -i ${topology.vpn0.interface} -s ${topology.vpn0.network} -j ACCEPT"}
   '';
   natLiveRules = lib.optionalString vpnServer ''

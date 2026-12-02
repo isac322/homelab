@@ -34,6 +34,22 @@ webhook:
 certController:
   create: false
 
+# Only namespaced ExternalSecrets, SecretStores and generators plus the
+# cluster-secrets ClusterSecretStore are used. Turning the rest off also drops
+# their RBAC (namespace patching for ClusterExternalSecret, remote writes for
+# PushSecret).
+processClusterExternalSecret: false
+processClusterPushSecret: false
+processPushSecret: false
+processClusterGenerator: false
+
+# No cluster-wide serviceaccounts/token create: with it ESO could mint a token
+# for any ServiceAccount, including Argo CD's controller. The SecretStores that
+# authenticate as a ServiceAccount grant it per name in their namespace
+# (Role external-secrets-token), and the AWS identity below gets the same.
+rbac:
+  serviceAccountTokenCreate: false
+
 # Identity ESO exchanges for the AWS role `backbone-external-secrets`
 # (1-provision/env/backbone/res-k8s-oidc.tf). The ClusterSecretStore's
 # auth.jwt.serviceAccountRef points here; ESO mints a token for it with
@@ -48,3 +64,26 @@ extraObjects:
       annotations:
         eks.amazonaws.com/role-arn: arn:aws:iam::825808295984:role/homelab/sa/backbone-external-secrets
     automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: external-secrets-aws-token
+      namespace: kube-system
+    rules:
+      - apiGroups: [""]
+        resources: ["serviceaccounts/token"]
+        resourceNames: ["external-secrets-aws"]
+        verbs: ["create"]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: external-secrets-aws-token
+      namespace: kube-system
+    subjects:
+      - kind: ServiceAccount
+        name: external-secrets
+        namespace: kube-system
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: external-secrets-aws-token

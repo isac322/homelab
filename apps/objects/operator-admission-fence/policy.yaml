@@ -1,0 +1,89 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: operator-admission-fence
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, secrets]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets, daemonsets, replicasets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [rolebindings, clusterrolebindings]
+  matchConditions:
+    - name: operator-service-account
+      expression: >-
+        request.userInfo.username in [
+          'system:serviceaccount:hermes-operator:hermes-operator',
+          'system:serviceaccount:flareway-system:flareway-controller-manager',
+          'system:serviceaccount:cnpg-system:cnpg-operator-cloudnative-pg'
+        ]
+  variables:
+    # The matched usernames above have distinct ServiceAccount namespaces.
+    - name: allowedAccounts
+      expression: >-
+        {
+          'hermes-operator': {'hermes': ['isacmes', 'isacmes-jay', 'yjyou']},
+          'flareway-system': {'flareway-system': ['default']},
+          'cnpg-system': {'hindsight': ['cnpg-hindsight'], 'immich': ['cnpg-immich']}
+        }[request.userInfo.username.split(':')[2]]
+    - name: isManagedNamespace
+      expression: has(request.namespace) && request.namespace in variables.allowedAccounts
+    - name: isWorkload
+      expression: >-
+        request.resource.resource in [
+          'pods', 'deployments', 'statefulsets', 'daemonsets', 'replicasets', 'jobs', 'cronjobs'
+        ]
+    # The matched workload kinds store their PodSpec at three different paths.
+    - name: podSpec
+      expression: >-
+        request.resource.resource == 'pods' ? dyn(object).spec :
+        request.resource.resource == 'cronjobs' ? dyn(object).spec.jobTemplate.spec.template.spec :
+        dyn(object).spec.template.spec
+    - name: podAccount
+      expression: >-
+        variables.podSpec.?serviceAccountName.orValue('') != '' ? variables.podSpec.serviceAccountName :
+        variables.podSpec.?serviceAccount.orValue('') != '' ? variables.podSpec.serviceAccount :
+        'default'
+  validations:
+    # ClusterRoleBindings have no namespace and none of these controllers owns one.
+    # CNPG creates and rotates webhook TLS Secrets in its own namespace.
+    - expression: >-
+        variables.isManagedNamespace ||
+        (request.resource.resource == 'secrets' &&
+          request.namespace == 'cnpg-system' &&
+          request.userInfo.username == 'system:serviceaccount:cnpg-system:cnpg-operator-cloudnative-pg')
+      message: Operator may only write to its managed namespaces and may not write ClusterRoleBindings.
+    # Flareway's gateway Deployment uses the default account with token automount disabled.
+    - expression: >-
+        !variables.isWorkload || !variables.isManagedNamespace ||
+        (variables.podAccount in variables.allowedAccounts[request.namespace] &&
+          (request.namespace != 'flareway-system' || !variables.podSpec.?automountServiceAccountToken.orValue(true)))
+      message: Operator workload must use an allowed service account; the Flareway gateway must disable token automount.
+    # No operator-owned binding references a ClusterRole. The ClusterRole allowlist is empty.
+    - expression: >-
+        !(request.resource.resource in ['rolebindings', 'clusterrolebindings']) ||
+        (dyn(object).roleRef.kind == 'Role' && !(dyn(object).roleRef.name in ['cluster-admin', 'admin', 'edit']))
+      message: Operator bindings may only reference namespaced Roles other than cluster-admin, admin, or edit.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: operator-admission-fence
+spec:
+  policyName: operator-admission-fence
+  # Check /var/log/k3s/audit.log and rotated files on every K3s server.
+  # Switch to [Deny, Audit] in Git only after one full week without unexpected failures.
+  validationActions: [Audit, Warn]
