@@ -63,10 +63,6 @@ resource "tfe_workspace_variable_set" "cf_to_backbone" {
   variable_set_id = tfe_variable_set.cloudflare.id
   workspace_id    = tfe_workspace.backbone.id
 }
-resource "tfe_workspace_variable_set" "cf_to_vultr" {
-  variable_set_id = tfe_variable_set.cloudflare.id
-  workspace_id    = tfe_workspace.vultr.id
-}
 resource "tfe_variable" "cf_token_generator" {
   key             = "cloudflare_token_for_token_issuing"
   value_wo        = cloudflare_api_token.homelab_api_token_create.value
@@ -91,6 +87,23 @@ resource "tfe_variable" "cf_account_id" {
   value           = data.cloudflare_zone.main.account.id
   category        = "terraform"
   variable_set_id = tfe_variable_set.cloudflare.id
+}
+
+# Workspace variables override the non-priority shared set during migration.
+# Keep the existing input key so Vultr plans also work before bootstrap applies.
+resource "tfe_variable" "vultr_cf_dns_token" {
+  key          = "cloudflare_token_for_token_issuing"
+  value_wo     = cloudflare_api_token.vultr_dns.value
+  category     = "terraform"
+  sensitive    = true
+  workspace_id = tfe_workspace.vultr.id
+}
+resource "tfe_variable" "vultr_cf_main_zone_id" {
+  key          = "cloudflare_main_zone_id"
+  value        = data.cloudflare_zone.main.id
+  category     = "terraform"
+  sensitive    = true
+  workspace_id = tfe_workspace.vultr.id
 }
 
 ##

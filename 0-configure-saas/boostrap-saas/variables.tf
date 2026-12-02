@@ -64,6 +64,26 @@ variable "cloudflare_main_domain" {
   }
 }
 
+variable "cloudflare_issuer_expires_on" {
+  description = "Expiration of the backbone token issuer as an RFC 3339 timestamp."
+  type        = string
+
+  validation {
+    condition     = can(formatdate("YYYYMMDDhhmmss", var.cloudflare_issuer_expires_on))
+    error_message = "Use an RFC 3339 timestamp for the Cloudflare issuer token expiration."
+  }
+}
+
+variable "cloudflare_issuer_allowed_ips" {
+  description = "Fixed HCP Terraform agent egress CIDRs; empty for hosted remote execution."
+  type        = set(string)
+
+  validation {
+    condition     = alltrue([for cidr in var.cloudflare_issuer_allowed_ips : can(cidrhost(cidr, 0))])
+    error_message = "Supply IPv4 or IPv6 CIDRs for the Cloudflare issuer token allowlist."
+  }
+}
+
 variable "tfe_organization" {
   type = string
   validation {

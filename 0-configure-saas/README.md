@@ -53,9 +53,9 @@ write-only value, so changing a value in `.tfvars` still shows up as an update
 in the plan. A value changed outside Terraform (in the HCP Terraform UI) does
 not.
 
-`cloudflare_api_token.homelab_api_token_create` is the exception: the
-Cloudflare provider has no write-only token, so the token it creates is still
-stored in the state.
+Terraform stores the values of `cloudflare_api_token.homelab_api_token_create`
+and `cloudflare_api_token.vultr_dns` in the encrypted state. The Cloudflare
+provider does not expose write-only token values.
 
 Earlier commits of `terraform.tfstate` still contain the values that were in
 the state at the time; git-crypt protects them, but they stay in the history.
@@ -79,17 +79,17 @@ export AWS_SESSION_TOKEN=...
 ### Cloudflare
 
 The `cloudflare` provider authenticates with a custom API token,
-`cloudflare_bootstrap_api_token`, not the Global API Key. The bootstrap only
-reads the user, the API token permission groups, and the `bhyoo.com` zone, and
-manages `cloudflare_api_token.homelab_api_token_create`. Create the token:
+`cloudflare_bootstrap_api_token`, not the Global API Key. This short-lived
+operator token manages the workspace credentials and the issuer's DNS.
+Create it in the dashboard:
 
 1. Dashboard: My Profile > API Tokens > Create Token > Create Custom Token.
 2. Name: `homelab-bootstrap-saas`.
 3. Permissions:
    - User > User Details > Read (`data.cloudflare_user.me`)
-   - User > API Tokens > Edit (list permission groups, read and update
-     `homelab_api_token_create`)
+   - User > API Tokens > Edit (manage the workspace credentials)
    - Zone > Zone > Read (`data.cloudflare_zone.main`)
+   - Zone > DNS > Edit (the issuer CNAME and its ACM validation record)
 4. Zone Resources: Include > Specific zone > `bhyoo.com`.
 5. Client IP Address Filtering (recommended): Is in > the operator's current
    public IP, for example the management home IP `125.186.132.27/32`.
@@ -101,18 +101,112 @@ manages `cloudflare_api_token.homelab_api_token_create`. Create the token:
    cloudflare_bootstrap_api_token = "<token>"
    ```
 
-8. `terraform plan`, then `terraform apply`.
+8. Check the plan before applying. Replacing only the bootstrap provider's
+   credentials does not change managed resources.
 
-Switching from the Global API Key to this token changes only provider
-credentials. The provider configuration is not stored in resources, so the
-plan must show `No changes`. In particular
-`cloudflare_api_token.homelab_api_token_create` must not be replaced or
-updated; stop if the plan shows otherwise.
+If the old Global API Key has not been rolled, go to My Profile > API Tokens >
+Global API Key > Change after a successful bootstrap apply. Remove the old key
+and email inputs from `.tfvars`. Old backups and state history retain copies.
 
-After a successful apply, roll the Global API Key: My Profile > API Tokens >
-Global API Key > Change. The old key is still in `.tfvars` backups and in
-the encrypted state history, so rolling it is what makes those copies useless.
-Then delete the old Global API Key and email entries from `.tfvars`.
+### Separate and rotate the Cloudflare workspace credentials
+
+The Vultr workspace still uses Cloudflare to manage node A records. Its
+workspace variable keeps the old input key during migration, but Terraform
+now supplies a zone-scoped DNS token instead of the backbone issuer token.
+
+1. Set `cloudflare_issuer_expires_on` in the ignored `.tfvars` to a UTC RFC
+   3339 date no more than 90 days ahead. Set a reminder at least seven days
+   before it expires.
+2. Leave `cloudflare_issuer_allowed_ips` empty on hosted remote execution.
+   [HashiCorp does not publish fixed egress CIDRs for remote workers](https://developer.hashicorp.com/terraform/cloud-docs/architectural-details/ip-ranges).
+   If the workspace moves to a fixed-egress agent pool, supply that pool's
+   verified IPv4 and/or IPv6 CIDRs and confirm a plan reaches Cloudflare.
+3. Before detaching the shared set, plan and apply only
+   `module.saas.tfe_variable.vultr_cf_dns_token` and
+   `module.saas.tfe_variable.vultr_cf_main_zone_id` using `-target` for both.
+   Let any in-flight runs finish first. The workspace values take precedence
+   over the non-priority set. Check that a Vultr plan can still read its zone
+   and node records. The next full bootstrap apply detaches the old set.
+4. For the first full bootstrap apply and every later rotation, plan and
+   apply with `-replace=module.saas.cloudflare_api_token.homelab_api_token_create`.
+   Choose a fresh expiry for each rotation. Check that Terraform creates the
+   replacement and updates the secure HCP variable before deleting the old
+   token. Wait for in-flight backbone runs to finish before replacing it,
+   then verify a fresh backbone plan. Changing only `expires_on` extends the
+   existing credential; it does not rotate its value. Do not roll a managed
+   token in the dashboard: the provider cannot read the new value back.
+
+### Move the K3s issuer off Workers
+
+The existing issuer URL, IAM provider ARN, audience and trust subject stay
+the same. A private S3 bucket holds only the two public OIDC documents.
+CloudFront can read only those objects and only through its signed origin
+access control. The local bootstrap AWS identity uploads them; neither
+the hosted workspace nor a Cloudflare token can write to the bucket.
+
+1. **Stage the origin.** From this revision, in the bootstrap root, plan and
+   apply with `-target=module.saas.aws_s3_bucket_policy.k8s_oidc` and
+   `-target=module.saas.aws_s3_object.k8s_oidc`. This provisions ACM validation,
+   S3 and CloudFront without touching the issuer DNS record. Look up the
+   deployed distribution hostname in CloudFront. For both OIDC paths, use
+   `curl --connect-to "$issuer_host:443:$distribution_host:443" "https://$issuer_host$path"`
+   to verify trusted TLS, status 200 and the same JSON as the live Worker.
+   Confirm the JWKS also matches `kubectl get --raw /openid/v1/jwks`.
+2. **Prepare AWS TLS fallback.** Check the IAM provider's current thumbprints.
+   Follow [AWS's instructions](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc_verify-thumbprint.html)
+   to get the top intermediate from each endpoint's TLS chain, using the
+   issuer hostname as SNI. Set the backbone workspace Terraform variable
+   `k8s_oidc_tls_thumbprints` to an HCL list containing the current and new
+   thumbprints (deduplicated). Apply the backbone change while the Worker
+   still serves. Verify that IAM updates in place, that Terraform only
+   forgets the Worker and its domain, and that STS still accepts a freshly
+   projected token. AWS normally uses a trusted root and uses these values
+   for fallback; neither endpoint requires TLS 1.3.
+3. **Overlap the two endpoints.** The Worker Custom Domain owns a DNS
+   record, so do not detach it before publishing a replacement path. Use a
+   temporary [Cloudflare DNS-only load balancer](https://developers.cloudflare.com/load-balancing/load-balancers/dns-records/)
+   at the existing issuer hostname with a single enabled pool and the
+   CloudFront distribution hostname as the endpoint. This may require
+   the paid Load Balancing add-on. Rehearse DNS-only precedence over a Worker
+   Custom Domain and CNAME creation behind the load balancer on a disposable
+   hostname first. Abort if either operation is unavailable or changes the
+   TLS route for clients still using the old address.
+4. **Verify before detaching.** Capture the old Worker IPv4 and IPv6 answers
+   before enabling the bridge. Verify that the zone's authoritative servers
+   now return the CloudFront path and that both documents are correct via
+   public recursive resolvers. Use `curl --resolve` against the old cached
+   addresses to verify they still serve both documents. Keep both paths live
+   for at least the old DNS TTL and one successful ESO refresh cycle (one
+   hour). Repeatedly check STS using fresh tokens and verify the ESO
+   `ExternalSecret` reports a new successful refresh during the overlap.
+5. **Finish the DNS cutover.** Leave the load balancer enabled. Detach the
+   old Worker Custom Domain, then apply the bootstrap plan to create the
+   DNS-only issuer CNAME. Once the CNAME is present, disable the bridge and
+   verify both authoritative DNS and STS again. Remove the temporary bridge
+   after a successful refresh. Delete the old Worker and its unused edge
+   certificate if still present; the backbone apply revokes its API token.
+   Remove the old thumbprint once traffic and resolver caches have drained.
+
+For the STS check, create a short token for the existing ESO ServiceAccount
+with audience `sts.amazonaws.com`, pass it directly to
+`aws sts assume-role-with-web-identity`, and request only
+`AssumedRoleUser.Arn` as output. Do not log the token or returned credentials.
+
+If the overlap check fails before detachment, disable the bridge; the
+existing Worker remains authoritative. If it fails after detachment, keep
+the working CloudFront path live through the bridge while removing the CNAME
+and reattaching the Worker Custom Domain. Verify the Worker before disabling
+the bridge. Keep the script and both TLS thumbprints until cutover passes.
+
+The model gateway retains account-wide Workers Scripts Write for its Worker
+and custom domain. Cloudflare cannot restrict that grant to a script. It no
+longer grants DNS Write to that token. The issuer's DNS-only CNAME stays off
+the Worker proxy. This removes the Worker content dependency; any principal
+with DNS Write on the issuer's zone is still trusted for DNS integrity.
+
+To rotate the K3s signing key, apply the updated public JWKS from
+`kubectl get --raw /openid/v1/jwks` through this bootstrap. Keep the old public
+key in the JWKS until all tokens signed with it expire.
 
 ### Terraform Cloud
 

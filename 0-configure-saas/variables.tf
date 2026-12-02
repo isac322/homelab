@@ -5,6 +5,17 @@ variable "cloudflare_bootstrap_api_token" {
   ephemeral   = true
 }
 
+variable "cloudflare_issuer_expires_on" {
+  type        = string
+  description = "RFC 3339 expiration of the Cloudflare token issuer. Set no more than 90 days ahead."
+}
+
+variable "cloudflare_issuer_allowed_ips" {
+  type        = set(string)
+  description = "CIDRs of any fixed HCP Terraform agent egress addresses."
+  default     = []
+}
+
 variable "vultr_personal_access_token" {
   type      = string
   sensitive = true

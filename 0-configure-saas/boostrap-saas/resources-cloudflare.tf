@@ -18,10 +18,26 @@ locals {
   }
 }
 
-# Token allowed to create new tokens.
-# Can only be used from specific ip range.
+# Hosted HCP Terraform execution has no published stable egress. Set the
+# allowlist only after the backbone workspace moves to agents with fixed egress.
 resource "cloudflare_api_token" "homelab_api_token_create" {
-  name = "homelab_api_token_create"
+  name       = "homelab_api_token_create_${formatdate("YYYYMMDDhhmmss", var.cloudflare_issuer_expires_on)}"
+  expires_on = var.cloudflare_issuer_expires_on
+  condition = length(var.cloudflare_issuer_allowed_ips) == 0 ? null : {
+    request_ip = { in = sort(tolist(var.cloudflare_issuer_allowed_ips)) }
+  }
+
+  lifecycle {
+    create_before_destroy = true
+
+    precondition {
+      condition = (
+        timecmp(var.cloudflare_issuer_expires_on, plantimestamp()) > 0 &&
+        timecmp(var.cloudflare_issuer_expires_on, timeadd(plantimestamp(), "2160h")) <= 0
+      )
+      error_message = "The issuer token expiration must be in the next 90 days."
+    }
+  }
 
   policies = [
     {
@@ -40,8 +56,23 @@ resource "cloudflare_api_token" "homelab_api_token_create" {
         { id = local.zone_permission_groups["DNS Write"] },
       ]
       resources = jsonencode({
-        "com.cloudflare.api.account.zone.*" = "*"
+        "com.cloudflare.api.account.zone.${data.cloudflare_zone.main.id}" = "*"
       })
     }
   ]
+}
+
+resource "cloudflare_api_token" "vultr_dns" {
+  name = "homelab_vultr_dns"
+
+  policies = [{
+    effect = "allow"
+    permission_groups = [
+      { id = local.zone_permission_groups["Zone Read"] },
+      { id = local.zone_permission_groups["DNS Write"] },
+    ]
+    resources = jsonencode({
+      "com.cloudflare.api.account.zone.${data.cloudflare_zone.main.id}" = "*"
+    })
+  }]
 }

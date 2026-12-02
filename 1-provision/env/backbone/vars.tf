@@ -14,6 +14,21 @@ variable "cloudflare_main_zone_id" {
   description = "Cloudflare zone ID for bhyoo.com"
 }
 
+variable "k8s_oidc_tls_thumbprints" {
+  description = "Explicit top-intermediate CA SHA-1 thumbprints for issuer TLS fallback (old and new during migration)."
+  type        = set(string)
+  default     = null
+
+  validation {
+    condition = var.k8s_oidc_tls_thumbprints == null ? true : (
+      length(var.k8s_oidc_tls_thumbprints) >= 1 &&
+      length(var.k8s_oidc_tls_thumbprints) <= 5 &&
+      alltrue([for thumbprint in var.k8s_oidc_tls_thumbprints : can(regex("^[a-f0-9]{40}$", thumbprint))])
+    )
+    error_message = "Supply one to five lowercase SHA-1 certificate thumbprints with no separators."
+  }
+}
+
 variable "github_personal_access_token" {
   type        = string
   description = <<-EOT

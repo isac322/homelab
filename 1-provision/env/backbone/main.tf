@@ -51,9 +51,11 @@ provider "cloudflare" {
   alias     = "model_gateway"
   api_token = module.dns_secrets.model_gateway_tf.api_token
 }
+# Terraform still needs the historical alias to forget the Worker state.
+# A forget plan does not refresh or destroy it and needs no Workers access.
 provider "cloudflare" {
   alias     = "k8s_oidc"
-  api_token = module.dns_secrets.k8s_oidc_tf.api_token
+  api_token = var.cloudflare_token_for_token_issuing
 }
 provider "github" {
   owner = "isac322"
