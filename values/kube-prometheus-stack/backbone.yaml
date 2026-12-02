@@ -812,7 +812,7 @@ grafana:
                 target: '{{`{{ $labels.source_alertname }}{{ with $labels.namespace }} · {{ . }}{{ end }}{{ with $labels.job }} · {{ . }}{{ end }}{{ with $labels.pod }} · {{ . }}{{ end }}`}}'
                 current_value: '{{`severity={{ $labels.severity }}, firing`}}'
                 threshold: Prometheus 규칙의 for 조건을 넘겨 firing 상태임
-                description: '{{`Prometheus 규칙 {{ $labels.source_alertname }}이 발행한 알림을 전달합니다. 규칙 설명과 런북: https://prometheus.bhyoo.com/alerts?search={{ $labels.source_alertname }}`}}'
+                description: '{{`Prometheus 규칙 {{ $labels.source_alertname }}이 발행한 알림을 전달합니다.`}}'
                 summary: Prometheus 알림이 발생했습니다.
               labels:
                 managed_by: gitops
@@ -1697,34 +1697,6 @@ prometheusOperator:
 ## Deploy a Prometheus instance
 ##
 prometheus:
-  ingress:
-    enabled: false
-    ingressClassName: traefik
-
-    annotations:
-      cert-manager.io/cluster-issuer: cluster-issuer-acme
-      cert-manager.io/private-key-algorithm: ECDSA
-      cert-manager.io/private-key-size: '384'
-      traefik.ingress.kubernetes.io/router.entrypoints: websecure
-
-    hosts:
-      - prometheus.bhyoo.com
-
-    tls:
-      - secretName: prometheus-general-tls
-        hosts:
-          - prometheus.bhyoo.com
-
-  route:
-    main:
-      enabled: true
-      hostnames:
-        - prometheus.bhyoo.com
-      parentRefs:
-        - name: bhyoo-gateway
-          namespace: ingress-ctrl
-          sectionName: https
-
   # Expose and scrape the Thanos sidecar so the Thanos/Sidecar dashboard has
   # data. Its queries select job=~".*thanos-sidecar.*", so the job label is
   # pinned instead of using the generated Service name.
@@ -1738,6 +1710,9 @@ prometheus:
         action: replace
 
   prometheusSpec:
+    # The reloader sends SIGHUP; the Operator only enables HTTP lifecycle for HTTP reloads.
+    reloadStrategy: ProcessSignal
+
     podMonitorSelectorNilUsesHelmValues: false
     serviceMonitorSelectorNilUsesHelmValues: false
     ruleSelectorNilUsesHelmValues: false
@@ -1861,3 +1836,37 @@ prometheus:
       fsGroupChangePolicy: OnRootMismatch
 
 cleanPrometheusOperatorObjectNames: true
+
+extraManifests:
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: shared-prometheus
+      namespace: prometheus
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+          operator.prometheus.io/name: shared
+      policyTypes:
+        - Ingress
+      ingress:
+        # Prometheus scrapes itself, its config reloader and its Thanos sidecar.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+                  operator.prometheus.io/name: shared
+          ports:
+            - port: 9090
+            - port: 8080
+            - port: 10902
+        # Thanos Query reads recent samples from the sidecar's StoreAPI.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: thanos
+                  app.kubernetes.io/instance: thanos
+                  app.kubernetes.io/component: query
+          ports:
+            - port: 10901
