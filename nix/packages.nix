@@ -106,11 +106,8 @@ in
     secretApp "import-wireguard-host" "Verify or encrypt an existing host WireGuard identity"
       "import-host";
   copy-k3s-token =
-    secretApp "copy-k3s-token" "Copy role-specific K3s credentials from a cluster server"
+    secretApp "copy-k3s-token" "Copy an existing cluster join token into one host ciphertext bundle"
       "copy-k3s-token";
-  gen-k3s-agent-token =
-    secretApp "gen-k3s-agent-token" "Generate and encrypt a dedicated K3s agent token"
-      "gen-k3s-agent-token";
   stage-secrets =
     secretApp "stage-secrets" "Stage an encrypted host secret bundle as an atomic runtime generation"
       "stage-secrets";
