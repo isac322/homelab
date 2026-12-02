@@ -19,9 +19,92 @@ existingObjstoreSecretItems:
   - key: objstore.yml
     path: objstore.yml
 
+# The built-in policies also allow any pod carrying a generic client label.
+# Keep the same policy names and restrict ingress to the actual callers.
+extraDeploy:
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: thanos-query
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: thanos
+          app.kubernetes.io/instance: thanos
+          app.kubernetes.io/component: query
+      policyTypes: [Ingress]
+      ingress:
+        # The Service maps HTTP port 9090 to the Query pod's port 10902.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: thanos
+                  app.kubernetes.io/instance: thanos
+                  app.kubernetes.io/component: query-frontend
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+                  operator.prometheus.io/name: shared
+          ports:
+            - port: 10902
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: thanos-query-frontend
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: thanos
+          app.kubernetes.io/instance: thanos
+          app.kubernetes.io/component: query-frontend
+      policyTypes: [Ingress]
+      ingress:
+        # Grafana uses this frontend as its Prometheus datasource.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: grafana
+                  app.kubernetes.io/instance: shared
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+                  operator.prometheus.io/name: shared
+          ports:
+            - port: 9090
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: thanos-storegateway
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: thanos
+          app.kubernetes.io/instance: thanos
+          app.kubernetes.io/component: storegateway
+      policyTypes: [Ingress]
+      ingress:
+        # Query reads historical blocks over gRPC; Prometheus scrapes metrics.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: thanos
+                  app.kubernetes.io/instance: thanos
+                  app.kubernetes.io/component: query
+          ports:
+            - port: 10901
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+                  operator.prometheus.io/name: shared
+          ports:
+            - port: 10902
+
 query:
   enabled: true
   replicaCount: 1
+  networkPolicy:
+    enabled: false
   stores:
     - dnssrv+_grpc._tcp.prometheus-operated.prometheus.svc.cluster.local
   replicaLabel:
@@ -39,6 +122,8 @@ query:
 queryFrontend:
   enabled: true
   replicaCount: 1
+  networkPolicy:
+    enabled: false
   extraFlags:
     - --query-range.split-interval=24h
     - --labels.split-interval=24h
@@ -60,6 +145,8 @@ queryFrontend:
 storegateway:
   enabled: true
   replicaCount: 1
+  networkPolicy:
+    enabled: false
   extraFlags:
     - --index-cache-size=512MB
   # Heavy I/O on a volume served by rock5bp: required so it returns there after
