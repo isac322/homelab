@@ -9,45 +9,101 @@ on:
   workflow_dispatch:
 
 jobs:
-  backbone:
+  changes:
     runs-on: ubuntu-latest
     permissions:
+      contents: read
+    outputs:
+      backbone: ${{ steps.diff.outputs.backbone }}
+      prod: ${{ steps.diff.outputs.prod }}
+    steps:
+      - name: Checkout
+        if: github.event_name != 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Check Terraform paths
+        id: diff
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # The push trigger is master-only; apply both workspaces on every push.
+            printf '%s\n' 'backbone=true' 'prod=true' >> "$GITHUB_OUTPUT"
+            exit
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            range="$PR_BASE...$PR_HEAD"
+          elif git rev-parse --verify --quiet HEAD^ >/dev/null; then
+            range='HEAD^..HEAD'
+          else
+            printf '%s\n' 'backbone=false' 'prod=false' >> "$GITHUB_OUTPUT"
+            exit
+          fi
+
+          changed() {
+            local job=$1 status
+            shift
+            if git diff --quiet --no-renames "$range" -- "$@"; then
+              echo "$job=false"
+            else
+              status=$?
+              if (( status != 1 )); then
+                return "$status"
+              fi
+              echo "$job=true"
+            fi
+          }
+
+          {
+            changed backbone \
+              ':(glob)1-provision/env/backbone/**/*.tf' \
+              ':(glob)1-provision/env/backbone/files/**' \
+              ':(glob)1-provision/modules/dns-secrets/**/*.tf' \
+              '0-configure-saas/boostrap-saas/resources-aws.tf' \
+              '0-configure-saas/boostrap-saas/resources-terraform-cloud.tf'
+            changed prod \
+              ':(glob)1-provision/env/prod-vultr/**/*.tf' \
+              ':(glob)1-provision/modules/vultr-cluster/**/*.tf' \
+              ':(glob)ssh_pub_keys/*.pub' \
+              '0-configure-saas/boostrap-saas/resources-aws.tf' \
+              '0-configure-saas/boostrap-saas/resources-terraform-cloud.tf'
+          } >> "$GITHUB_OUTPUT"
+
+  backbone:
+    needs: changes
+    if: needs.changes.outputs.backbone == 'true'
+    environment: ${{ github.ref == 'refs/heads/master' && github.event_name == 'push' && 'terraform-apply' || 'terraform-plan' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
-      - name: Get changed files
-        id: changed-files
-        uses: tj-actions/changed-files@v47.0.6
-        with:
-          files: |
-            1-provision/env/backbone/**/*.tf
-            1-provision/env/backbone/files/**
-            1-provision/modules/dns-secrets/**/*.tf
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Terraform
-        if: steps.changed-files.outputs.any_changed == 'true' || (github.ref == 'refs/heads/master' && github.event_name == 'push')
         uses: ./.github/actions/terraform
         with:
           token: ${{ secrets.TF_API_TOKEN }}
           path: 1-provision/env/backbone
 
   prod:
+    needs: changes
+    if: needs.changes.outputs.prod == 'true'
+    environment: ${{ github.ref == 'refs/heads/master' && github.event_name == 'push' && 'terraform-apply' || 'terraform-plan' }}
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-      - name: Get changed files
-        id: changed-files
-        uses: tj-actions/changed-files@v47
-        with:
-          files: |
-            1-provision/env/prod-vultr/**/*.tf
-            1-provision/modules/vultr-cluster/**/*.tf
-            ssh_pub_keys/*.pub
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Terraform
-        if: steps.changed-files.outputs.any_changed == 'true' || (github.ref == 'refs/heads/master' && github.event_name == 'push')
         uses: ./.github/actions/terraform
         with:
           token: ${{ secrets.TF_API_TOKEN }}

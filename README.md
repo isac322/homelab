@@ -234,6 +234,27 @@ K3s version과 순차 rollout은 기존 Rancher `system-upgrade-controller`가 �
 - 최소 운영 주의사항: Alpine base 변경 시 `util-linux-misc=2.42.3-r1` pin과 `nf_tables`·`unshare`·native DRM guard를 유지한다. 이번 n8n 업그레이드는 5개 forward migration(261→266)을 실행했으므로 downgrade 전 검증된 pre-upgrade SQLite backup restore가 선행돼야 한다. Alloy는 `image.tag`와 `image.digest`를 따로 설정하며, Running 상태의 이전 실패 revision retry를 종료할 때 `status.operationState.phase`를 `Terminating`으로 전환한 후 새 revision으로 동기화한다.
 - Pod 배치는 노드별 수동 affinity 대신 자동 재배치로 맞춘다. descheduler(`values/descheduler/backbone.yaml`, 15분 주기, 주기당 최대 5개)는 `LowNodeUtilization`을 실사용량이 아니라 Pod requests 기준으로 계산하고, preferred node affinity도 다시 적용해 재부팅 뒤 밀려난 Pod를 원래 노드로 돌린다. PVC Pod는 노드에 묶인 storage class(`ssd-single*`, `ssd-ha-local`)만 보호하며, pillar-csi 네트워크 볼륨 Pod는 옮길 수 있다. `issue-agent-runner`는 실행 중 작업을 끊지 않도록 균형 대상에서 뺀다. 특정 노드에 있어야 하는 Pod는 required affinity로 고정하고(prometheus-shared·thanos-storegateway는 rock5bp가 제공하는 볼륨에 무거운 I/O를 하므로 rock5bp required), 그 밖에 옮기면 안 되는 Pod에는 `descheduler.alpha.kubernetes.io/prefer-no-eviction`을 단다(`noEvictionPolicy: Mandatory`). K3s server 노드는 `kube-reserved=memory=<GOMEMLIMIT>`(rpi4 1792Mi, 그 외 2Gi)와 `eviction-hard=memory.available<100Mi`로 K3s 몫을 Allocatable에서 뺀다(cgroup 제한은 걸지 않음). Flareway 데이터 경로는 WARP가 QUIC(UDP 7844)를 막는 macmini를 `values/flareway/backbone.yaml`의 required affinity로 제외한다.
 
+### GitHub Actions 시크릿 이전
+
+1. 머지 전에 `terraform-plan` 환경에 `isac322` 필수 리뷰를 설정한다. 본인 PR도 승인할 수 있도록 **Prevent self-review**는 끈다. `terraform-apply`, `release-charts` 환경은 **Selected branches and tags**에서 `master` 브랜치만 허용하고 태그는 허용하지 않는다. PR에서 Terraform plan을 실행할 때는 해당 커밋과 Terraform 변경을 검토한 뒤 환경 실행을 승인한다.
+2. 머지 후 첫 `master` Terraform run이 성공할 때까지 저장소 시크릿을 유지한다. 환경과 정책은 Terraform이 가져오며, 기존 저장소 시크릿은 삭제하지 않고 Terraform 상태에서만 분리한다.
+3. 보호 규칙을 확인하고 아래 명령으로 새 토큰을 등록한다. 프롬프트에 입력하고 명령줄 인자나 Terraform 변수에는 넣지 않는다. 이후 backbone apply가 환경 시크릿의 메타데이터만 가져온다.
+
+   ```sh
+   gh secret set TF_API_TOKEN --repo isac322/homelab --env terraform-plan
+   gh secret set TF_API_TOKEN --repo isac322/homelab --env terraform-apply
+   gh secret set CHART_GITHUB_TOKEN --repo isac322/homelab --env release-charts
+   ```
+
+4. `gh secret list --repo isac322/homelab --env <환경>`으로 세 이름과 범위를 확인한다. 새 PR의 승인된 plan, 다음 `master` apply, `master` 차트 릴리스를 확인한다. 같은 이름의 환경 시크릿이 저장소 시크릿보다 우선한다. 기존 실행에 영향이 없도록 실행 중인 작업이 끝난 뒤 저장소 복사본을 삭제한다.
+
+   ```sh
+   gh secret delete TF_API_TOKEN --repo isac322/homelab
+   gh secret delete CHART_GITHUB_TOKEN --repo isac322/homelab
+   ```
+
+5. 저장소 복사본이 사라졌는지 확인하고 예전 토큰을 폐기한다. 문제가 생기면 보호된 환경의 시크릿을 수정한다. 저장소 범위로 복구하면 다시 모든 워크플로에서 읽을 수 있다.
+
 ### 공개 webhook ingress (Flareway)
 
 - `argocd/apps/flareway.yaml`은 chart `0.6.0`과 controller digest를 고정하며, `apps/objects/flareway/`는 전용 계정 권한·Tunnel·Gateway를 관리한다. 공개 listener는 `argocd-webhook.bhyoo.com/api/webhook`과 `issue-agent-webhook.bhyoo.com/webhooks/github`만 정확히 일치시킨다. 일반 앱과 NAS ingress는 계속 Cilium을 사용한다.

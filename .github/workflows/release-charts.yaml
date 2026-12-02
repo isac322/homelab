@@ -11,6 +11,8 @@ on:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/master'
+    environment: release-charts
     permissions:
       contents: write
     env:
@@ -20,17 +22,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Checkout Helm chart repo
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.CHART_REPO }}
           path: .helm-chart-repo
           token: ${{ secrets.CHART_GITHUB_TOKEN }}
 
       - name: Install yq - portable yaml processor
-        uses: mikefarah/yq@v4.54.1
+        uses: mikefarah/yq@f2944b823f84906a127dbd29e4c2a3e60c4e550e # v4.54.3
 
       - name: Collect charts
         id: charts
@@ -55,7 +57,7 @@ jobs:
           | tar zxf - -C /usr/local/bin
 
       - name: Install Helm
-        uses: azure/setup-helm@v5.0.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Helm Deps
         # language=Bash
