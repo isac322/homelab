@@ -49,7 +49,7 @@ jobs:
       build_revision: ${{ steps.check.outputs.build_revision }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # revision.sh counts build-input commits, so it needs full history;
           # blob:none keeps the clone small since only trees are inspected.
@@ -112,7 +112,7 @@ jobs:
       VA48_REV: ${{ needs.check.outputs.build_revision }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build kernel packages
         # build.sh runs everything inside a `debian:trixie` container and
