@@ -1,14 +1,3 @@
-variable "cloudflare_origin_ca_key" {
-  type        = string
-  description = "https://developers.cloudflare.com/fundamentals/api/get-started/ca-keys/"
-  sensitive   = true
-  ephemeral   = true
-  validation {
-    condition     = length(var.cloudflare_origin_ca_key) > 0
-    error_message = "requires non-zero cloudflare_origin_ca_key"
-  }
-}
-
 variable "vultr_personal_access_token" {
   type      = string
   sensitive = true

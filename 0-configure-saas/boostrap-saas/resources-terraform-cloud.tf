@@ -38,10 +38,6 @@ resource "tfe_workspace_variable_set" "aws-to-backbone" {
   variable_set_id = tfe_variable_set.aws.id
   workspace_id    = tfe_workspace.backbone.id
 }
-resource "tfe_workspace_variable_set" "aws-to-vultr" {
-  variable_set_id = tfe_variable_set.aws.id
-  workspace_id    = tfe_workspace.vultr.id
-}
 resource "tfe_variable" "aws_env_enable" {
   key             = "TFC_AWS_PROVIDER_AUTH"
   value           = "true"
@@ -54,28 +50,6 @@ resource "tfe_variable" "aws_role_arn" {
   category        = "env"
   sensitive       = true
   variable_set_id = tfe_variable_set.aws.id
-}
-
-##
-
-resource "tfe_variable_set" "aws_params" {
-  name         = "aws-parameters"
-  description  = "AWS related runtime parameters"
-  organization = tfe_organization.this.name
-}
-resource "tfe_workspace_variable_set" "aws_param_to_backbone" {
-  variable_set_id = tfe_variable_set.aws_params.id
-  workspace_id    = tfe_workspace.backbone.id
-}
-resource "tfe_workspace_variable_set" "aws_param_to_vultr" {
-  variable_set_id = tfe_variable_set.aws_params.id
-  workspace_id    = tfe_workspace.vultr.id
-}
-resource "tfe_variable" "aws_iam_group_name_cf_origin_ca_cert_issuer" {
-  key             = "aws_iam_group_name_cf_origin_ca_cert_issuer"
-  value           = aws_iam_group.cf_origin_ca_cert_issuer.name
-  category        = "terraform"
-  variable_set_id = tfe_variable_set.aws_params.id
 }
 
 ##

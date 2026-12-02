@@ -81,44 +81,14 @@ data "aws_iam_policy_document" "terraform-cloud-deployer-assume-role-policy" {
       test = "StringLike"
       values = [
         "organization:${tfe_organization.this.name}:project:${tfe_project.homelab.name}:workspace:${tfe_workspace.backbone.name}:run_phase:*",
-        "organization:${tfe_organization.this.name}:project:${tfe_project.homelab.name}:workspace:${tfe_workspace.vultr.name}:run_phase:*",
       ]
       variable = "app.terraform.io:sub"
     }
   }
 }
 data "aws_iam_policy_document" "terraform-cloud-deployer-policy" {
-  statement {
-    effect = "Allow"
-    actions = [
-      "iam:AddUserToGroup",
-      "iam:RemoveUserFromGroup",
-    ]
-    resources = [aws_iam_group.cf_origin_ca_cert_issuer.arn]
-  }
-
-  statement {
-    effect = "Allow"
-    actions = [
-      "iam:CreateUser",
-      "iam:GetUser",
-      "iam:UpdateUser",
-      "iam:DeleteUser",
-      "iam:TagUser",
-      "iam:CreateAccessKey",
-      "iam:ListAccessKeys",
-      "iam:UpdateAccessKey",
-      "iam:DeleteAccessKey",
-      "iam:ListGroupsForUser",
-      "iam:PutUserPolicy",
-      "iam:GetUserPolicy",
-      "iam:DeleteUserPolicy",
-    ]
-    resources = ["arn:aws:iam::${var.aws_admin_account_id}:user/homelab/sa/*"]
-  }
-
-  # Web-identity roles for cluster ServiceAccounts (1-provision/env/backbone/res-k8s-oidc.tf).
-  # Same reach as the IAM users above: only the /homelab/sa/ path.
+  # Web-identity roles for cluster ServiceAccounts (1-provision/env/backbone/res-k8s-oidc.tf),
+  # limited to the /homelab/sa/ path.
   statement {
     effect = "Allow"
     actions = [
@@ -173,44 +143,5 @@ data "aws_iam_policy_document" "terraform-cloud-deployer-policy" {
       "ssm:DescribeParameters",
     ]
     resources = ["*"]
-  }
-
-  statement {
-    effect = "Deny"
-    actions = [
-      "ssm:PutParameter",
-      "ssm:DeleteParameter",
-    ]
-    resources = [aws_ssm_parameter.cloudflare_origin_ca_key.arn]
-  }
-}
-
-################### parameters ###################
-
-resource "aws_ssm_parameter" "cloudflare_origin_ca_key" {
-  name        = "/homelab/shared/cloudflare/token/origin-ca"
-  description = "https://developers.cloudflare.com/fundamentals/api/get-started/ca-keys/#viewchange-your-origin-ca-keys"
-  type        = "SecureString"
-  value_wo    = var.cloudflare_origin_ca_key
-  # Terraform cannot see a write-only value change. Bump this after
-  # rotating cloudflare_origin_ca_key so the new value is written.
-  value_wo_version = 1
-}
-
-
-resource "aws_iam_group" "cf_origin_ca_cert_issuer" {
-  name = "cloudflare-origin-ca-cert-issuer"
-  path = "/homelab/shared/sa/"
-}
-resource "aws_iam_group_policy" "read_cf_origin_ca" {
-  name   = "read-cf-origin-ca"
-  group  = aws_iam_group.cf_origin_ca_cert_issuer.name
-  policy = data.aws_iam_policy_document.cloudflare_origin_ca_cert_generator.json
-}
-data "aws_iam_policy_document" "cloudflare_origin_ca_cert_generator" {
-  statement {
-    effect    = "Allow"
-    actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.cloudflare_origin_ca_key.arn]
   }
 }

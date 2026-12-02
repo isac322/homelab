@@ -37,7 +37,6 @@ provider "cloudflare" {
 module "saas" {
   source = "./boostrap-saas"
 
-  cloudflare_origin_ca_key            = var.cloudflare_origin_ca_key
   vultr_personal_access_token         = var.vultr_personal_access_token
   postmark_account_token              = var.postmark_account_token
   openai_api_key                      = var.openai_api_key
