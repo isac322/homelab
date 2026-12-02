@@ -144,8 +144,8 @@ metrics:
 # that expires 15 days later. Either way every attach/detach and export call
 # fails. The chart uses this lifetime for the CA and both leaves, so the
 # long value keeps the CA and the loaded certificates valid for the
-# foreseeable future. Restart the controller and agent together after
-# any reissue (see README).
+# foreseeable future. A CA reissue does not reissue the leaves: reissue
+# both leaves, then restart the controller and agent together (see README).
 mtls:
   enabled: true
   certManager:
