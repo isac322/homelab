@@ -24,6 +24,8 @@ jobs:
             1-provision/env/backbone/**/*.tf
             1-provision/env/backbone/files/**
             1-provision/modules/dns-secrets/**/*.tf
+            0-configure-saas/boostrap-saas/resources-aws.tf
+            0-configure-saas/boostrap-saas/resources-terraform-cloud.tf
       - name: Terraform
         if: steps.changed-files.outputs.any_changed == 'true' || (github.ref == 'refs/heads/master' && github.event_name == 'push')
         uses: ./.github/actions/terraform
@@ -46,6 +48,8 @@ jobs:
             1-provision/env/prod-vultr/**/*.tf
             1-provision/modules/vultr-cluster/**/*.tf
             ssh_pub_keys/*.pub
+            0-configure-saas/boostrap-saas/resources-aws.tf
+            0-configure-saas/boostrap-saas/resources-terraform-cloud.tf
       - name: Terraform
         if: steps.changed-files.outputs.any_changed == 'true' || (github.ref == 'refs/heads/master' && github.event_name == 'push')
         uses: ./.github/actions/terraform
