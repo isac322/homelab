@@ -142,6 +142,34 @@
                 rock.environment.etc."systemd/system/systemd-networkd.service.d/50-homelab-wireguard-credentials.conf".text;
               rockK3s = rock.environment.etc."rancher/k3s/config.yaml".text;
               firewall = rpi5.environment.etc."iptables/rules.v4".text;
+              edgeAuditConfigured =
+                rules:
+                let
+                  lines = lib.splitString "\n" rules;
+                  chainRules = chain: lib.filter (lib.hasPrefix "-A ${chain} ") lines;
+                  auditJumps =
+                    path:
+                    map (subnet: "${path subnet} -m conntrack --ctstate NEW -j HOMELAB_EDGE_AUDIT") [
+                      "10.222.0.192/27"
+                      "10.222.0.224/27"
+                    ];
+                in
+                lib.take 3 (lib.drop 3 (chainRules "HOMELAB_INPUT"))
+                == auditJumps (subnet: "-A HOMELAB_INPUT -i wg0 -s ${subnet}")
+                ++ [ "-A HOMELAB_INPUT -p icmp --icmp-type echo-request -m conntrack --ctstate NEW -j ACCEPT" ]
+                &&
+                  lib.take 4 (chainRules "HOMELAB_FORWARD") == auditJumps (
+                    subnet: "-A HOMELAB_FORWARD -i wg0 -s ${subnet} -o wg0 -d ${topology.wg0.trustedNetwork}"
+                  )
+                  ++ [
+                    "-A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.trustedNetwork} -d ${topology.wg0.edgeNetwork} -j ACCEPT"
+                    "-A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.edgeNetwork} -d ${topology.wg0.trustedNetwork} -j ACCEPT"
+                  ]
+                &&
+                  chainRules "HOMELAB_EDGE_AUDIT" == [
+                    "-A HOMELAB_EDGE_AUDIT -p tcp -m iprange --dst-range 10.222.0.1-10.222.0.4 -m multiport --dports 80,443 -j RETURN"
+                    ''-A HOMELAB_EDGE_AUDIT -m limit --limit 6/minute --limit-burst 10 -j LOG --log-prefix "HOMELAB-EDGE-AUDIT "''
+                  ];
               hosts = n2p1.environment.etc.hosts.text;
               rockLan = rock.environment.etc."systemd/network/10-homelab-lan.network".text;
               rockResolved = rock.environment.etc."systemd/resolved.conf".text;
@@ -340,6 +368,8 @@
             assert builtins.elem "iptables.service" macmini.systemd.services.homelab-k3s.requires;
             assert rock.homelab.firewall.manageRules == false;
             assert rpi5.homelab.firewall.manageRules;
+            assert edgeAuditConfigured firewall;
+            assert edgeAuditConfigured rpi5.environment.etc."homelab/firewall.rules".text;
             assert !(builtins.elem "cron" rock.homelab.distroPackages.absent);
             assert builtins.elem "cron" n2p1.homelab.distroPackages.absent;
             assert !(builtins.hasAttr "homelab/firewall.rules" rock.environment.etc);
