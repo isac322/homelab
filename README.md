@@ -16,7 +16,7 @@ nix run .#homelab-host -- inventory
 
 ## Secret model
 
-WireGuard ciphertext는 `nix/secrets/wireguard/hosts/<nodeId>.sops.yaml`에 둔다. 각 bundle은 세 recipient로 암호화한다: 해당 node의 host-local age identity, 일상적인 SOPS 작업에 사용하는 online operator identity, 비상 복구에만 쓰는 offline recovery identity. host identity는 node마다 하나씩 만들고, operator/recovery identity는 전체 host bundle에 공통으로 사용한다. K3s node bundle에는 기존 cluster의 canonical server token을 byte-exact base64로 저장한다. recipient의 `REPLACE_WITH_*` 값은 배포를 의도적으로 막는 placeholder다.
+WireGuard ciphertext는 `nix/secrets/wireguard/hosts/<nodeId>.sops.yaml`에 둔다. 각 bundle은 해당 node의 host-local age identity, 공통 online operator identity, 공통 offline recovery identity에 암호화한다. K3s server bundle은 server token과 별도의 agent token을 저장하며, agent bundle에는 agent token만 저장한다. 전환 및 server token 회전 순서는 [K3s token runbook](nix/secrets/README)을 따른다. recipient의 `REPLACE_WITH_*` 값은 배포를 의도적으로 막는 placeholder다.
 이 저장소의 secret app은 `SOPS_AGE_KEY_FILE`이 없으면 `${XDG_CONFIG_HOME:-$HOME/.config}/sops/age/keys.txt`를 online operator identity 경로로 사용한다. 다른 위치를 쓰려면 `HOMELAB_OPERATOR_AGE_KEY_FILE` 또는 `SOPS_AGE_KEY_FILE`을 명시한다.
 
 ```bash

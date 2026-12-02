@@ -204,7 +204,12 @@ if test "$PRESERVE_NAS_STATE" = true; then test "$MANAGE_FIREWALL_RULES" = false
 if test -e /var/lib/rancher/k3s; then K3S_STATE_PRESENT=true; else K3S_STATE_PRESENT=false; fi
 if test "$ROLE" = server || test "$ROLE" = agent; then
   test -L /var/lib/homelab-secrets/active
+  test -s /var/lib/homelab-secrets/active/k3s-agent-token.cred
+fi
+if test "$ROLE" = server; then
   test -s /var/lib/homelab-secrets/active/k3s-token.cred
+elif test "$ROLE" = agent; then
+  test ! -e /var/lib/homelab-secrets/active/k3s-token.cred
 fi
 test -s "$staging/etc-state.tar"
 test -s "$staging/sync-wireguard-runtime"
