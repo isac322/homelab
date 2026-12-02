@@ -11,5 +11,5 @@ spec:
     - namespace: jellyfin
       name: backbone
   clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+    - group: ''
+      kind: Namespace

@@ -10,6 +10,4 @@ spec:
   destinations:
     - namespace: loadbalancer
       name: backbone
-  clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+  clusterResourceWhitelist: []
