@@ -1,4 +1,21 @@
 clusterSecretStore:
+  # Only these namespaces may read SSM through this store. Add the namespace
+  # here in the same change that adds a new ExternalSecret using
+  # `cluster-secrets`, otherwise it fails with "using cluster store ... is not
+  # allowed from namespace ...".
+  conditions:
+    - namespaces:
+        - argocd
+        - cert-manager
+        - dns-manager
+        - flareway-system
+        - hermes
+        - hindsight
+        - immich
+        - issue-agent
+        - issue-agent-runner
+        - model-gateway
+        - prometheus
   aws:
     region: ap-northeast-2
     # Web identity: ESO mints a token for this ServiceAccount (audience
