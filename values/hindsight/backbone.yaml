@@ -6,18 +6,27 @@ api:
     tag: "1.2.1-slim@sha256:084af5a6522d67f5905f7992cdb3d910d778496e5dd2566caec7cf82ed2e7d8c"
   # Tier 3. 14-day working set (2026-12-01): P50 1171Mi, P99 1268Mi, max scrape 1319Mi,
   # and 4 OOMKills at the 1536Mi limit while draining a retain backlog, so the real peak
-  # is above 1536Mi. Request 1.2 x P50; limit 1.25 x 1536Mi rounded up. Temporary until
-  # the retain-batch memory peak is understood.
+  # is above 1536Mi. Request 1.2 x P50. The limit is 4Gi only while three oversized
+  # documents (3.3k-8.4k facts) move into per-project banks: importing a 4.3k-fact
+  # document OOMKilled the API at 2Gi on 2026-12-02. Owner-approved; return it to 2Gi
+  # once those imports finish.
   resources:
     requests:
       cpu: 25m
       memory: 1408Mi
     limits:
       cpu: null
-      memory: 2Gi
+      memory: 4Gi
   env:
     HINDSIGHT_API_TENANT_EXTENSION: "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
     HINDSIGHT_API_MCP_ENABLED: "false"
+    # Background tasks (consolidation, retain, imports) share this pool. At the default
+    # 10 slots, ten banks consolidated at once on 2026-12-02, Postgres hit 5.5 cores and
+    # user recall timed out with HTTP 500 after 80 s. Four slots, with consolidation's
+    # default 2 reserved plus 1 reserved for retain, cap consolidation at 3 concurrent
+    # runs and always leave user writes a slot while ~79k migrated facts re-consolidate.
+    HINDSIGHT_API_WORKER_MAX_SLOTS: "4"
+    HINDSIGHT_API_WORKER_RETAIN_RESERVED_SLOTS: "1"
     # LLM: OpenAI with the key shared with embeddings (HINDSIGHT_API_LLM_API_KEY from hindsight-secrets).
     # gpt-6-luna ranks #2 on Hindsight 1.2.0's retain and all-operations leaderboards at the lowest cost.
     HINDSIGHT_API_LLM_PROVIDER: "openai"
