@@ -46,7 +46,6 @@ let
   wg0Address = topology.wg0.nodes.${name}.address or null;
   strip = address: if address == null then null else builtins.head (lib.splitString "/" address);
   tokenPath = config.homelab.k3s.tokenPath;
-  agentTokenPath = "/run/credentials/homelab-k3s.service/k3s-agent-token";
   manageRules = config.homelab.firewall.manageRules;
   firewallReconcile = pkgs.writeShellScript "homelab-k3s-firewall-reconcile" (
     if manageRules then
@@ -135,7 +134,6 @@ let
         server: ${hostConfig.k3sServer}
         node-ip: ${hostConfig.lanAddress}
         token-file: ${tokenPath}
-        agent-token-file: ${agentTokenPath}
         etcd-expose-metrics: true
         flannel-backend: none
         disable-network-policy: true
@@ -194,8 +192,8 @@ in
 {
   options.homelab.k3s.tokenPath = lib.mkOption {
     type = lib.types.str;
-    default = if server then "/run/credentials/homelab-k3s.service/k3s-token" else agentTokenPath;
-    description = "Machine-encrypted K3s join credential for this host's role.";
+    default = "/run/credentials/homelab-k3s.service/k3s-token";
+    description = "Machine-encrypted K3s token loaded by systemd for the daemon.";
   };
 
   options.homelab.k3s.goMemLimit = lib.mkOption {
@@ -309,7 +307,6 @@ in
         runtime_config=/run/rancher/k3s-managed/config.yaml
         install -m 0600 /etc/rancher/k3s/config.yaml "$runtime_config"
         test -s ${lib.escapeShellArg tokenPath}
-        ${lib.optionalString server "test -s ${lib.escapeShellArg agentTokenPath}"}
         for unit in k3s.service k3s-agent.service; do
           test "$(systemctl is-active "$unit" 2>/dev/null || true)" != active || {
             echo "$unit is still active; stop and disable the legacy K3s unit before activation" >&2
@@ -337,9 +334,8 @@ in
         RuntimeDirectory = "rancher/k3s-managed";
         RuntimeDirectoryMode = "0700";
         LoadCredentialEncrypted = [
-          "k3s-agent-token:/var/lib/homelab-secrets/active/k3s-agent-token.cred"
-        ]
-        ++ lib.optional server "k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred";
+          "k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred"
+        ];
       };
       environment = lib.optionalAttrs server { GOMEMLIMIT = config.homelab.k3s.goMemLimit; };
     };

@@ -1466,20 +1466,8 @@ if test "$ROLE" = server || test "$ROLE" = agent; then
     sleep 2
   done
   stage=k3s-credential-config
-  sudo -n test -s /var/lib/homelab-secrets/active/k3s-agent-token.cred
-  systemctl cat homelab-k3s.service | grep -Fx 'LoadCredentialEncrypted=k3s-agent-token:/var/lib/homelab-secrets/active/k3s-agent-token.cred'
-  if test "$ROLE" = server; then
-    sudo -n test -s /var/lib/homelab-secrets/active/k3s-token.cred
-    systemctl cat homelab-k3s.service | grep -Fx 'LoadCredentialEncrypted=k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred'
-  else
-    sudo -n sh -ceu '
-      pid=$(systemctl show --property=MainPID --value homelab-k3s.service)
-      test "$pid" -gt 0
-      test ! -e /var/lib/homelab-secrets/active/k3s-token.cred
-      test ! -e "/proc/$pid/root/run/credentials/homelab-k3s.service/k3s-token"
-      test ! -e /var/lib/rancher/k3s/server/token
-    '
-  fi
+  sudo -n test -s /var/lib/homelab-secrets/active/k3s-token.cred
+  systemctl cat homelab-k3s.service | grep -Fx 'LoadCredentialEncrypted=k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred'
   stage=k3s-graceful-shutdown
   shutdown_config=/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-graceful-node-shutdown.conf
   sudo -n grep -qx "shutdownGracePeriodByPodPriority:" "$shutdown_config"
