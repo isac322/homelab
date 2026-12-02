@@ -36,17 +36,11 @@ workspace. The existing token is "Terraform - homelab-backbone"; regenerate it
 ## Secrets stay out of the state
 
 Every credential input is an `ephemeral` variable and reaches HCP Terraform
-and SSM only through write-only arguments (`value_wo`), so the committed
-`terraform.tfstate` holds none of them. Two consequences:
-
-- `tfe_variable` keeps a hash of each write-only value, so changing a value in
-  `.tfvars` still shows up as an update in the plan. A value changed outside
-  Terraform (in the HCP Terraform UI) does not.
-- `aws_ssm_parameter.cloudflare_origin_ca_key` is written only when its
-  `value_wo_version` changes. After rotating `cloudflare_origin_ca_key`,
-  increment `value_wo_version` in `boostrap-saas/resources-aws.tf`. Bump it
-  in the same change as any other edit to that parameter (description, type),
-  because an update without a version change is sent without the value.
+only through write-only arguments (`value_wo`), so the committed
+`terraform.tfstate` holds none of them. `tfe_variable` keeps a hash of each
+write-only value, so changing a value in `.tfvars` still shows up as an update
+in the plan. A value changed outside Terraform (in the HCP Terraform UI) does
+not.
 
 `cloudflare_api_token.homelab_api_token_create` is the exception: the
 Cloudflare provider has no write-only token, so the token it creates is still

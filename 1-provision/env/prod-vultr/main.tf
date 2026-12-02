@@ -2,10 +2,6 @@ terraform {
   required_version = "~> 1.13"
 
   required_providers {
-    aws = {
-      source  = "hashicorp/aws"
-      version = "~> 6.74.0"
-    }
     cloudflare = {
       source  = "cloudflare/cloudflare"
       version = "~> 5.29.0"
@@ -30,19 +26,6 @@ provider "vultr" {
 }
 provider "cloudflare" {
   api_token = var.cloudflare_token_for_token_issuing
-}
-# Kept only so the next apply can destroy the AWS resources of the removed
-# dns_secrets module. Remove after that apply.
-provider "aws" {
-  region = "ap-northeast-2"
-
-  default_tags {
-    tags = {
-      Owner               = "bhyoo"
-      Project             = "homelab"
-      terraform-base-path = "homelab/1-provision/env/prod-vultr"
-    }
-  }
 }
 
 module "cluster" {

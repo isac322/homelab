@@ -4,11 +4,6 @@ variable "cloudflare_bootstrap_api_token" {
   sensitive   = true
   ephemeral   = true
 }
-variable "cloudflare_origin_ca_key" {
-  type      = string
-  sensitive = true
-  ephemeral = true
-}
 
 variable "vultr_personal_access_token" {
   type      = string
