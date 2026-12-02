@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: rockchip-media-device-plugin
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rockchip-media-device-plugin
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rockchip-media-device-plugin
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: rock5bp
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      containers:
+        - name: generic-device-plugin
+          # Image built from the generic-device-plugin-0.2.0 release commit.
+          image: docker.io/squat/generic-device-plugin:7626d56@sha256:11fa77056eb09661c08ab9760778eec7fded67b0119fff2536b064b28d1211c1
+          imagePullPolicy: IfNotPresent
+          args:
+            - --domain=homelab.bhyoo.com
+            - --listen=127.0.0.1:8080
+            # Both transcoding stacks share the hardware. Separate resources keep
+            # the root-only CMA heap out of Jellyfin's device cgroup.
+            - --device
+            - |
+              name: immich-rkmpp
+              groups:
+                - paths:
+                    - {path: /dev/dri/renderD128, permissions: rw}
+                    - {path: /dev/mpp_service, permissions: rw}
+                    - {path: /dev/rga, permissions: rw}
+                    - {path: /dev/mali0, permissions: rw}
+                    - {path: /dev/dma_heap/system, permissions: rw}
+                    - {path: /dev/dma_heap/cma, permissions: rw}
+            - --device
+            - |
+              name: jellyfin-rkmpp
+              groups:
+                - paths:
+                    - {path: /dev/dri/renderD128, permissions: rw}
+                    - {path: /dev/mpp_service, permissions: rw}
+                    - {path: /dev/rga, permissions: rw}
+                    - {path: /dev/mali0, permissions: rw}
+                    - {path: /dev/dma_heap/system, permissions: rw}
+          # Proxy: 14 days of RKNPU plugin memory (P50 5.87 MiB, max 6.15 MiB)
+          # and CPU (max 1.73m). Re-measure this plugin after 14 days.
+          resources:
+            requests:
+              cpu: 5m
+              memory: 7Mi
+            limits:
+              memory: 8Mi
+          securityContext:
+            runAsUser: 0 # The kubelet plugin socket directory is root-owned.
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: dev
+              mountPath: /dev
+              readOnly: true
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory

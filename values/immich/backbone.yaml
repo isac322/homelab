@@ -120,10 +120,11 @@ server:
               memory: 1536Mi
             limits:
               memory: 5Gi
+              homelab.bhyoo.com/immich-rkmpp: 1
           securityContext:
             appArmorProfile:
               type: Unconfined
-            privileged: true
+            privileged: false
   ingress:
     main:
       enabled: false
@@ -263,7 +264,7 @@ machine-learning:
           securityContext:
             appArmorProfile:
               type: Unconfined
-            privileged: true
+            privileged: false
           resources:
             requests:
               cpu: 200m

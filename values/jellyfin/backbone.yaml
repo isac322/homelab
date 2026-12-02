@@ -22,7 +22,7 @@ podSecurityContext:
     - 5200
 # -- Security context for the container.
 securityContext:
-  privileged: true
+  privileged: false
   appArmorProfile:
     type: Unconfined
   # capabilities:
@@ -105,6 +105,7 @@ resources:
   limits:
     cpu: 2
     memory: 4608Mi
+    homelab.bhyoo.com/jellyfin-rkmpp: 1
 
 # -- Additional volumes to mount in the Jellyfin pod.
 volumes:
