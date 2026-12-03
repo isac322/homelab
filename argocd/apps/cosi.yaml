@@ -21,9 +21,12 @@ spec:
         - target:
             kind: Namespace
           patch: |
-            - op: add
-              path: /metadata/labels/homelab.bhyoo.com~1gateway-attachment
-              value: bhyoo-gateway
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: system
+              labels:
+                homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
         - target:
             kind: Deployment
             name: container-object-storage-controller
