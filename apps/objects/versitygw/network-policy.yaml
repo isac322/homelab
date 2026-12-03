@@ -203,6 +203,10 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: prometheus
             app.kubernetes.io/name: storage-canary
+        # The shared Prometheus pod also runs the Thanos upload sidecar.
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: prometheus
+            k8s:operator.prometheus.io/name: shared
       toPorts:
         - ports:
             - port: "7070"
@@ -215,3 +219,13 @@ spec:
         - ports:
             - port: "9102"
               protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
