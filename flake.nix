@@ -407,6 +407,28 @@
             assert builtins.elem "age" n2p1NixPackages;
             assert builtins.elem "jq" n2p1NixPackages;
             assert !(builtins.elem "curl" n2p1NixPackages);
+            assert lib.all
+              (name: builtins.elem "odroid-alsa.service" self.systemConfigs.${name}.config.systemd.maskedUnits)
+              [
+                "n2p1"
+                "n2p1-commit"
+                "n2p2"
+                "n2p2-commit"
+              ];
+            assert lib.all
+              (
+                name:
+                let
+                  cfg = self.systemConfigs.${name}.config;
+                in
+                builtins.elem "systemd-swap.service" cfg.systemd.maskedUnits
+                && builtins.hasAttr "systemd/zram-generator.conf" cfg.environment.etc
+                && builtins.head cfg.systemd.services.userborn.serviceConfig.ExecStartPost == "/usr/bin/grpconv"
+              )
+              [
+                "macmini"
+                "macmini-commit"
+              ];
             assert !(builtins.elem "wireguard-tools" n2p1NixPackages);
             assert builtins.elem "iptables.service" macmini.systemd.services.homelab-k3s.requires;
             assert rock.homelab.firewall.manageRules == false;
