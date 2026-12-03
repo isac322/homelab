@@ -15,6 +15,9 @@ let
     else
       "netfilter-persistent.service";
   server = hostConfig.k3sRole == "server";
+  etcdMetricsFirewall = lib.optional (
+    server && config.homelab.firewall.enable
+  ) "homelab-etcd-metrics-firewall.service";
   agentTokenBootstrap = pkgs.writeTextFile {
     name = "homelab-k3s-agent-token-bootstrap";
     executable = true;
@@ -287,14 +290,17 @@ in
       '';
     };
     systemd.services.homelab-k3s = {
+      # The etcd LAN listener must not start without its ingress restriction.
+      # Agents don't expose this listener.
       description = "Run K3s ${if server then "server" else "agent"}";
       wantedBy = [ "multi-user.target" ];
-      requires = [ firewallService ];
+      requires = [ firewallService ] ++ etcdMetricsFirewall;
       after = [
         "network-online.target"
         "systemd-networkd.service"
         firewallService
       ]
+      ++ etcdMetricsFirewall
       ++ lib.optionals config.homelab.zram [ "dev-zram0.swap" ];
       wants = [
         "network-online.target"

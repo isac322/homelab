@@ -21,6 +21,9 @@ spec:
         releaseName: cilium
         valueFiles:
           - $homelab/values/cilium/backbone.yaml
+    - repoURL: https://github.com/isac322/homelab.git
+      targetRevision: HEAD
+      path: apps/objects/cilium
   syncPolicy:
     automated:
       prune: true

@@ -122,14 +122,11 @@ agent:
         cpu: null
         memory: 16Mi
 
-
-# Scrape the controller's controller-runtime metrics (always served on :8080).
-# Agent/node /metrics stay off: they bind host-IP ports (9501/9502) that the
-# rock5bp HOMELAB_PILLAR firewall chain does not allow, and PillarStore
-# capacity is already exported through kube-state-metrics customResourceState.
+# The Git-managed controller PodMonitor uses Prometheus's projected token;
+# enabling the chart's monitor would create a long-lived token Secret.
 metrics:
   podMonitor:
-    enabled: true
+    enabled: false
 
 # mTLS for controller -> agent gRPC (rock5bp hostNetwork :9500). Without it
 # any pod can call the agent's export/initiator RPCs. The chart creates a

@@ -17,6 +17,23 @@ let
   netbios = cfg.netbios;
   localNetwork = cfg.localNetwork;
   podNetwork = topology.k3s.podNetwork;
+  prometheusPodCIDR = topology.k3s.prometheusPodCIDR;
+  etcdMetricsRulesPath = "homelab/etcd-metrics.nft";
+  nft = "${pkgs.nftables}/bin/nft";
+  # Apply in one transaction. A separate table works on the NAS without
+  # taking ownership of its iptables rules or depending on Cilium jump order.
+  etcdMetricsRules = ''
+    add table inet homelab_etcd_metrics
+    delete table inet homelab_etcd_metrics
+    table inet homelab_etcd_metrics {
+      chain input {
+        type filter hook input priority filter - 5; policy accept;
+        iifname "lo" return
+        ip saddr ${prometheusPodCIDR} return
+        tcp dport 2381 counter reject with tcp reset
+      }
+    }
+  '';
   nativeRulesPath =
     if hostConfig.packageBackend == "pacman" then "iptables/iptables.rules" else "iptables/rules.v4";
   firewallService =
@@ -78,8 +95,8 @@ let
     ${lib.optionalString k3s "-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 10250 -j ACCEPT\n-A HOMELAB_TCP -s ${podNetwork} -p tcp --dport 10250 -j ACCEPT"}
     ${lib.optionalString k3s "-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 9100 -j ACCEPT\n-A HOMELAB_TCP -s ${podNetwork} -p tcp --dport 9100 -j ACCEPT"}
     ${lib.optionalString k3s "-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 4240 -j ACCEPT\n-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 4244:4245 -j ACCEPT\n-A HOMELAB_TCP -s ${podNetwork} -p tcp --dport 4244:4245 -j ACCEPT\n-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 9962 -j ACCEPT\n-A HOMELAB_TCP -s ${podNetwork} -p tcp --dport 9962 -j ACCEPT\n-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 9965 -j ACCEPT\n-A HOMELAB_TCP -s ${podNetwork} -p tcp --dport 9965 -j ACCEPT"}
-    ${lib.optionalString server "-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 2379:2381 -j ACCEPT"}
-    ${lib.optionalString server "-A HOMELAB_TCP -s ${podNetwork} -p tcp --dport 2381 -j ACCEPT"}
+    ${lib.optionalString server "-A HOMELAB_TCP -s ${localNetwork} -p tcp --dport 2379:2380 -j ACCEPT"}
+    ${lib.optionalString server "-A HOMELAB_TCP -s ${prometheusPodCIDR} -p tcp --dport 2381 -j ACCEPT"}
     ${lib.concatMapStringsSep "\n" (
       source: "-A HOMELAB_TCP -s ${source} -p tcp --dport 445 -j ACCEPT"
     ) sambaClients}
@@ -384,6 +401,26 @@ in
         ExecStart = ipv6Firewall;
         ExecReload = ipv6Firewall;
       };
+    };
+    environment.etc.${etcdMetricsRulesPath} = lib.mkIf server {
+      text = etcdMetricsRules;
+      mode = "0600";
+      replaceExisting = true;
+    };
+    systemd.services.homelab-etcd-metrics-firewall = lib.mkIf server {
+      description = "Restrict K3s etcd metrics to the Prometheus node's pod network";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig =
+        let
+          apply = "${nft} -f ${config.environment.etc.${etcdMetricsRulesPath}.source}";
+        in
+        {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = apply;
+          ExecReload = apply;
+          ExecStop = "${nft} delete table inet homelab_etcd_metrics";
+        };
     };
     assertions = [
       {
