@@ -220,6 +220,7 @@
                   # attrNames order.
                   expected = lib.sort lib.lessThan (
                     lib.optional (linuxHosts.${hostName}.k3sRole != null) "homelab-k3s"
+                    ++ lib.optional (builtins.elem hostName k3sServers) "homelab-etcd-metrics-firewall"
                     ++ [ "homelab-ipv6-firewall" ]
                     ++ lib.optionals (hostName == "rock5bp") [
                       "homelab-irq-affinity"
@@ -284,6 +285,32 @@
                   lib.hasInfix "\n  - local-storage\n"
                     self.systemConfigs.${hostName}.config.environment.etc."rancher/k3s/config.yaml".text
                 ) k3sServers;
+              etcdMetricsRestricted = lib.all (
+                hostName:
+                let
+                  cfg = self.systemConfigs.${hostName}.config;
+                  service = "homelab-etcd-metrics-firewall.service";
+                  k3s = cfg.systemd.services.homelab-k3s;
+                  rules = cfg.environment.etc."homelab/etcd-metrics.nft".text;
+                  expectedRules = [
+                    "type filter hook input priority filter - 5; policy accept;"
+                    ''iifname "lo" return''
+                    "ip saddr ${topology.k3s.prometheusPodCIDR} return"
+                    "tcp dport 2381 counter reject with tcp reset"
+                  ];
+                  permitsOnlyPrometheus =
+                    path:
+                    lib.filter (lib.hasInfix "2381") (lib.splitString "\n" cfg.environment.etc.${path}.text)
+                    == [ "-A HOMELAB_TCP -s ${topology.k3s.prometheusPodCIDR} -p tcp --dport 2381 -j ACCEPT" ];
+                in
+                builtins.elem service k3s.requires
+                && builtins.elem service k3s.after
+                && lib.hasInfix (lib.concatStringsSep "\n    " expectedRules) rules
+                && (
+                  !cfg.homelab.firewall.manageRules
+                  || (permitsOnlyPrometheus "homelab/firewall.rules" && permitsOnlyPrometheus "iptables/rules.v4")
+                )
+              ) k3sServers;
               hostHardeningConfigured = lib.all (
                 hostName:
                 let
@@ -330,6 +357,7 @@
             assert preservationOwnershipIsExplicit;
             assert globalPackageOwnershipIsExclusive;
             assert serversDisableLocalStorage;
+            assert etcdMetricsRestricted;
             assert hostHardeningConfigured;
             assert self.systemConfigs.v1.config.homelab.firewall.sshSources == [
               topology.vpn0.network "125.186.132.27/32"
