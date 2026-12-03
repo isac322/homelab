@@ -1,8 +1,3 @@
-data "cloudflare_user" "me" {}
-
-data "cloudflare_api_token_permission_groups_list" "user" {
-  scope = "com.cloudflare.api.user"
-}
 data "cloudflare_api_token_permission_groups_list" "zone" {
   scope = "com.cloudflare.api.account.zone"
 }
@@ -11,10 +6,6 @@ data "cloudflare_api_token_permission_groups_list" "account" {
 }
 
 locals {
-  user_permission_groups = {
-    for p in data.cloudflare_api_token_permission_groups_list.user.result :
-    p.name => p.id
-  }
   zone_permission_groups = {
     for p in data.cloudflare_api_token_permission_groups_list.zone.result :
     p.name => p.id

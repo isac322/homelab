@@ -119,7 +119,6 @@ Create it in the dashboard:
 1. Dashboard: My Profile > API Tokens > Create Token > Create Custom Token.
 2. Name: `homelab-bootstrap-saas`.
 3. Permissions:
-   - User > User Details > Read (`data.cloudflare_user.me`)
    - User > API Tokens > Edit (manage the workspace credentials)
    - Zone > Zone > Read (`data.cloudflare_zone.main`)
    - Zone > DNS > Edit (the issuer CNAME and its ACM validation record)
@@ -149,8 +148,10 @@ now supplies a zone-scoped DNS token instead of the backbone issuer token.
 
 1. Create the backbone token issuer in the dashboard: My Profile > API
    Tokens > Create Custom Token, named `homelab_api_token_create_<expiry>`.
-   Cloudflare refuses API Tokens permissions on a token that another token
-   creates (error 1001), so the bootstrap cannot create or rotate it.
+   If the custom builder does not offer API Tokens, start from the "Create
+   Additional Tokens" template and add the zone permissions. Cloudflare
+   refuses API Tokens permissions on a token that another token creates
+   (error 1001), so the bootstrap cannot create or rotate it.
    - User > API Tokens > Edit
    - Zone > Zone > Read and Zone > DNS > Edit, for the `bhyoo.com` zone only
    - No client IP filter: [HashiCorp does not publish fixed egress CIDRs for remote workers](https://developer.hashicorp.com/terraform/cloud-docs/architectural-details/ip-ranges).
@@ -159,6 +160,11 @@ now supplies a zone-scoped DNS token instead of the backbone issuer token.
 2. Put it in the ignored `.tfvars` as `cloudflare_token_issuer_api_token`.
    The bootstrap writes it to the backbone workspace's write-only
    `cloudflare_token_for_token_issuing` variable and never stores it.
+   Remove the old `cloudflare_issuer_expires_on` and
+   `cloudflare_issuer_allowed_ips` entries if present. On the first apply
+   after the switch, Terraform forgets the previous Terraform-created issuer
+   without deleting it: after a fresh backbone plan succeeds, delete that
+   `homelab_api_token_create` token in the dashboard.
 3. Before detaching the shared set, plan and apply only
    `module.saas.tfe_variable.vultr_cf_dns_token` and
    `module.saas.tfe_variable.vultr_cf_main_zone_id` using `-target` for both.
