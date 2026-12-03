@@ -21,6 +21,7 @@ spec:
         - repoURL: https://github.com/isac322/homelab.git
           targetRevision: HEAD
           ref: homelab
+          path: apps/objects/cert-manager
         - path: .
           helm:
             releaseName: cert-manager
