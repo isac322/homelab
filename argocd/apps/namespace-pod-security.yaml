@@ -1,0 +1,26 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: namespace-pod-security
+spec:
+  destination:
+    name: backbone
+    namespace: kube-system
+  project: cluster-management
+  source:
+    path: apps/objects/namespace-pod-security
+    repoURL: https://github.com/isac322/homelab.git
+    targetRevision: HEAD
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m0s
+      limit: 100
+    syncOptions:
+      - ServerSideApply=true
+      - DisableClientSideApplyMigration=true
