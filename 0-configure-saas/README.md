@@ -201,41 +201,32 @@ the hosted workspace nor a Cloudflare token can write to the bucket.
    forgets the Worker and its domain, and that STS still accepts a freshly
    projected token. AWS normally uses a trusted root and uses these values
    for fallback; neither endpoint requires TLS 1.3.
-3. **Overlap the two endpoints.** The Worker Custom Domain owns a DNS
-   record, so do not detach it before publishing a replacement path. Use a
-   temporary [Cloudflare DNS-only load balancer](https://developers.cloudflare.com/load-balancing/load-balancers/dns-records/)
-   at the existing issuer hostname with a single enabled pool and the
-   CloudFront distribution hostname as the endpoint. This may require
-   the paid Load Balancing add-on. Rehearse DNS-only precedence over a Worker
-   Custom Domain and CNAME creation behind the load balancer on a disposable
-   hostname first. Abort if either operation is unavailable or changes the
-   TLS route for clients still using the old address.
-4. **Verify before detaching.** Capture the old Worker IPv4 and IPv6 answers
-   before enabling the bridge. Verify that the zone's authoritative servers
-   now return the CloudFront path and that both documents are correct via
-   public recursive resolvers. Use `curl --resolve` against the old cached
-   addresses to verify they still serve both documents. Keep both paths live
-   for at least the old DNS TTL and one successful ESO refresh cycle (one
-   hour). Repeatedly check STS using fresh tokens and verify the ESO
-   `ExternalSecret` reports a new successful refresh during the overlap.
-5. **Finish the DNS cutover.** Leave the load balancer enabled. Detach the
-   old Worker Custom Domain, then apply the bootstrap plan to create the
-   DNS-only issuer CNAME. Once the CNAME is present, disable the bridge and
-   verify both authoritative DNS and STS again. Remove the temporary bridge
-   after a successful refresh. Delete the old Worker and its unused edge
-   certificate if still present; the backbone apply revokes its API token.
-   Remove the old thumbprint once traffic and resolver caches have drained.
+3. **Switch DNS directly.** The Worker Custom Domain owns the issuer's DNS
+   record, so the CNAME cannot exist alongside it. Wait for in-flight
+   backbone runs to finish. In the dashboard, remove the issuer hostname from
+   the Worker's Domains, then immediately run the full bootstrap apply with
+   `-replace=module.saas.cloudflare_api_token.homelab_api_token_create`; it
+   creates the DNS-only issuer CNAME. The issuer is unreachable between the
+   two steps and while resolvers still cache the proxied answer (TTL 300 s).
+   Only new STS exchanges fail during that window: synced Secrets stay in
+   place and External Secrets retries.
+4. **Verify.** Check that the zone's authoritative servers and public
+   resolvers return the CloudFront CNAME, that both documents are correct
+   without `--connect-to`, and that STS accepts a freshly projected token.
+   Force a refresh of one `ExternalSecret` and confirm it syncs.
+5. **Clean up.** After a successful refresh, delete the old Worker and its
+   unused edge certificate if still present; the backbone apply already
+   revoked its API token. Remove the old thumbprint once resolver caches have
+   drained.
 
 For the STS check, create a short token for the existing ESO ServiceAccount
 with audience `sts.amazonaws.com`, pass it directly to
 `aws sts assume-role-with-web-identity`, and request only
 `AssumedRoleUser.Arn` as output. Do not log the token or returned credentials.
 
-If the overlap check fails before detachment, disable the bridge; the
-existing Worker remains authoritative. If it fails after detachment, keep
-the working CloudFront path live through the bridge while removing the CNAME
-and reattaching the Worker Custom Domain. Verify the Worker before disabling
-the bridge. Keep the script and both TLS thumbprints until cutover passes.
+If verification fails, delete the issuer CNAME and re-add the hostname to the
+Worker's Domains; the Worker script is untouched until step 5. Keep both TLS
+thumbprints until the cutover passes.
 
 The model gateway retains account-wide Workers Scripts Write and zone-scoped
 Workers Routes Write for the script and its custom domain. Cloudflare's
