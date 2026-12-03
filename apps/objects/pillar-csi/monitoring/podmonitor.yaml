@@ -1,0 +1,21 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: pillar-csi-controller
+  namespace: pillar-csi
+spec:
+  scrapeClass: projected-metrics-token
+  namespaceSelector:
+    matchNames: [pillar-csi]
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: controller
+      app.kubernetes.io/instance: pillar-csi
+      app.kubernetes.io/name: pillar-csi
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      scheme: https
+      tlsConfig:
+        # The chart's controller generates a self-signed serving certificate.
+        insecureSkipVerify: true
