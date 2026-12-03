@@ -7,7 +7,8 @@ api:
   # Tier 3. 14-day working set (2026-12-01): P50 1171Mi, P99 1268Mi, max scrape 1319Mi,
   # and 4 OOMKills at the 1536Mi limit while draining a retain backlog, so the real peak
   # is above 1536Mi. Request 1.2 x P50; limit 1.25 x 1536Mi rounded up. Temporary until
-  # the retain-batch memory peak is understood.
+  # the retain-batch memory peak is understood. Bank-transfer imports of documents with
+  # 4k+ facts peak near 2.8Gi and need a temporary raise.
   resources:
     requests:
       cpu: 25m
@@ -18,6 +19,17 @@ api:
   env:
     HINDSIGHT_API_TENANT_EXTENSION: "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
     HINDSIGHT_API_MCP_ENABLED: "false"
+    # Background tasks (consolidation, retain, imports) share this pool. At the default
+    # 10 slots on 2026-12-02, ten banks consolidated at once while the 180k-fact shared
+    # bank was still live; Postgres hit 5.5 cores and user recall timed out with HTTP 500.
+    # After the per-project split, consolidation spends 95% of its time waiting on the LLM
+    # (DB search 0.7 s per batch), so nine slots run up to eight consolidations; retain
+    # keeps one reserved slot for user writes.
+    HINDSIGHT_API_WORKER_MAX_SLOTS: "9"
+    HINDSIGHT_API_WORKER_RETAIN_RESERVED_SLOTS: "1"
+    # Unset, gpt-6-luna spent ~3.1k reasoning tokens and a median 27 s per consolidation
+    # call. Upstream's performance guide recommends low effort for consolidation.
+    HINDSIGHT_API_CONSOLIDATION_LLM_REASONING_EFFORT: "low"
     # LLM: OpenAI with the key shared with embeddings (HINDSIGHT_API_LLM_API_KEY from hindsight-secrets).
     # gpt-6-luna ranks #2 on Hindsight 1.2.0's retain and all-operations leaderboards at the lowest cost.
     HINDSIGHT_API_LLM_PROVIDER: "openai"

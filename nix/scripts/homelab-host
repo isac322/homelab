@@ -773,7 +773,7 @@ rollback_armed_host() {
   verify_receipt_nas_baseline "$host" || return 1
   while ! "$root/nix/scripts/k3s-handoff" restore "$host"; do
     if [ "$attempt" -ge 2 ]; then
-      echo "$host rollback restore failed after $attempt attempts; recovery remains armed" >&2
+      echo "$host rollback restore failed after $attempt attempts; recovery files were retained" >&2
       return 1
     fi
     attempt=$((attempt + 1))
@@ -1158,7 +1158,7 @@ REMOTE_K3S_COLD_BACKUP
       if rollback_armed_host "$host"; then
         record_rolled_back "$host" "$previous" "$legacy" "$recovery" "$secret_generation"
       else
-        echo "$host rollback failed; recovery remains armed" >&2
+        echo "$host rollback failed; recovery files were retained" >&2
       fi
       exit 1
     fi
