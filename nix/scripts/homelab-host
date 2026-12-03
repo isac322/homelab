@@ -12,6 +12,7 @@ Usage: homelab-host <command> [arguments]
   bootstrap-host <host>
   baseline <host>              Capture the current adoption baseline
   onboard-k3s-node <host> --token-source <existing-host>
+  seed-k3s-agent-token <server>   Persist the staged agent credential before restarting servers
   reconcile <host>             Idempotently converge an active Nix-owned host
   prepare <host>
   activate <host>
@@ -959,6 +960,37 @@ case "${1:-}" in
   baseline)
     test "$#" -eq 2 || { usage >&2; exit 2; }
     "$root/nix/scripts/adopt-host" baseline "$2"
+    ;;
+  seed-k3s-agent-token)
+    test "$#" -eq 2 || { usage >&2; exit 2; }
+    seed=$2
+    nodes=$(nix_eval --json "$root#topology.activeNodes")
+    mapfile -t servers < <(jq -r 'to_entries[] | select(.value.k3sRole == "server") | .key' <<<"$nodes")
+    test "${#servers[@]}" -eq 3 || { echo "Expected three active K3s servers" >&2; exit 1; }
+    jq -e --arg host "$seed" '.[$host].k3sRole == "server"' <<<"$nodes" >/dev/null
+    witness=
+    credential_id=
+    bootstrap() {
+      remote "$1" "sudo -n /run/system-manager/sw/bin/homelab-k3s-agent-token-bootstrap $2"
+    }
+    for host in "${servers[@]}"; do
+      test "$(rollback_state "$host")" = absent || {
+        echo "Finish the guarded rollout on $host before seeding the K3s agent credential" >&2
+        exit 1
+      }
+      staged_id=$(bootstrap "$host" preflight)
+      [[ "$staged_id" =~ ^[a-f0-9]{64}$ ]]
+      credential_id=${credential_id:-$staged_id}
+      test "$credential_id" = "$staged_id" || {
+        echo "Servers disagree on staged K3s credentials" >&2
+        exit 1
+      }
+      if [ "$host" != "$seed" ] && [ -z "$witness" ]; then witness=$host; fi
+    done
+    bootstrap "$seed" seed
+    bootstrap "$witness" witness
+    for host in "${servers[@]}"; do bootstrap "$host" accept; done
+    printf 'K3s agent credential persisted, verified on %s, and accepted by all servers\n' "$witness"
     ;;
   reconcile)
     host=${2:?host required}

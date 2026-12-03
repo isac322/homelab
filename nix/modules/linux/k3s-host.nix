@@ -15,6 +15,13 @@ let
     else
       "netfilter-persistent.service";
   server = hostConfig.k3sRole == "server";
+  agentTokenBootstrap = pkgs.writeTextFile {
+    name = "homelab-k3s-agent-token-bootstrap";
+    executable = true;
+    destination = "/bin/homelab-k3s-agent-token-bootstrap";
+    text =
+      "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ../../scripts/k3s-agent-token-bootstrap.py;
+  };
   maskUnattendedUpgradesLogindDelay = builtins.elem name [
     "n2p1"
     "n2p2"
@@ -203,6 +210,7 @@ in
   };
 
   config = lib.mkIf enabled {
+    environment.systemPackages = lib.optional server agentTokenBootstrap;
     environment.etc = {
       "rancher/k3s/config.yaml" = {
         text =
@@ -313,6 +321,7 @@ in
             exit 1
           }
         done
+        ${lib.optionalString server "${agentTokenBootstrap}/bin/homelab-k3s-agent-token-bootstrap configure"}
         exec /usr/local/bin/k3s ${if server then "server" else "agent"} --config "$runtime_config"
       '';
       serviceConfig = {
