@@ -1,6 +1,8 @@
 deploymentMode: Monolithic
 
 loki:
+  image:
+    digest: sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28 # renovate: image-digest=docker.io/grafana/loki version=3.7.9
   auth_enabled: false
   commonConfig:
     replication_factor: 1
@@ -100,6 +102,8 @@ gateway:
     limits:
       memory: 32Mi
   metrics:
+    image:
+      tag: 1.0.1@sha256:3ab797dd3f48070c2086468a3769bda2e61869a925e3e4bb5c832c54c5926178 # renovate: image=ghcr.io/jkroepke/access-log-exporter
     resources:
       requests:
         cpu: 5m

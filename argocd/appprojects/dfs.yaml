@@ -6,7 +6,7 @@ spec:
   description: Distributed Filesystem
   sourceRepos:
     - https://github.com/isac322/homelab.git
-    - ghcr.io/isac322/charts
+    - oci://ghcr.io/isac322/charts/pillar-csi
   destinations:
     - namespace: pillar-csi
       name: backbone

@@ -6,7 +6,7 @@ spec:
   description: Public webhook ingress through Flareway
   sourceRepos:
     - https://github.com/isac322/homelab.git
-    - ghcr.io/isac322/charts
+    - oci://ghcr.io/isac322/charts/flareway
   destinations:
     - namespace: flareway-system
       name: backbone

@@ -83,7 +83,8 @@ projects:
     description: Argocd Project
     sourceRepos:
       - https://github.com/isac322/homelab.git
-      - https://argoproj.github.io/argo-helm
+      - oci://ghcr.io/argoproj/argo-helm/argo-cd
+      - oci://ghcr.io/argoproj/argo-helm/argocd-apps
     destinations:
       - namespace: argocd
         name: backbone

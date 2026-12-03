@@ -13,9 +13,9 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: versitygw-cosi-driver
-      repoURL: ghcr.io/isac322/charts
-      targetRevision: 0.5.4
+    - path: .
+      repoURL: oci://ghcr.io/isac322/charts/versitygw-cosi-driver
+      targetRevision: sha256:ba3ca6e25324cfe18917c22fd021c859e744d237029d641547487ccb277bfad7 # renovate: chart=ghcr.io/isac322/charts/versitygw-cosi-driver version=0.5.4
       helm:
         releaseName: versitygw-cosi-driver
         valueFiles:

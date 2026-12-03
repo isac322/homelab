@@ -5,7 +5,7 @@ metadata:
 spec:
   description: Certificate manager
   sourceRepos:
-    - https://charts.jetstack.io
+    - oci://quay.io/jetstack/charts/cert-manager
     - https://charts.bhyoo.com
     - https://github.com/isac322/homelab.git
   destinations:

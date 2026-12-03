@@ -5,8 +5,10 @@ metadata:
 spec:
   description: CloudNative-PG
   sourceRepos:
-    - https://cloudnative-pg.github.io/charts/
     - https://github.com/isac322/homelab.git
+    - oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg
+    - oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud
+    - oci://ghcr.io/cloudnative-pg/charts/cluster
   destinations:
     - namespace: cnpg-system
       name: backbone

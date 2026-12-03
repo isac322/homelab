@@ -6,7 +6,7 @@ spec:
   description: Hindsight agent memory server
   sourceRepos:
     - https://github.com/isac322/homelab.git
-    - https://cloudnative-pg.github.io/charts/
+    - oci://ghcr.io/cloudnative-pg/charts/cluster
     - ghcr.io/vectorize-io/charts
   destinations:
     - namespace: hindsight

@@ -13,9 +13,9 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: pillar-csi
-      repoURL: ghcr.io/isac322/charts
-      targetRevision: 0.5.4
+    - path: .
+      repoURL: oci://ghcr.io/isac322/charts/pillar-csi
+      targetRevision: sha256:6b3cbe8d36ffbf023bcad8c303a84c7379546bf9739521d1158b7af8f338c3d4 # renovate: chart=ghcr.io/isac322/charts/pillar-csi version=0.5.4
       helm:
         releaseName: pillar-csi
         valueFiles:

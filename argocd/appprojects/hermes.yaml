@@ -6,7 +6,7 @@ spec:
   description: Hermes operator and Isacmes instance
   sourceRepos:
     - https://github.com/isac322/homelab.git
-    - ghcr.io/paperclipinc/charts
+    - oci://ghcr.io/paperclipinc/charts/hermes-operator
   destinations:
     - namespace: hermes-operator
       name: backbone

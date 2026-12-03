@@ -21,14 +21,15 @@ spec:
         - repoURL: https://github.com/isac322/homelab.git
           targetRevision: HEAD
           ref: homelab
-        - chart: kube-prometheus-stack
+        - path: .
           helm:
             releaseName: shared
             valueFiles:
               - values.yaml
               - '$homelab/values/kube-prometheus-stack/{{cluster}}.yaml'
-          repoURL: https://prometheus-community.github.io/helm-charts
-          targetRevision: 92.22.0
+              - '$homelab/values/kube-prometheus-stack/{{cluster}}-image-digests.yaml'
+          repoURL: oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
+          targetRevision: sha256:f3987a327638427f4a4a514f2dd2f1065b8c1f89669ea8517627b67a56790601 # renovate: chart=ghcr.io/prometheus-community/charts/kube-prometheus-stack version=92.22.0
       syncPolicy:
         automated:
           prune: true
