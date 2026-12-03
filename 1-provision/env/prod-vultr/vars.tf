@@ -6,7 +6,7 @@ variable "vultr_pat" {
 
 variable "cloudflare_token_for_token_issuing" {
   type        = string
-  description = "API token of Cloudflare. This token must have permission `DNS Write`, `API Tokens Write` and `Zone Read` at least. Follow https://developers.cloudflare.com/api/tokens/create/"
+  description = "Vultr DNS-only Cloudflare token (Zone Read and DNS Write for the main zone). The workspace input keeps its historical name for migration."
   sensitive   = true
 }
 variable "cloudflare_main_zone_id" {

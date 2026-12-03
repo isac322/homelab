@@ -35,7 +35,7 @@ resource "cloudflare_api_token" "k8s_external_dns" {
         { id = local.zone_permission_groups["DNS Write"] },
       ]
       resources = jsonencode({
-        "com.cloudflare.api.account.zone.*" = "*"
+        "com.cloudflare.api.account.zone.${var.cloudflare_main_zone_id}" = "*"
       })
     }
   ]
@@ -51,7 +51,7 @@ resource "cloudflare_api_token" "k8s_cert_manager_dns_challenge" {
       { id = local.zone_permission_groups["DNS Write"] },
     ]
     resources = jsonencode({
-      "com.cloudflare.api.account.zone.*" = "*"
+      "com.cloudflare.api.account.zone.${var.cloudflare_main_zone_id}" = "*"
     })
   }]
 }
@@ -133,7 +133,16 @@ resource "cloudflare_api_token" "flareway_e2e" {
   }
 }
 
+moved {
+  from = cloudflare_api_token.model_gateway_tf
+  to   = cloudflare_api_token.model_gateway_tf[0]
+}
+
+# Keep the current provider credential valid until bootstrap publishes its
+# replacement. The replacement needs no DNS Write grant.
 resource "cloudflare_api_token" "model_gateway_tf" {
+  count = var.retain_legacy_model_gateway_token ? 1 : 0
+
   name = "${var.k8s_cluster_name}_model_gateway_tf"
 
   policies = [
@@ -143,35 +152,6 @@ resource "cloudflare_api_token" "model_gateway_tf" {
         { id = local.account_permission_groups["Workers Scripts Write"] },
         { id = local.account_permission_groups["Access: Apps and Policies Write"] },
         { id = local.account_permission_groups["Access: Service Tokens Write"] },
-        { id = local.account_permission_groups["Account Settings Read"] },
-      ]
-      resources = jsonencode({
-        "com.cloudflare.api.account.${var.cloudflare_account_id}" = "*"
-      })
-    },
-    {
-      effect = "allow"
-      permission_groups = [
-        { id = local.zone_permission_groups["Zone Read"] },
-        { id = local.zone_permission_groups["DNS Write"] },
-      ]
-      resources = jsonencode({
-        "com.cloudflare.api.account.zone.${var.cloudflare_main_zone_id}" = "*"
-      })
-    },
-  ]
-}
-
-# Deploys the public OIDC discovery Worker for the cluster's ServiceAccount
-# issuer (res-k8s-oidc.tf in the backbone root).
-resource "cloudflare_api_token" "k8s_oidc_tf" {
-  name = "${var.k8s_cluster_name}_k8s_oidc_tf"
-
-  policies = [
-    {
-      effect = "allow"
-      permission_groups = [
-        { id = local.account_permission_groups["Workers Scripts Write"] },
         { id = local.account_permission_groups["Account Settings Read"] },
       ]
       resources = jsonencode({

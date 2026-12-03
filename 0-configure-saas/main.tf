@@ -56,7 +56,9 @@ module "saas" {
   aws_admin_user_name   = "bhyoo"
   aws_admin_email       = "bhyoo@bhyoo.com"
 
-  cloudflare_main_domain = "bhyoo.com"
+  cloudflare_main_domain        = "bhyoo.com"
+  cloudflare_issuer_expires_on  = var.cloudflare_issuer_expires_on
+  cloudflare_issuer_allowed_ips = var.cloudflare_issuer_allowed_ips
 
   tfe_organization = "bhyoo"
   tfe_email        = "bhyoo@bhyoo.com"
