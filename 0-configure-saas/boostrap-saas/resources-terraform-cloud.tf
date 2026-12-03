@@ -44,12 +44,26 @@ resource "tfe_variable" "aws_env_enable" {
   category        = "env"
   variable_set_id = tfe_variable_set.aws.id
 }
+resource "tfe_variable" "aws_plan_role_arn" {
+  key             = "TFC_AWS_PLAN_ROLE_ARN"
+  value           = aws_iam_role.terraform-cloud-planner.arn
+  category        = "env"
+  variable_set_id = tfe_variable_set.aws.id
+
+  depends_on = [aws_iam_role_policy.terraform-cloud-planner]
+}
 resource "tfe_variable" "aws_role_arn" {
-  key             = "TFC_AWS_RUN_ROLE_ARN"
+  key             = "TFC_AWS_APPLY_ROLE_ARN"
   value           = aws_iam_role.terraform-cloud-deployer.arn
   category        = "env"
   sensitive       = true
   variable_set_id = tfe_variable_set.aws.id
+
+  # The sensitive legacy entry must be replaced when its key changes.
+  # Keep the fallback until the apply-specific entry is available.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 ##

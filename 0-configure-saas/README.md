@@ -76,6 +76,40 @@ export AWS_SECRET_ACCESS_KEY=...
 export AWS_SESSION_TOKEN=...
 ```
 
+### AWS OIDC role and boundary cutover
+
+The AWS variable set is attached only to the backbone workspace. The Vultr
+workspace has no AWS provider. Use the local AWS administrator and HCP Terraform
+credentials for this cutover; the HCP apply role cannot manage its own trust,
+policies, or the service-account boundary.
+
+1. Before merging a change that adds `permissions_boundary` to a provisioned
+   role, stop new Terraform runs and let active runs finish. A push to `master`
+   applies `1-provision` automatically, so bootstrap must go first.
+2. In a checkout named `homelab` (the directory name affects default tags),
+   use the PR configuration, decrypted bootstrap state, and local `.tfvars`.
+   Run `terraform -chdir=0-configure-saas plan`. Check that it creates the
+   planner and boundary, updates the existing deployer in place, and replaces
+   the legacy variable with the two phase-specific variables. Stop if it
+   proposes unrelated changes or replaces the deployer role.
+3. Run `terraform -chdir=0-configure-saas apply` with the same inputs and review
+   the plan again at the prompt. The existing AWS role remains the apply role.
+   Keep the local state private and publish updates only through the existing
+   encrypted state workflow.
+4. Confirm the variable set has both phase-specific keys and no legacy key.
+   Resume runs. Re-run the PR's Terraform workflow and check the backbone plan
+   shows an in-place boundary attachment. Merge only after the plan passes
+   with the new credentials. Check the ensuing backbone apply and verify that
+   External Secrets still refreshes SSM-backed secrets.
+
+If the post-cutover plan fails, leave the PR unmerged and correct the role or
+variable set with local bootstrap credentials. To roll back the full cutover,
+stop new runs, restore the previous bootstrap configuration locally, and
+restore the previous workspace variable and trust before removing the split
+variables. If the boundary is already attached, revert the provision
+configuration and have a local AWS administrator remove the role's boundary
+before deleting its managed policy; the HCP apply role cannot remove it.
+
 ### Cloudflare
 
 The `cloudflare` provider authenticates with a custom API token,

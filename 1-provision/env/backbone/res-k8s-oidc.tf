@@ -79,11 +79,14 @@ data "aws_iam_policy_document" "external_secrets_assume" {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
 resource "aws_iam_role" "external_secrets" {
   name                 = "backbone-external-secrets"
   path                 = "/homelab/sa/"
   assume_role_policy   = data.aws_iam_policy_document.external_secrets_assume.json
   max_session_duration = 3600
+  permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/homelab-sa-boundary"
 }
 
 resource "aws_iam_role_policy" "external_secrets_secret_read" {
