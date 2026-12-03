@@ -64,23 +64,16 @@ variable "cloudflare_main_domain" {
   }
 }
 
-variable "cloudflare_issuer_expires_on" {
-  description = "Expiration of the backbone token issuer as an RFC 3339 timestamp."
+# Created in the dashboard: Cloudflare refuses API Tokens permissions on a
+# token that another token creates. See README.md.
+variable "cloudflare_token_issuer_api_token" {
+  description = "Cloudflare token the backbone workspace uses to create its scoped tokens."
   type        = string
-
+  sensitive   = true
+  ephemeral   = true
   validation {
-    condition     = can(formatdate("YYYYMMDDhhmmss", var.cloudflare_issuer_expires_on))
-    error_message = "Use an RFC 3339 timestamp for the Cloudflare issuer token expiration."
-  }
-}
-
-variable "cloudflare_issuer_allowed_ips" {
-  description = "Fixed HCP Terraform agent egress CIDRs; empty for hosted remote execution."
-  type        = set(string)
-
-  validation {
-    condition     = alltrue([for cidr in var.cloudflare_issuer_allowed_ips : can(cidrhost(cidr, 0))])
-    error_message = "Supply IPv4 or IPv6 CIDRs for the Cloudflare issuer token allowlist."
+    condition     = length(var.cloudflare_token_issuer_api_token) > 0
+    error_message = "requires non-zero cloudflare_token_issuer_api_token"
   }
 }
 

@@ -5,15 +5,11 @@ variable "cloudflare_bootstrap_api_token" {
   ephemeral   = true
 }
 
-variable "cloudflare_issuer_expires_on" {
+variable "cloudflare_token_issuer_api_token" {
+  description = "Cloudflare token issuer for the backbone workspace, created in the dashboard. See README.md."
   type        = string
-  description = "RFC 3339 expiration of the Cloudflare token issuer. Set no more than 90 days ahead."
-}
-
-variable "cloudflare_issuer_allowed_ips" {
-  type        = set(string)
-  description = "CIDRs of any fixed HCP Terraform agent egress addresses."
-  default     = []
+  sensitive   = true
+  ephemeral   = true
 }
 
 variable "vultr_personal_access_token" {

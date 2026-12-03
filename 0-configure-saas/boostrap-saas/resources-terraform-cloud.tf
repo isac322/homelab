@@ -79,7 +79,7 @@ resource "tfe_workspace_variable_set" "cf_to_backbone" {
 }
 resource "tfe_variable" "cf_token_generator" {
   key             = "cloudflare_token_for_token_issuing"
-  value_wo        = cloudflare_api_token.homelab_api_token_create.value
+  value_wo        = var.cloudflare_token_issuer_api_token
   category        = "terraform"
   sensitive       = true
   variable_set_id = tfe_variable_set.cloudflare.id

@@ -56,9 +56,8 @@ module "saas" {
   aws_admin_user_name   = "bhyoo"
   aws_admin_email       = "bhyoo@bhyoo.com"
 
-  cloudflare_main_domain        = "bhyoo.com"
-  cloudflare_issuer_expires_on  = var.cloudflare_issuer_expires_on
-  cloudflare_issuer_allowed_ips = var.cloudflare_issuer_allowed_ips
+  cloudflare_main_domain            = "bhyoo.com"
+  cloudflare_token_issuer_api_token = var.cloudflare_token_issuer_api_token
 
   tfe_organization = "bhyoo"
   tfe_email        = "bhyoo@bhyoo.com"
@@ -67,5 +66,15 @@ module "saas" {
     aws        = aws
     tfe        = tfe
     cloudflare = cloudflare
+  }
+}
+
+# The issuer token is now created in the dashboard. Keep the old token alive
+# until its replacement reaches the backbone workspace, then delete it there.
+removed {
+  from = module.saas.cloudflare_api_token.homelab_api_token_create
+
+  lifecycle {
+    destroy = false
   }
 }

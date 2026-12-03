@@ -119,7 +119,6 @@ Create it in the dashboard:
 1. Dashboard: My Profile > API Tokens > Create Token > Create Custom Token.
 2. Name: `homelab-bootstrap-saas`.
 3. Permissions:
-   - User > User Details > Read (`data.cloudflare_user.me`)
    - User > API Tokens > Edit (manage the workspace credentials)
    - Zone > Zone > Read (`data.cloudflare_zone.main`)
    - Zone > DNS > Edit (the issuer CNAME and its ACM validation record)
@@ -147,13 +146,25 @@ The Vultr workspace still uses Cloudflare to manage node A records. Its
 workspace variable keeps the old input key during migration, but Terraform
 now supplies a zone-scoped DNS token instead of the backbone issuer token.
 
-1. Set `cloudflare_issuer_expires_on` in the ignored `.tfvars` to a UTC RFC
-   3339 date no more than 90 days ahead. Set a reminder at least seven days
-   before it expires.
-2. Leave `cloudflare_issuer_allowed_ips` empty on hosted remote execution.
-   [HashiCorp does not publish fixed egress CIDRs for remote workers](https://developer.hashicorp.com/terraform/cloud-docs/architectural-details/ip-ranges).
-   If the workspace moves to a fixed-egress agent pool, supply that pool's
-   verified IPv4 and/or IPv6 CIDRs and confirm a plan reaches Cloudflare.
+1. Create the backbone token issuer in the dashboard: My Profile > API
+   Tokens > Create Custom Token, named `homelab_api_token_create_<expiry>`.
+   If the custom builder does not offer API Tokens, start from the "Create
+   Additional Tokens" template and add the zone permissions. Cloudflare
+   refuses API Tokens permissions on a token that another token creates
+   (error 1001), so the bootstrap cannot create or rotate it.
+   - User > API Tokens > Edit
+   - Zone > Zone > Read and Zone > DNS > Edit, for the `bhyoo.com` zone only
+   - No client IP filter: [HashiCorp does not publish fixed egress CIDRs for remote workers](https://developer.hashicorp.com/terraform/cloud-docs/architectural-details/ip-ranges).
+   - TTL end date no more than 90 days ahead. Set a reminder at least seven
+     days before it expires.
+2. Put it in the ignored `.tfvars` as `cloudflare_token_issuer_api_token`.
+   The bootstrap writes it to the backbone workspace's write-only
+   `cloudflare_token_for_token_issuing` variable and never stores it.
+   Remove the old `cloudflare_issuer_expires_on` and
+   `cloudflare_issuer_allowed_ips` entries if present. On the first apply
+   after the switch, Terraform forgets the previous Terraform-created issuer
+   without deleting it: after a fresh backbone plan succeeds, delete that
+   `homelab_api_token_create` token in the dashboard.
 3. Before detaching the shared set, plan and apply only
    `module.saas.tfe_variable.vultr_cf_dns_token` and
    `module.saas.tfe_variable.vultr_cf_main_zone_id` using `-target` for both.
@@ -166,14 +177,10 @@ now supplies a zone-scoped DNS token instead of the backbone issuer token.
    using that credential and plan to revoke the old token. Apply only after
    those reads succeed. Until bootstrap publishes the replacement, the
    previous token remains active and its scope does not change.
-5. For the first full bootstrap apply and every later rotation, plan and
-   apply with `-replace=module.saas.cloudflare_api_token.homelab_api_token_create`.
-   Choose a fresh expiry for each rotation. Check that Terraform creates the
-   replacement and updates the secure HCP variable before deleting the old
-   token. Wait for in-flight backbone runs to finish before replacing it,
-   then verify a fresh backbone plan. Changing only `expires_on` extends the
-   existing credential; it does not rotate its value. Do not roll a managed
-   token in the dashboard: the provider cannot read the new value back.
+5. To rotate the issuer, repeat steps 1 and 2 with a new token, wait for
+   in-flight backbone runs to finish, then run a full bootstrap apply. The
+   plan updates only `cf_token_generator`. Verify a fresh backbone plan, then
+   delete the previous issuer in the dashboard.
 
 ### Move the K3s issuer off Workers
 
@@ -204,8 +211,7 @@ the hosted workspace nor a Cloudflare token can write to the bucket.
 3. **Switch DNS directly.** The Worker Custom Domain owns the issuer's DNS
    record, so the CNAME cannot exist alongside it. Wait for in-flight
    backbone runs to finish. In the dashboard, remove the issuer hostname from
-   the Worker's Domains, then immediately run the full bootstrap apply with
-   `-replace=module.saas.cloudflare_api_token.homelab_api_token_create`; it
+   the Worker's Domains, then immediately run the full bootstrap apply; it
    creates the DNS-only issuer CNAME. The issuer is unreachable between the
    two steps and while resolvers still cache the proxied answer (TTL 300 s).
    Only new STS exchanges fail during that window: synced Secrets stay in
