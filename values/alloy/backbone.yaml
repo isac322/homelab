@@ -1,6 +1,18 @@
 serviceMonitor:
   enabled: true
 
+# Alloy discovers pods and tails their logs. It does not read Kubernetes Secrets.
+rbac:
+  rules:
+    - apiGroups: [""]
+      resources: ["pods", "namespaces"]
+      verbs: ["get", "list", "watch"]
+  # The chart concatenates both lists for a cluster-scoped install.
+  clusterRules:
+    - apiGroups: [""]
+      resources: ["pods/log"]
+      verbs: ["get"]
+
 controller:
   type: statefulset
   replicas: 1

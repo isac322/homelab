@@ -7,6 +7,12 @@ crds:
 
 nameOverride: shared
 
+# The chart can only disable operator RBAC together with Prometheus RBAC.
+# Reuse those templates below, moving just the operator's Secret permissions.
+global:
+  rbac:
+    create: false
+
 ## Configuration for alertmanager
 ## ref: https://prometheus.io/docs/alerting/alertmanager/
 ##
@@ -25,6 +31,9 @@ defaultRules:
 ## Using default values from https://github.com/grafana/helm-charts/blob/main/charts/grafana/values.yaml
 ##
 grafana:
+  rbac:
+    namespaced: true
+
   admin:
     existingSecret: grafana-admin-credentials
     userKey: admin-user
@@ -1364,7 +1373,8 @@ grafana:
       enabled: true
       label: grafana_dashboard
       labelValue: "1"
-      # Allow discovery in all namespaces for dashboards
+      # Dashboard ConfigMaps can live in other namespaces; alert Secrets cannot.
+      resource: configmap
       searchNamespace: ALL
 
       multicluster:
@@ -1378,6 +1388,7 @@ grafana:
 
       label: grafana_datasource
       labelValue: "1"
+      resource: configmap
 
       alertmanager:
         enabled: false
@@ -1613,6 +1624,9 @@ kubeEtcd:
 ## Configuration for kube-state-metrics subchart
 ##
 kube-state-metrics:
+  collectorsExclude:
+    - secrets
+
   resources:
     requests:
       cpu: 15m
@@ -1675,6 +1689,12 @@ prometheus-node-exporter:
 ## Manages Prometheus and Alertmanager components
 ##
 prometheusOperator:
+  # Limit workload and Secret informers without limiting monitor/rule discovery.
+  prometheusInstanceNamespaces: [prometheus]
+  alertmanagerInstanceNamespaces: [prometheus]
+  alertmanagerConfigNamespaces: [prometheus]
+  extraArgs:
+    - --watch-referenced-objects-in-all-namespaces=false
 
   admissionWebhooks:
     annotations:
@@ -1869,6 +1889,78 @@ prometheus:
 cleanPrometheusOperatorObjectNames: true
 
 extraManifests:
+  - |-
+      {{- $rbacValues := deepCopy .Values -}}
+      {{- $_ := set $rbacValues.global.rbac "create" true -}}
+      {{- $rbacContext := merge (dict "Values" $rbacValues) (omit . "Values") -}}
+      {{- range $file := list "prometheus/clusterrole.yaml" "prometheus/clusterrolebinding.yaml" "prometheus-operator/clusterrolebinding.yaml" }}
+      {{ include (printf "%s/%s" $.Template.BasePath $file) $rbacContext }}
+      ---
+      {{- end }}
+      {{- $role := include (printf "%s/prometheus-operator/clusterrole.yaml" .Template.BasePath) $rbacContext | fromYaml -}}
+      {{- if ne $role.kind "ClusterRole" -}}
+        {{- fail "expected a Prometheus Operator ClusterRole from the chart" -}}
+      {{- end -}}
+      {{- $rules := list -}}
+      {{- range $rule := $role.rules -}}
+        {{- if and (has "*" $rule.resources) (or (has "" $rule.apiGroups) (has "*" $rule.apiGroups)) -}}
+          {{- fail "Prometheus Operator ClusterRole must not include a wildcard for core resources" -}}
+        {{- end -}}
+        {{- if has "secrets" $rule.resources -}}
+          {{- with without $rule.resources "secrets" -}}
+            {{- $rules = append $rules (set $rule "resources" .) -}}
+          {{- end -}}
+        {{- else -}}
+          {{- $rules = append $rules $rule -}}
+        {{- end -}}
+      {{- end }}
+      {{ toYaml (set $role "rules" $rules) }}
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: shared-operator-secrets
+      namespace: prometheus
+      annotations:
+        argocd.argoproj.io/sync-wave: "-1"
+    rules:
+      - apiGroups: [""]
+        resources: [secrets]
+        verbs: [get, list, watch, create, update, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: shared-operator-secrets
+      namespace: prometheus
+      annotations:
+        argocd.argoproj.io/sync-wave: "-1"
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: shared-operator-secrets
+    subjects:
+      - kind: ServiceAccount
+        name: shared-operator
+        namespace: prometheus
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: shared-grafana-clusterrole
+    rules:
+      - apiGroups: [""]
+        resources: [configmaps]
+        verbs: [get, watch, list]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: shared-grafana-clusterrolebinding
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: shared-grafana-clusterrole
+    subjects:
+      - kind: ServiceAccount
+        name: shared-grafana
+        namespace: prometheus
   - apiVersion: networking.k8s.io/v1
     kind: NetworkPolicy
     metadata:
