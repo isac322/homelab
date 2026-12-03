@@ -34,8 +34,14 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: -1
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - ServerSideApply=true
+      - CreateNamespace=true
       - RespectIgnoreDifferences=true
 ---
 apiVersion: argoproj.io/v1alpha1

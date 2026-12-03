@@ -68,6 +68,11 @@ gatewayAPI:
   enableAlpn: true           # HTTP/2 auto-negotiation
   # gatewayClassName: cilium (기본)
 
+secretsNamespaceLabels:
+  pod-security.kubernetes.io/enforce: restricted
+  pod-security.kubernetes.io/audit: restricted
+  pod-security.kubernetes.io/warn: restricted
+
 # ─── eBPF 최적화 ───
 bpf:
   # netkit은 커널 6.8+ 필요. rock5bp(6.1)만 미지원하므로 일관된 datapath를 위해 전체 veth 사용
