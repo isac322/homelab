@@ -16,8 +16,9 @@ nix run .#homelab-host -- inventory
 
 ## Secret model
 
-WireGuard ciphertext는 `nix/secrets/wireguard/hosts/<nodeId>.sops.yaml`에 둔다. 각 bundle은 세 recipient로 암호화한다: 해당 node의 host-local age identity, 일상적인 SOPS 작업에 사용하는 online operator identity, 비상 복구에만 쓰는 offline recovery identity. host identity는 node마다 하나씩 만들고, operator/recovery identity는 전체 host bundle에 공통으로 사용한다. K3s node bundle에는 기존 cluster의 canonical server token을 byte-exact base64로 저장한다. recipient의 `REPLACE_WITH_*` 값은 배포를 의도적으로 막는 placeholder다.
+WireGuard ciphertext는 `nix/secrets/wireguard/hosts/<nodeId>.sops.yaml`에 둔다. 각 bundle은 해당 node의 host-local age identity, 공통 online operator identity, 공통 offline recovery identity에 암호화한다. K3s 토큰 분리 후 server bundle에는 server token과 agent token을, agent bundle에는 agent token만 저장한다. 기존 번들은 [토큰 분리 절차](nix/secrets/README)에 따라 전환한다. `REPLACE_WITH_*` recipient는 배포를 의도적으로 막는 placeholder다.
 이 저장소의 secret app은 `SOPS_AGE_KEY_FILE`이 없으면 `${XDG_CONFIG_HOME:-$HOME/.config}/sops/age/keys.txt`를 online operator identity 경로로 사용한다. 다른 위치를 쓰려면 `HOMELAB_OPERATOR_AGE_KEY_FILE` 또는 `SOPS_AGE_KEY_FILE`을 명시한다.
+아래 `copy-k3s-token` 예제는 토큰 분리를 마친 서버를 사용한다.
 
 ```bash
 nix run .#bootstrap-host -- n2p1
@@ -31,7 +32,7 @@ nix run .#stage-secrets -- n2p1
 nix run .#rotate-psk -- --link wg0-n2p1-n2p2
 ```
 `bootstrap-host`는 기존 SSH identity로 접속하며, 비-root host에서는 현재 sudo 암호를 TTY로 한 번 요구해 `/etc/sudoers.d/homelab-admin`을 검증·설치한다. 이후 migration command는 `sudo -n`만 사용하고 암호 prompt가 발생하면 실패한다.
-복호화 workspace와 machine-bound credential staging tree는 Linux에서는 runtime tmpfs를 우선 사용하고, `/dev/shm`이 없는 macOS에서는 권한이 제한된 `${TMPDIR:-/tmp}` workspace를 사용한 뒤 trap으로 즉시 제거한다. 원격 host는 generation을 검증한 뒤 `systemd-creds encrypt --with-key=host`로 `/var/lib/homelab-secrets/generations/<generation>/*.cred`를 만들고 `active`/`previous` symlink를 원자 교체한다. systemd는 unit별 `LoadCredentialEncrypted=`로 `/run/credentials/<unit>/`에만 plaintext를 제공한다. Migration receipt는 Git revision, secret generation, 등록된 system-manager store path를 함께 고정한다.
+복호화 workspace와 machine-bound credential staging tree는 Linux에서는 runtime tmpfs를 우선 사용하고, `/dev/shm`이 없는 macOS에서는 권한이 제한된 `${TMPDIR:-/tmp}` workspace를 사용한 뒤 trap으로 즉시 제거한다. 원격 host는 generation을 검증한 뒤 `systemd-creds encrypt --with-key=host`로 `/var/lib/homelab-secrets/generations/<generation>/*.cred`를 만들고 `active`/`previous` symlink를 원자 교체한다. systemd는 unit별 `LoadCredentialEncrypted=`로 `/run/credentials/<unit>/`에 plaintext를 제공한다. K3s server의 agent password는 검증된 분리 단계 이후에만 해당 서비스의 `/run` 디렉터리에서 사용한다. Migration receipt는 Git revision, secret generation, 등록된 system-manager store path를 함께 고정한다.
 
 ## Migration progress
 
