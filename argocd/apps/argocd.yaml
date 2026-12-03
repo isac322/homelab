@@ -25,6 +25,9 @@ spec:
         - .spec.parentRefs[].group
         - .spec.parentRefs[].kind
   syncPolicy:
+    managedNamespaceMetadata:
+      labels:
+        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
     automated:
       prune: true
       selfHeal: true
@@ -35,6 +38,7 @@ spec:
         maxDuration: 3m0s
       limit: -1
     syncOptions:
+      - CreateNamespace=true
       - ServerSideApply=true
       - RespectIgnoreDifferences=true
 ---

@@ -61,6 +61,9 @@ spec:
       targetRevision: HEAD
       path: apps/objects/immich-app
   syncPolicy:
+    managedNamespaceMetadata:
+      labels:
+        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
     automated:
       prune: true
       selfHeal: true
