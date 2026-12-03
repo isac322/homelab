@@ -25,9 +25,6 @@ spec:
       targetRevision: HEAD
       path: apps/objects/jellyfin
   syncPolicy:
-    managedNamespaceMetadata:
-      labels:
-        homelab.bhyoo.com/gateway-attachment: nas-gateway
     automated:
       prune: true
       selfHeal: true
@@ -39,6 +36,7 @@ spec:
       limit: 100
     managedNamespaceMetadata:
       labels:
+        homelab.bhyoo.com/gateway-attachment: nas-gateway
         pod-security.kubernetes.io/enforce: privileged
         pod-security.kubernetes.io/audit: restricted
         pod-security.kubernetes.io/warn: restricted

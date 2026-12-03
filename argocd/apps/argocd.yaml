@@ -25,9 +25,6 @@ spec:
         - .spec.parentRefs[].group
         - .spec.parentRefs[].kind
   syncPolicy:
-    managedNamespaceMetadata:
-      labels:
-        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
     automated:
       prune: true
       selfHeal: true
@@ -39,13 +36,13 @@ spec:
       limit: -1
     managedNamespaceMetadata:
       labels:
+        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
         pod-security.kubernetes.io/enforce: restricted
         pod-security.kubernetes.io/audit: restricted
         pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
-      - CreateNamespace=true
       - RespectIgnoreDifferences=true
 ---
 apiVersion: argoproj.io/v1alpha1
