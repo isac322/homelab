@@ -26,11 +26,11 @@ cluster:
   affinity:
     nodeSelector:
       kubernetes.io/hostname: rock5bp
-  # 2026-12-02: 20Gi reached 99% (database 13.5GB -> 17.7GB in 14 days, +1.9GB in the
-  # last day while consolidating a retain backlog). rock5bp-hot has ~277GiB free.
+  # Data use reached 29GiB on the 40Gi volume and grew about 7GiB/day during
+  # the recent burst. At that rate, 120Gi gives about eight days before the 70% warning.
   storage:
     storageClass: ssd-ha-retain
-    size: 40Gi
+    size: 120Gi
   walStorage:
     enabled: true
     storageClass: ssd-ha-retain
