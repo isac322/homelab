@@ -51,6 +51,9 @@ spec:
     repoURL: https://github.com/isac322/homelab.git
     targetRevision: HEAD
   syncPolicy:
+    managedNamespaceMetadata:
+      labels:
+        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
     automated:
       prune: true
       selfHeal: true

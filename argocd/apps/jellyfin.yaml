@@ -25,6 +25,9 @@ spec:
       targetRevision: HEAD
       path: apps/objects/jellyfin
   syncPolicy:
+    managedNamespaceMetadata:
+      labels:
+        homelab.bhyoo.com/gateway-attachment: nas-gateway
     automated:
       prune: true
       selfHeal: true

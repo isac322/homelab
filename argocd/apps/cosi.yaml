@@ -19,6 +19,15 @@ spec:
         - gcr.io/k8s-staging-sig-storage/objectstorage-controller=gcr.io/k8s-staging-sig-storage/objectstorage-controller:v0.2.2@sha256:1a403232505f78038737f3ffee2da053138a3acb7e225ff81c35980029fad162
       patches:
         - target:
+            kind: Namespace
+          patch: |
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: system
+              labels:
+                homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
+        - target:
             kind: Deployment
             name: container-object-storage-controller
           patch: |
