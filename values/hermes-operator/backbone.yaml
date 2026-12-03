@@ -8,6 +8,7 @@ resources:
     cpu: 10m
     memory: 104Mi
   limits:
+    cpu: null # Remove the chart's default CPU quota.
     memory: 120Mi
 
 webhook:
