@@ -5,7 +5,7 @@ metadata:
 spec:
   description: Cluster networking foundation (CNI, KPR, Gateway API, Hubble)
   sourceRepos:
-    - https://helm.cilium.io/
+    - oci://quay.io/cilium/charts/cilium
     - https://github.com/isac322/homelab.git
     - https://github.com/kubernetes-sigs/gateway-api.git
   destinations:

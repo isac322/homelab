@@ -1,0 +1,36 @@
+crds:
+  upgradeJob:
+    image:
+      busybox:
+        # Both live BusyBox indexes resolve to the same Linux arm64 manifest.
+        tag: 1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 # renovate: image=docker.io/library/busybox
+      kubectl:
+        tag: v1.36.6@sha256:0650805141538d13ccbb6bb9e0dd647bc415bc002898357970211c4d47224396 # renovate: image=registry.k8s.io/kubectl
+
+grafana:
+  image:
+    tag: 13.3.0-distroless@sha256:540b8afb775bf34aefce417e4329039daa5d44b6f2fbda6881397b1b247ca7df # renovate: image=docker.io/grafana/grafana
+  downloadDashboardsImage:
+    tag: 8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 # renovate: image=docker.io/curlimages/curl
+
+kube-state-metrics:
+  image:
+    tag: v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b # renovate: image=registry.k8s.io/kube-state-metrics
+
+prometheus-node-exporter:
+  image:
+    tag: quay.io/prometheus/node-exporter:v1.12.1-distroless@sha256:8c9bac11973b94b59be88d6e11fee4429aa743c8846cdc75d65b18db33f6a106 # renovate: image=quay.io/prometheus/node-exporter
+
+prometheusOperator:
+  image:
+    tag: v0.94.2@sha256:c7edf0379b7271ef1705dce258d2bb73820e299cc95559369e9f6fc3321639ec # renovate: image=quay.io/prometheus-operator/prometheus-operator
+  prometheusConfigReloader:
+    image:
+      tag: v0.94.2@sha256:a1897c67478bc23434534e91ad3855280771196b1daf17144db9dbcb655bef71 # renovate: image=quay.io/prometheus-operator/prometheus-config-reloader
+
+prometheus:
+  prometheusSpec:
+    # The chart otherwise copies image.tag into the separately validated CR version.
+    version: v3.16.0-distroless
+    image:
+      tag: v3.16.0-distroless@sha256:9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba # renovate: image=quay.io/prometheus/prometheus

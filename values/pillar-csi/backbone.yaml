@@ -26,6 +26,8 @@ controller:
           cpu: null
           memory: 80Mi
     attacher:
+      image:
+        tag: v4.13.0@sha256:d1a26170efed45491074ca4545c81844eee2b9043fb885ac01fb4aed6f8b72d2 # renovate: image=registry.k8s.io/sig-storage/csi-attacher
       resources:
         requests:
           cpu: 5m
@@ -44,6 +46,8 @@ controller:
           cpu: null
           memory: 80Mi
     livenessProbe:
+      image:
+        tag: v2.20.0@sha256:19f2cf2f40e1987c7943945deca5f65cd4e4bf5cc0657fc78a5df131861578e8 # renovate: image=registry.k8s.io/sig-storage/livenessprobe
       resources:
         requests:
           cpu: 5m
@@ -63,6 +67,8 @@ node:
       cpu: null
       memory: 64Mi
   initModprobe:
+    image:
+      tag: 1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 # renovate: image=docker.io/library/busybox
     resources:
       requests:
         cpu: 5m
@@ -72,6 +78,8 @@ node:
         memory: 16Mi
   sidecars:
     nodeDriverRegistrar:
+      image:
+        tag: v2.18.0@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0 # renovate: image=registry.k8s.io/sig-storage/csi-node-driver-registrar
       resources:
         requests:
           cpu: 5m
@@ -80,6 +88,8 @@ node:
           cpu: null
           memory: 32Mi
     livenessProbe:
+      image:
+        tag: v2.20.0@sha256:19f2cf2f40e1987c7943945deca5f65cd4e4bf5cc0657fc78a5df131861578e8 # renovate: image=registry.k8s.io/sig-storage/livenessprobe
       resources:
         requests:
           cpu: 5m
@@ -114,6 +124,8 @@ agent:
       cpu: null
       memory: 32Mi
   initModprobe:
+    image:
+      tag: 1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 # renovate: image=docker.io/library/busybox
     resources:
       requests:
         cpu: 5m

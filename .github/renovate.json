@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["custom.regex"],
+  "pinDigests": true,
+  "automerge": false,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Image tags in Helm values and Kustomize overrides marked with renovate: image=",
+      "managerFilePatterns": ["/^values\\/.*[.]yaml$/", "/^argocd\\/appsets\\/.*[.]yaml$/"],
+      "matchStrings": ["(?<currentValue>[A-Za-z0-9_][A-Za-z0-9_.-]*)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?[ \t]+# renovate: image=(?<depName>[^\\s]+)"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Standalone digests for OCI chart sources and Helm image digest fields",
+      "managerFilePatterns": ["/^argocd\\/apps(?:ets)?\\/.*[.]yaml$/", "/^values\\/.*[.]yaml$/"],
+      "matchStrings": ["(?<currentDigest>sha256:[a-f0-9]{64})[ \\t]+# renovate: (?:chart|image-digest)=(?<depName>[^\\s]+) version=(?<currentValue>[^\\s]+)"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Update digests for the selected tags only; review version changes with their charts",
+      "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["major", "minor", "patch", "pin", "rollback", "replacement"],
+      "enabled": false
+    }
+  ]
+}

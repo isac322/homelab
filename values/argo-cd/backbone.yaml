@@ -85,6 +85,9 @@ configs:
     server.enable.gzip: true
 
 controller:
+  image:
+    # Preserve the version labels derived from global.image.tag.
+    tag: &argocdImage v3.6.4@sha256:49f36ec5292e8009ef43e6404bdc123d59c0d52f992f9a6c9ec85e011a735121 # renovate: image=quay.io/argoproj/argocd
   resources:
     limits:
       memory: 2Gi
@@ -100,6 +103,10 @@ controller:
 dex:
   # Tier 1; initial sizing approved for rollout. Re-size after 14 days of Thanos history.
   enabled: true
+  image:
+    tag: v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab # renovate: image=ghcr.io/dexidp/dex
+  initImage:
+    tag: *argocdImage
   resources:
     limits:
       memory: 128Mi
@@ -139,6 +146,8 @@ redis:
 
 
 server:
+  image:
+    tag: *argocdImage
   resources:
     limits:
       memory: 224Mi
@@ -164,6 +173,8 @@ server:
       enabled: true
 
 repoServer:
+  image:
+    tag: *argocdImage
   resources:
     limits:
       memory: 512Mi
@@ -177,6 +188,8 @@ repoServer:
       enabled: true
 
 applicationSet:
+  image:
+    tag: *argocdImage
   resources:
     limits:
       memory: 112Mi
@@ -188,6 +201,10 @@ applicationSet:
     enabled: true
     serviceMonitor:
       enabled: true
+
+redisSecretInit:
+  image:
+    tag: *argocdImage
 
 notifications:
   enabled: false

@@ -1,3 +1,6 @@
+image:
+  tag: sha-d598701@sha256:561055b440eb981877e4b5ff8c2e3bb75213604232f3f41e2a1810514e68d882 # renovate: image=ghcr.io/jayjeong8/stock-bot
+
 resources:
   requests:
     cpu: 20m
