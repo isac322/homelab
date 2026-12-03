@@ -1628,14 +1628,12 @@ kube-state-metrics:
     - secrets
 
   resources:
+    # 14d working set across the rollout: P50 110Mi, P99 128Mi, peak 140Mi.
     requests:
       cpu: 15m
-      # Since 2026-10-04 the daily P50 is 83-86Mi (raw 14d max 117Mi), so the
-      # older 35Mi regime is ignored. AGENTS.md: request 1.22x P50, limit
-      # 1.23x max (the old 120Mi limit was 0.98x max).
-      memory: 104Mi
+      memory: 128Mi
     limits:
-      memory: 144Mi
+      memory: 168Mi
 
   # PillarStore.status.capacity is the freshest capacity view reachable on
   # the pod network (the controller syncs it from the agent every ~30s).

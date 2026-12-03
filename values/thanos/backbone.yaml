@@ -172,6 +172,8 @@ storegateway:
     enabled: true
     storageClass: ssd-ha
     size: 8Gi
+  podSecurityContext:
+    fsGroupChangePolicy: OnRootMismatch
 
 compactor:
   enabled: true
@@ -211,6 +213,8 @@ compactor:
     enabled: true
     storageClass: ssd-ha
     size: 60Gi
+  podSecurityContext:
+    fsGroupChangePolicy: OnRootMismatch
   retentionResolutionRaw: 30d
   retentionResolution5m: 90d
   retentionResolution1h: 0d
