@@ -13,7 +13,6 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-      path: apps/objects/hermes-operator
     - path: .
       helm:
         releaseName: hermes-operator
