@@ -6,17 +6,16 @@ api:
     tag: "1.2.1-slim@sha256:084af5a6522d67f5905f7992cdb3d910d778496e5dd2566caec7cf82ed2e7d8c"
   # Tier 3. 14-day working set (2026-12-01): P50 1171Mi, P99 1268Mi, max scrape 1319Mi,
   # and 4 OOMKills at the 1536Mi limit while draining a retain backlog, so the real peak
-  # is above 1536Mi. Request 1.2 x P50. The limit is 4Gi only while three oversized
-  # documents (3.3k-8.4k facts) move into per-project banks: importing a 4.3k-fact
-  # document OOMKilled the API at 2Gi on 2026-12-02. Owner-approved; return it to 2Gi
-  # once those imports finish.
+  # is above 1536Mi. Request 1.2 x P50; limit 1.25 x 1536Mi rounded up. Temporary until
+  # the retain-batch memory peak is understood. Bank-transfer imports of documents with
+  # 4k+ facts peak near 2.8Gi and need a temporary raise.
   resources:
     requests:
       cpu: 25m
       memory: 1408Mi
     limits:
       cpu: null
-      memory: 4Gi
+      memory: 2Gi
   env:
     HINDSIGHT_API_TENANT_EXTENSION: "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
     HINDSIGHT_API_MCP_ENABLED: "false"
