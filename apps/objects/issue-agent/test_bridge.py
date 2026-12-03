@@ -6476,6 +6476,8 @@ class ProviderErrorTests(BridgeTestCase):
             self.RATE_LIMITED,
             "Codex error: exceeded retry limit, last status: 503 Service Unavailable, request id: r1",
             "Codex error: unexpected status 502 Bad Gateway: upstream",
+            "Codex error: unexpected status 403 Forbidden: Unknown error, url: http://127.0.0.1:8317/backend-api/codex/responses, cf-ray: a642631abedab1bf-HKG",
+            "Codex error: exceeded retry limit, last status: 403 Forbidden: Unknown error, url: http://127.0.0.1:8317/backend-api/codex/responses, cf-ray: a642631abedab1bf-HKG",
             "Codex error: stream disconnected before completion: error sending request",
             "Codex error: rate limit exceeded: try again later",
             "Codex error: Selected model is at capacity. Please try a different model.",
@@ -6488,6 +6490,8 @@ class ProviderErrorTests(BridgeTestCase):
         permanent = [
             "Codex error: exceeded retry limit, last status: 401 Unauthorized",
             "Codex error: unexpected status 400 Bad Request: invalid",
+            "Codex error: unexpected status 403 Forbidden: unsupported_country_region_territory",
+            "Codex error: unexpected status 403 Forbidden: insufficient permissions, cf-ray: abc-ICN",
             "Codex error: stream disconnected before completion: Incomplete response returned, reason: content_filter",
             "Codex error: Quota exceeded. Check your plan and billing details.",
             "Codex error: You've hit your usage limit.",
@@ -6498,12 +6502,15 @@ class ProviderErrorTests(BridgeTestCase):
         for text in transient + permanent:
             with self.subTest(text=text):
                 msg = self.fake.codex(self.sid, "message", message=text)
-                self.assertIsNone(bridge.provider_failure(msg))  # never without the task_failed localId
+                self.assertIsNone(bridge.task_failure(msg))  # never without the task_failed localId
+                self.assertIsNone(bridge.provider_failure(msg))
                 msg["localId"] = "codex:t1:turn1:abc:task_failed"
+                self.assertEqual(bridge.task_failure(msg), text)
                 self.assertEqual(bridge.provider_failure(msg), text if text in transient else None)
         trace = self.fake.codex(self.sid, "agent-run-trace", message={"type": "message", "message": self.RATE_LIMITED})
         trace["localId"] = "codex:sub:turn1:abc:task_failed"
-        self.assertIsNone(bridge.provider_failure(trace))  # a sub-agent failure never ends our turn
+        self.assertIsNone(bridge.task_failure(trace))  # a sub-agent failure never ends our turn
+        self.assertIsNone(bridge.provider_failure(trace))
 
     def test_rate_limited_turn_parks_as_provider_error_with_backoff_and_a_lost_turn(self) -> None:
         self.send()
@@ -6559,19 +6566,61 @@ class ProviderErrorTests(BridgeTestCase):
         self.store.update_event("x7", state="completed", outcome="replied")
         self.assertEqual(self.bridge.auto_retry_event("d1", now), "requeued")
 
-    def test_non_transient_task_failure_keeps_the_idle_without_result_path(self) -> None:
+    def test_edge_403_after_system_error_parks_as_provider_error(self) -> None:
+        self.send()
+        self.fake.invoke(self.sid, self.lid)
+        edge_403 = ("Codex error: unexpected status 403 Forbidden: Unknown error, "
+                    "url: http://127.0.0.1:8317/backend-api/codex/responses, cf-ray: a642631abedab1bf-HKG")
+        self.task_failed(self.sid, "Codex error: Codex thread entered systemError", subagent=True)
+        self.task_failed(self.sid, edge_403, subagent=True)
+        self.task_failed(self.sid, "Codex error: Codex thread entered systemError")
+        self.task_failed(self.sid, edge_403)
+        turn = self.op("session_turn")
+        self.assertEqual((turn["state"], turn["park_class"]), ("attention", "provider_error"))
+        self.assertIn("403 Forbidden: Unknown error", turn["detail"])
+        stored = self.store.turn("d1", "implement")
+        self.assertEqual((stored["state"], stored["local_id"]), ("lost", f"{self.lid}-r1"))
+        before = time.time()
+        ev = self.park(turn)
+        self.assertEqual((ev["state"], ev["park_class"], ev["auto_retries"]), ("needs_attention", "provider_error", 0))
+        self.assertAlmostEqual(ev["auto_retry_at"], before + bridge.PROVIDER_ERROR_BACKOFF[0], delta=5)
+
+    def test_non_transient_task_failure_parks_immediately_with_error_and_lost_turn(self) -> None:
         self.send()
         self.fake.invoke(self.sid, self.lid)
         self.task_failed(self.sid, self.RATE_LIMITED, subagent=True)  # only a sub-agent was rate limited
         self.task_failed(self.sid, "Codex error: You've hit your usage limit.")
-        states = [self.op("session_turn") for _ in range(bridge.IDLE_WITHOUT_RESULT_LIMIT)]
-        self.assertEqual([s["state"] for s in states[:-1]], ["running"] * (bridge.IDLE_WITHOUT_RESULT_LIMIT - 1))
-        self.assertEqual(states[-1]["state"], "attention")
-        self.assertIn("idle but produced no result", states[-1]["detail"])
-        self.assertNotIn("park_class", states[-1])
-        self.assertEqual(self.store.turn("d1", "implement")["local_id"], self.lid)
-        ev = self.park(states[-1])
+        turn = self.op("session_turn")
+        self.assertEqual(turn["state"], "attention")
+        self.assertNotIn("park_class", turn)
+        self.assertIn("agent turn failed:", turn["detail"])
+        self.assertIn("You've hit your usage limit.", turn["detail"])
+        stored = self.store.turn("d1", "implement")
+        self.assertEqual((stored["state"], stored["local_id"]), ("lost", f"{self.lid}-r1"))
+        ev = self.park(turn)
         self.assertEqual((ev["park_class"], ev["auto_retry_at"]), (None, None))
+        self.assertTrue(self.op("retry_event")["ok"])
+        self.assertEqual(self.dispatcher.tick(), "dispatched")
+        self.assertEqual(self.op("begin", "d1", attempt=1)["status"], "started")
+        self.assertEqual(self.op("ensure_session")["session_id"], self.sid)
+        sent = self.send()
+        self.assertEqual((sent["delivery"], sent["local_id"]), ("sent", f"{self.lid}-r1"))
+        self.assertIn(bridge.LOST_TURN_NOTICE, self.fake.message_posts[-1]["text"])
+
+    def test_operator_retry_resends_sent_turn_that_ended_in_non_transient_task_failed(self) -> None:
+        self.send()
+        self.fake.invoke(self.sid, self.lid)
+        self.task_failed(self.sid, "Codex error: You've hit your usage limit.")
+        self.park({"detail": "external failure"}, node="Check turn")
+        self.assertTrue(self.op("retry_event")["ok"])
+        stored = self.store.turn("d1", "implement")
+        self.assertEqual((stored["state"], stored["local_id"]), ("lost", f"{self.lid}-r1"))
+        self.assertEqual(self.dispatcher.tick(), "dispatched")
+        self.assertEqual(self.op("begin", "d1", attempt=1)["status"], "started")
+        self.assertEqual(self.op("ensure_session")["session_id"], self.sid)
+        sent = self.send()
+        self.assertEqual((sent["delivery"], sent["local_id"]), ("sent", f"{self.lid}-r1"))
+        self.assertIn(bridge.LOST_TURN_NOTICE, self.fake.message_posts[-1]["text"])
 
     def test_a_later_answer_after_a_recovered_failure_is_still_collected(self) -> None:
         self.send()

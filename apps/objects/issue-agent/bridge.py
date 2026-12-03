@@ -225,10 +225,12 @@ PROVIDER_ERROR_BACKOFF = (600.0, 1800.0, 3600.0, 7200.0)
 # Main-thread Codex turn failure the provider caused (HAPI projects a Codex `task_failed` event as an agent
 # message `Codex error: <CodexErr Display>` under a localId ending `:task_failed`; codex-rs core/src/error.rs
 # gives the texts). HAPI already retried `systemError`/at-capacity on the same thread and Codex its own 429/5xx
-# requests, so a turn ending on one of these waits PROVIDER_ERROR_BACKOFF. Usage/quota limits, context window,
-# policy blocks, invalid requests and other 4xx stay operator-owned.
+# requests, so a turn ending on one of these waits PROVIDER_ERROR_BACKOFF. Empty-body Cloudflare/gateway 403s
+# (`403 Forbidden: Unknown error ... cf-ray:`) are treated as transient proxy/Access outages too; policy blocks,
+# structured/non-edge 403s, usage/quota limits, context window, invalid requests and other 4xx stay operator-owned.
 _PROVIDER_ERROR_RE = re.compile(
-    r"Codex error: (?:exceeded retry limit, last status: (?:429|5\d\d)\b|unexpected status (?:429|5\d\d)\b"
+    r"Codex error: (?:(?:exceeded retry limit, last status: |unexpected status )"
+    r"(?:(?:429|5\d\d)\b|403 Forbidden: Unknown error\b[^\n]*\bcf-ray:)"
     r"|stream disconnected before completion: (?!Incomplete response returned, reason: content_filter)"
     r"|rate limit exceeded:|Selected model is at capacity|We.re currently experiencing high demand"
     r"|Codex thread entered systemError|Connection failed:|Error while reading the server response:"
@@ -2253,15 +2255,21 @@ def assistant_texts(message: Mapping[str, Any]) -> list[str]:
     return []
 
 
-def provider_failure(message: Mapping[str, Any]) -> str | None:
-    """Text of a main-thread Codex ``task_failed`` message a transient provider error caused, else None.
+def task_failure(message: Mapping[str, Any]) -> str | None:
+    """Text of a main-thread Codex ``task_failed`` message, else None.
 
     Sub-agent failures arrive as ``agent-run-trace`` (no final assistant text) and never end our turn."""
     local_id = message.get("localId")
     if not isinstance(local_id, str) or not local_id.endswith(":task_failed"):
         return None
     texts = assistant_texts(message)
-    return texts[0] if texts and _PROVIDER_ERROR_RE.match(texts[0]) else None
+    return texts[0] if texts else None
+
+
+def provider_failure(message: Mapping[str, Any]) -> str | None:
+    """Text of a main-thread Codex ``task_failed`` message a transient provider error caused, else None."""
+    text = task_failure(message)
+    return text if text and _PROVIDER_ERROR_RE.match(text) else None
 
 
 
@@ -3446,11 +3454,11 @@ class Bridge:
                 resend = state == "answered" and self._consumed(ev, turn)
                 if state == "unanswered":
                     # Resend only a turn already consumed after rejection, parked by the idle rule
-                    # (polls recorded by session_turn), one whose provider failed it (its text is still the last
-                    # assistant line), or one whose session died. A busy sample taken in the gap between tool
+                    # (polls recorded by session_turn), one whose turn ended in `task_failed` (its text is still
+                    # the last assistant line), or one whose session died. A busy sample taken in the gap between tool
                     # calls reads 'unanswered' too; that turn keeps its localId so it is never sent twice.
                     resend = self._consumed(ev, turn) or int(turn["idle_polls"] or 0) >= IDLE_WITHOUT_RESULT_LIMIT \
-                        or self._turn_failed_on_provider(ev, turn) is not None or \
+                        or self._turn_failed(ev, turn) is not None or \
                         self._session_gone(ev, turn)
                 if resend:
                     # Re-running the step needs a new message: under the old localId session_send reports
@@ -3467,9 +3475,9 @@ class Bridge:
             self.store.update_issue(ev["repo"], ev["issue_number"], blocked=0, detail=None)
         return True
 
-    def _turn_failed_on_provider(self, ev: sqlite3.Row, turn: sqlite3.Row) -> str | None:
-        """The last assistant line of a 'sent' turn when it is a transient provider failure (``provider_failure``),
-        else None. Session lookups that already ran do not repeat."""
+    def _turn_failed(self, ev: sqlite3.Row, turn: sqlite3.Row) -> str | None:
+        """The last assistant line of a 'sent' turn when it is a main-thread ``task_failed`` message
+        (``task_failure``), else None. Session lookups that already ran do not repeat."""
         try:
             session = self._follow(ev["repo"], ev["issue_number"], turn["session_id"])
             history = self._history_from(session["id"], turn["local_id"])
@@ -3483,7 +3491,7 @@ class Bridge:
                 break
             if assistant_texts(m):
                 last_message = m
-        return provider_failure(last_message)
+        return task_failure(last_message)
 
     def _session_gone(self, ev: sqlite3.Row, turn: sqlite3.Row) -> bool:
         """Whether the turn's session is out of reach or the agent process is gone."""
@@ -4501,6 +4509,13 @@ class Bridge:
                                     sid, "lost")
                 return {"state": "attention", "park_class": "provider_error",
                         "detail": f"model provider error ended the agent turn: {failure[:500]}"}
+            fatal = task_failure(last_message)
+            if fatal is not None:
+                # A non-transient main-thread `task_failed` (quota, context window, 4xx) ended the turn too: park
+                # immediately with the actual error and mark the turn lost so an operator retry re-sends it.
+                self.store.put_turn(ev["delivery_id"], mode, resend_local_id(ev["delivery_id"], mode, local_id),
+                                    sid, "lost")
+                return self._attention(f"agent turn failed: {fatal[:500]}")
             if result_state == "malformed":
                 return self._request_correction(ev, mode, sid, local_id, "result line contains invalid JSON",
                                                 legacy=legacy)
