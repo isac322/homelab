@@ -21,10 +21,9 @@ spec:
         valueFiles:
           - values.yaml
           - $homelab/values/jay-stock-bot/backbone.yaml
-      # stock-bot's CI publishes a chart version per image build, with the image
-      # tag as appVersion; tracking the range deploys it without CI writing here.
+      # This application is frozen; do not track new chart releases.
       repoURL: ghcr.io/jayjeong8/charts
-      targetRevision: ">=0.2.0 <1.0.0"
+      targetRevision: "0.2.1"
   syncPolicy:
     automated:
       prune: true
