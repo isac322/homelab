@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: namespace-network-policy
+spec:
+  description: Baseline policies for namespaces without managed workloads
+  sourceRepos:
+    - https://github.com/isac322/homelab.git
+  destinations:
+    - namespace: default
+      name: backbone
+    - namespace: cilium-secrets
+      name: backbone
+    - namespace: loadbalancer
+      name: backbone
+    - namespace: vaultwarden
+      name: backbone
+  namespaceResourceWhitelist:
+    - group: networking.k8s.io
+      kind: NetworkPolicy
