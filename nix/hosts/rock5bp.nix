@@ -37,4 +37,12 @@
     "bluetooth.service"
     "wpa_supplicant.service"
   ];
+  # The legacy WLAN profile can stay disconnected; eth0 is the required uplink.
+  environment.etc."systemd/network/wlan0.network.d/50-homelab-online.conf" = {
+    text = ''
+      [Link]
+      RequiredForOnline=no
+    '';
+    replaceExisting = true;
+  };
 }

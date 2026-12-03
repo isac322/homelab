@@ -351,6 +351,20 @@
                   ]
                 else audit == null)
               ) (builtins.attrNames linuxHosts);
+              optionalWifiConfigured = lib.all (
+                hostName:
+                let
+                  host = lib.removeSuffix "-commit" hostName;
+                  path = "systemd/network/wlan0.network.d/50-homelab-online.conf";
+                  etc = self.systemConfigs.${hostName}.config.environment.etc;
+                in
+                if host == "rock5bp" || host == "rpi4" then
+                  (etc.${path}.text or null) == "[Link]\nRequiredForOnline=no\n"
+                  && lib.hasInfix "\nRequiredForOnline=yes\n" etc."systemd/network/10-homelab-lan.network".text
+                  && !(builtins.hasAttr "systemd/network/wlan0.network" etc)
+                else
+                  !(builtins.hasAttr path etc)
+              ) (builtins.attrNames self.systemConfigs);
             in
             assert projectServiceOwnershipIsMinimal;
             assert projectEtcOwnershipIsExplicit;
@@ -359,6 +373,7 @@
             assert serversDisableLocalStorage;
             assert etcdMetricsRestricted;
             assert hostHardeningConfigured;
+            assert optionalWifiConfigured;
             assert self.systemConfigs.v1.config.homelab.firewall.sshSources == [
               topology.vpn0.network "125.186.132.27/32"
             ];
