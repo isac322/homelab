@@ -38,7 +38,6 @@ spec:
                   cpu: 5m
                   memory: 36Mi
                 limits:
-                  cpu: 30m
                   memory: 64Mi
         - target:
             kind: Namespace
