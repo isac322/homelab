@@ -21,6 +21,9 @@ spec:
         - repoURL: https://github.com/isac322/homelab.git
           targetRevision: HEAD
           ref: homelab
+          path: apps/objects/external-dns
+          directory:
+            include: network-policy.yaml
         - chart: external-dns
           helm:
             releaseName: external-dns
