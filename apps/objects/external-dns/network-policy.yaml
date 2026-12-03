@@ -20,7 +20,9 @@ spec:
       toPorts:
         - ports:
             - port: "53"
-              protocol: ANY
+              protocol: TCP
+            - port: "53"
+              protocol: UDP
           rules:
             dns:
               - matchPattern: "*"

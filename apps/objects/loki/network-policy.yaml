@@ -43,7 +43,9 @@ spec:
       toPorts:
         - ports:
             - port: "53"
-              protocol: ANY
+              protocol: TCP
+            - port: "53"
+              protocol: UDP
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: loki
@@ -93,7 +95,9 @@ spec:
       toPorts:
         - ports:
             - port: "7946"
-              protocol: ANY
+              protocol: TCP
+            - port: "7946"
+              protocol: UDP
             - port: "9095"
               protocol: TCP
   egress:
@@ -104,7 +108,9 @@ spec:
       toPorts:
         - ports:
             - port: "53"
-              protocol: ANY
+              protocol: TCP
+            - port: "53"
+              protocol: UDP
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: loki
@@ -114,7 +120,9 @@ spec:
       toPorts:
         - ports:
             - port: "7946"
-              protocol: ANY
+              protocol: TCP
+            - port: "7946"
+              protocol: UDP
             - port: "9095"
               protocol: TCP
 ---
