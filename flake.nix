@@ -517,6 +517,9 @@
               rock.systemd.services.homelab-k3s.serviceConfig.LoadCredentialEncrypted
               == [ "k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred" ];
             assert
+              lib.hasInfix "homelab-k3s-agent-token-bootstrap configure" rock.systemd.services.homelab-k3s.script
+              && !(lib.hasInfix "homelab-k3s-agent-token-bootstrap" macmini.systemd.services.homelab-k3s.script);
+            assert
               lib.count (line: lib.hasSuffix " k8s.backbone.homelab.bhyoo.com" line) (lib.splitString "\n" hosts)
               == 3;
             pkgs.runCommand "homelab-rendered-contracts" { } "touch $out";
@@ -566,6 +569,27 @@
               }
               ''
                 HOMELAB_SOURCE_ROOT=${self} python3 ${./nix/scripts/check-topology.py}
+                touch $out
+              '';
+          k3s-token-contracts =
+            pkgs.runCommand "homelab-k3s-token-contracts"
+              {
+                nativeBuildInputs = [
+                  pkgs.age
+                  pkgs.bash
+                  pkgs.coreutils
+                  pkgs.gawk
+                  pkgs.gnutar
+                  pkgs.jq
+                  pkgs.openssl
+                  pkgs.python3
+                  pkgs.sops
+                  pkgs.yq-go
+                ];
+              }
+              ''
+                bash ${./nix/scripts/check-k3s-token} ${./nix/scripts/wireguard-secrets}
+                python3 -B ${./nix/scripts}/check-k3s-agent-token-bootstrap.py
                 touch $out
               '';
           migration-contracts =
