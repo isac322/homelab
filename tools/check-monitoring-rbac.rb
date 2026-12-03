@@ -1,10 +1,10 @@
-# Run against the two Application Helm renders:
-# ruby tools/check-monitoring-rbac.rb alloy-rendered.yaml stack-rendered.yaml
+# Pass the Alloy and stack Helm renders, then the manifests for monitors deployed outside the stack.
+# ruby tools/check-monitoring-rbac.rb alloy.yaml stack.yaml external-monitors.yaml
 require 'yaml'
 
-abort 'expected Alloy and kube-prometheus-stack manifest files' unless ARGV.length == 2
+abort 'expected Alloy, kube-prometheus-stack, and external monitor manifests' unless ARGV.length >= 3
 
-alloy, stack = ARGV.map { |file| YAML.load_stream(File.read(file)).compact }
+alloy, stack, *external_monitors = ARGV.map { |file| YAML.load_stream(File.read(file)).compact }
 
 def assert(condition, message)
   abort message unless condition
@@ -74,5 +74,29 @@ required = %w[--prometheus-instance-namespaces=prometheus --alertmanager-instanc
               --alertmanager-config-namespaces=prometheus --watch-referenced-objects-in-all-namespaces=false]
 assert((required - operator).empty? && operator.none? { |arg| arg.start_with?('--namespaces=', '--deny-namespaces=') },
        'Operator must use local Secret informers without restricting monitor and rule discovery')
+
+def secret_selector?(value)
+  case value
+  when Hash
+    return true if value.key?('name') && value.key?('key')
+
+    value.any? { |key, child| key != 'configMap' && secret_selector?(child) }
+  when Array
+    value.any? { |child| secret_selector?(child) }
+  else
+    false
+  end
+end
+
+(stack + external_monitors.flatten(1)).each do |monitor|
+  kind = monitor['kind']
+  next unless %w[ServiceMonitor PodMonitor Probe ScrapeConfig].include?(kind)
+
+  namespace, name = monitor.fetch('metadata').values_at('namespace', 'name')
+  assert(namespace && !namespace.empty?, "set the destination namespace for #{kind}/#{name}")
+  next if namespace == 'prometheus'
+
+  assert(!secret_selector?(monitor.fetch('spec')), "#{kind}/#{namespace}/#{name} requires a cross-namespace Secret read")
+end
 
 puts 'Monitoring RBAC and workload scopes passed'
