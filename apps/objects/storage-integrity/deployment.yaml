@@ -57,7 +57,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: storage-canary
-          image: ghcr.io/isac322/storage-canary:c25608680632@sha256:3b263f996e2da7b892c5fc0420e24bc4aacc6484f1c8e21144ae9bafc21b7e9e
+          image: ghcr.io/isac322/storage-canary:e185b9a39add@sha256:48a6d8d7057836fe06f8607d6fd8eb0bf0ec069277d0ae30fbffd8929dfa9f1e
           args:
             - -mode
             - canary
