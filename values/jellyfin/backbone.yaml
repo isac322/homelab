@@ -21,6 +21,7 @@ podSecurityContext:
   runAsUser: 505
   runAsGroup: 505
   fsGroup: 505
+  fsGroupChangePolicy: OnRootMismatch
   supplementalGroups:
     - 44
     - 105
