@@ -561,6 +561,15 @@
         # Every declared node's DKMS package must still assemble from its pinned sources.
         // lib.filterAttrs (name: _: lib.hasPrefix "nvme-tcp-dkms-" name) self.packages.${system}
         // {
+          argocd-app-yaml =
+            pkgs.runCommand "homelab-argocd-app-yaml-check"
+              {
+                nativeBuildInputs = [ pkgs.yamllint ];
+              }
+              ''
+                yamllint -d '{rules: {key-duplicates: enable}}' ${./argocd/apps}
+                touch $out
+              '';
           lifecycle-fixtures = lifecycleFixtures;
           topology =
             pkgs.runCommand "homelab-topology-check"

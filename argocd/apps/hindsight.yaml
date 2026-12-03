@@ -58,9 +58,6 @@ spec:
       repoURL: ghcr.io/vectorize-io/charts
       targetRevision: 1.2.1
   syncPolicy:
-    managedNamespaceMetadata:
-      labels:
-        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
     automated:
       prune: true
       selfHeal: true
@@ -72,6 +69,7 @@ spec:
       limit: 100
     managedNamespaceMetadata:
       labels:
+        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
         pod-security.kubernetes.io/enforce: baseline
         pod-security.kubernetes.io/audit: restricted
         pod-security.kubernetes.io/warn: restricted
