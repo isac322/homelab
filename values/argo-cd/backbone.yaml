@@ -59,10 +59,52 @@ configs:
   cm:
     kustomize.buildOptions: "--enable-helm"
     resource.customizations.health.gateway.networking.k8s.io_HTTPRoute: |
-      hs = {}
-      hs.status = "Healthy"
-      hs.message = ""
-      return hs
+      local refs = obj.spec and obj.spec.parentRefs or {}
+      local parents = obj.status and obj.status.parents or {}
+      local namespace = obj.metadata.namespace
+      local generation = obj.metadata.generation
+
+      local function sameParent(a, b)
+        return a.name == b.name
+          and (a.namespace or namespace) == (b.namespace or namespace)
+          and (a.group or "gateway.networking.k8s.io") == (b.group or "gateway.networking.k8s.io")
+          and (a.kind or "Gateway") == (b.kind or "Gateway")
+          and a.sectionName == b.sectionName
+          and a.port == b.port
+      end
+
+      local waiting = #refs == 0
+      for _, ref in ipairs(refs) do
+        local ready = false
+        for _, parent in ipairs(parents) do
+          if parent.parentRef and sameParent(ref, parent.parentRef) then
+            local accepted, resolved = false, false
+            for _, condition in ipairs(parent.conditions or {}) do
+              if generation and condition.observedGeneration == generation
+                and (condition.type == "Accepted" or condition.type == "ResolvedRefs") then
+                if condition.status == "False" then
+                  local detail = condition.message
+                  if not detail or detail == "" then
+                    detail = condition.reason or "False"
+                  end
+                  return {status = "Degraded", message = ref.name .. ": " .. condition.type .. ": " .. detail}
+                end
+                if condition.status == "True" then
+                  accepted = accepted or condition.type == "Accepted"
+                  resolved = resolved or condition.type == "ResolvedRefs"
+                end
+              end
+            end
+            ready = ready or (accepted and resolved)
+          end
+        end
+        waiting = waiting or not ready
+      end
+
+      if waiting then
+        return {status = "Progressing", message = "Waiting for current Accepted and ResolvedRefs on all HTTPRoute parents"}
+      end
+      return {status = "Healthy"}
     url: https://argocd.bhyoo.com
     admin.enabled: "false"
     dex.config: |
