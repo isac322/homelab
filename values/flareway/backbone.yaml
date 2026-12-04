@@ -1,5 +1,5 @@
 image:
-  digest: sha256:bea09548ff99275f3c5a3099698276fbcb63ed69f9a04ed3f187f3c464692ce5
+  digest: sha256:57a4f1243a3482d7733c273b48d59db8896e3936c2b8136e7b579c673fe44fc9
 
 controllers:
   gateway: true
