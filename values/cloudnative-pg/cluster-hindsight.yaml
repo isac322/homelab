@@ -46,11 +46,17 @@ cluster:
       maintenance_work_mem: 128MB
       max_connections: "50"
       max_locks_per_transaction: "256"
-      # Tag-scoped recall filters (tags && ...) reject almost every ANN candidate, so
-      # without prefilter vchordrq fetches each 3072-d vector from TOAST before the
-      # filter runs and walks the whole bank. Measured on omp observations (2026-12-02):
-      # 1.8-6.3s and ~200k block reads -> 0.52-0.55s and <=1.4k reads, same rows.
-      vchordrq.prefilter: "on"
+      # Hindsight's semantic arm keeps a similarity floor (>= 0.3) in WHERE. When fewer
+      # than LIMIT rows clear it, vchordrq keeps resuming and walks the whole bank,
+      # reading every 3072-d vector (upstream vectorize-io/hindsight#7005). Since the
+      # 2026-12-02 split into per-project banks, recall has no tag filter, so the
+      # prefilter that helped tag-scoped recall in the shared bank now only adds heap
+      # reads, and a scan cap applies only with it off. Measured 2026-12-04 on 36
+      # query/bank/type cases (omp-plugbear, omp-cc-lb, omp-homelab, isacmes): prefilter
+      # on walked up to 176k blocks (~30 s cold); off with a 2,000-tuple cap read <=24.5k
+      # blocks and returned identical rows in all 36.
+      vchordrq.prefilter: "off"
+      vchordrq.max_scan_tuples: "2000"
   postgresUID: 26
   postgresGID: 999
   initdb:
