@@ -108,7 +108,7 @@ spec:
               mountPath: /tmp
       containers:
         - name: haechibot-worker
-          image: ghcr.io/isac322/agent-platform:sha-8c3171dd467f@sha256:92f8b9532c650dd997a66be5c74bc4cf304a68c2fd5e3d696b464988005dd694
+          image: ghcr.io/isac322/agent-platform:sha-50d33e92225a@sha256:0cd98f5f03284b3caaa2fc87d8086029c17698aba8f2bf9e5ecac2ae4a2711ef
           ports:
             - name: health
               containerPort: 8083
@@ -139,7 +139,7 @@ spec:
                   name: agent-artifacts-s3-creds
                   key: S3_BUCKET
             - name: S3_REGION
-              value: ap-northeast-2
+              value: us-east-1
             - name: S3_ACCESS_KEY_FILE
               value: /run/agent-platform/s3/ACCESS_KEY_ID
             - name: S3_SECRET_KEY_FILE

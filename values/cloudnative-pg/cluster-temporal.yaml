@@ -84,8 +84,8 @@ backups:
     create: false
     name: temporal-s3-creds
   s3:
-    bucket: cnpg-temporal-backup-hdd
-    region: ap-northeast-2
+    bucket: bucket-fa380dfb-157e-4196-ba4a-0e10594ff1e2
+    region: us-east-1
   scheduledBackups:
     - name: daily-backup
       schedule: "0 15 2 * * *"
