@@ -24,31 +24,6 @@ export const mentionSignal = defineSignal<[MentionEvent]>('mention');
 export const closedSignal = defineSignal('closed');
 export const getReviewStateQuery = defineQuery<PrReviewWorkflowState>('getReviewState');
 
-const shortActivities = proxyActivities<
-  Pick<
-    HaechiActivities,
-    'preflightPrActivity' | 'buildContextPackActivity' | 'synthesizeAndChallengeActivity'
-  >
->({
-  startToCloseTimeout: '2 minutes',
-  retry: {
-    maximumAttempts: 5,
-    initialInterval: '1s',
-    backoffCoefficient: 2,
-  },
-});
-
-const lensActivities = proxyActivities<Pick<HaechiActivities, 'runReviewLensActivity'>>({
-  startToCloseTimeout: '8 minutes',
-  heartbeatTimeout: '90 seconds',
-  cancellationType: 'WAIT_CANCELLATION_COMPLETED',
-  retry: {
-    maximumAttempts: 3,
-    initialInterval: '2s',
-    backoffCoefficient: 2,
-  },
-});
-
 const publishActivities = proxyActivities<Pick<HaechiActivities, 'publishReviewActivity'>>({
   startToCloseTimeout: '2 minutes',
   retry: {
@@ -80,6 +55,36 @@ export async function prReviewWorkflow(
 ): Promise<PrReviewWorkflowState> {
   const normalDebounceMs = input.normalDebounceMs ?? DEFAULT_NORMAL_DEBOUNCE_MS;
   const forcePushDebounceMs = input.forcePushDebounceMs ?? DEFAULT_FORCE_PUSH_DEBOUNCE_MS;
+  const shadowMode = input.shadowMode ?? false;
+  const sandboxQueueOpt = input.sandboxTaskQueue ? { taskQueue: input.sandboxTaskQueue } : {};
+
+  const shortActivities = proxyActivities<
+    Pick<
+      HaechiActivities,
+      'preflightPrActivity' | 'buildContextPackActivity' | 'synthesizeAndChallengeActivity'
+    >
+  >({
+    ...sandboxQueueOpt,
+    startToCloseTimeout: '4 minutes',
+    heartbeatTimeout: '90 seconds',
+    retry: {
+      maximumAttempts: 5,
+      initialInterval: '1s',
+      backoffCoefficient: 2,
+    },
+  });
+
+  const lensActivities = proxyActivities<Pick<HaechiActivities, 'runReviewLensActivity'>>({
+    ...sandboxQueueOpt,
+    startToCloseTimeout: '8 minutes',
+    heartbeatTimeout: '90 seconds',
+    cancellationType: 'WAIT_CANCELLATION_COMPLETED',
+    retry: {
+      maximumAttempts: 3,
+      initialInterval: '2s',
+      backoffCoefficient: 2,
+    },
+  });
 
   const state: PrReviewWorkflowState = {
     repo: input.repo,
@@ -91,6 +96,7 @@ export async function prReviewWorkflow(
     publishedCount: 0,
     carryoverSkippedCount: 0,
     cancelledRunsCount: 0,
+    shadowMode,
   };
 
   let currentBaseSha = input.baseSha;
@@ -168,7 +174,7 @@ export async function prReviewWorkflow(
             state.carryoverSkippedCount += 1;
             state.lastReviewedSha = state.currentHeadSha;
           } else if (preflight.skipReason === 'dependabot_d0') {
-            await publishActivities.publishReviewActivity({
+            const pubRes = await publishActivities.publishReviewActivity({
               repo: state.repo,
               prNumber: state.prNumber,
               headSha: state.currentHeadSha,
@@ -181,9 +187,13 @@ export async function prReviewWorkflow(
               },
               summary: 'Auto-approved Dependabot D0 lockfile-only patch update.',
               idempotencyKey: `${state.repo}#${state.prNumber}@${state.currentHeadSha}:d0`,
+              shadowMode,
+              modelSummary: 'D0 (0 LLM calls)',
             });
             state.publishedCount += 1;
             state.lastReviewedSha = state.currentHeadSha;
+            state.lastShadowReportUri = pubRes.shadowReportUri;
+            state.lastVerdictEvent = 'APPROVE';
           }
           break;
         }
@@ -243,7 +253,7 @@ export async function prReviewWorkflow(
         });
 
         state.status = 'publishing';
-        await publishActivities.publishReviewActivity({
+        const publishResult = await publishActivities.publishReviewActivity({
           repo: state.repo,
           prNumber: state.prNumber,
           headSha: state.currentHeadSha,
@@ -253,10 +263,14 @@ export async function prReviewWorkflow(
             ? `Escalating unresolved blocking findings to ${verdict.escalationMention ?? '@' + preflight.projectOwner} after round ${state.round}.`
             : `Completed round ${state.round} review (${verdict.event}).`,
           idempotencyKey: `${state.repo}#${state.prNumber}@${state.currentHeadSha}:r${state.round}`,
+          shadowMode,
+          modelSummary: `${preflight.modelScope} (${preflight.lenses.join(', ')})`,
         });
 
         state.publishedCount += 1;
         state.lastReviewedSha = state.currentHeadSha;
+        state.lastShadowReportUri = publishResult.shadowReportUri;
+        state.lastVerdictEvent = verdict.event;
         lastPatchIds = preflight.currentPatchIds;
         state.status = verdict.escalateToOwner ? 'escalated' : 'idle';
         state.round += 1;

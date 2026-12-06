@@ -62,7 +62,9 @@ export interface HaechiActivities {
     input: SynthesizeChallengeInput,
   ): Promise<EvaluatedReviewVerdict>;
 
-  publishReviewActivity(input: PublishReviewInput): Promise<{ reviewId: string; status: string }>;
+  publishReviewActivity(
+    input: PublishReviewInput,
+  ): Promise<{ reviewId: string; status: string; shadowReportUri?: string }>;
 
   retainHindsightActivity(input: HindsightRetainInput): Promise<{ retained: boolean; model: string }>;
 }

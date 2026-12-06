@@ -38,6 +38,8 @@ export interface PrReviewWorkflowInput {
   forcePushDebounceMs?: number;
   lastReviewedSha?: string;
   lastPatchIds?: string[];
+  sandboxTaskQueue?: string;
+  shadowMode?: boolean;
 }
 
 export interface PrReviewWorkflowState {
@@ -50,6 +52,9 @@ export interface PrReviewWorkflowState {
   publishedCount: number;
   carryoverSkippedCount: number;
   cancelledRunsCount: number;
+  shadowMode: boolean;
+  lastShadowReportUri?: string;
+  lastVerdictEvent?: string;
 }
 
 export interface PreflightResult {
@@ -150,6 +155,8 @@ export interface PublishReviewInput {
   verdict: EvaluatedReviewVerdict;
   summary: string;
   idempotencyKey: string;
+  shadowMode?: boolean;
+  modelSummary?: string;
 }
 
 export interface HindsightRetainInput {
