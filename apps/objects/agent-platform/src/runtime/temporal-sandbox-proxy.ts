@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
  */
 export const ALLOWED_SANDBOX_GRPC_METHODS = new Set([
   '/temporal.api.workflowservice.v1.WorkflowService/GetSystemInfo',
+  '/temporal.api.workflowservice.v1.WorkflowService/DescribeNamespace',
   '/temporal.api.workflowservice.v1.WorkflowService/PollActivityTaskQueue',
   '/temporal.api.workflowservice.v1.WorkflowService/RespondActivityTaskCompleted',
   '/temporal.api.workflowservice.v1.WorkflowService/RespondActivityTaskCompletedById',

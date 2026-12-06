@@ -85,17 +85,17 @@ async function callGrpcRpc(
 }
 
 describe('temporal-sandbox-proxy gRPC allowlist', () => {
-  it('forwards allowlisted activity RPCs and trailers to upstream', async () => {
-    const res = await callGrpcRpc(
-      proxy.grpcPort,
+  it('forwards allowlisted activity & read-only DescribeNamespace RPCs and trailers to upstream', async () => {
+    for (const rpcPath of [
       '/temporal.api.workflowservice.v1.WorkflowService/PollActivityTaskQueue',
-    );
-    expect(res.status).toBe(200);
-    expect(res.trailers['grpc-status']).toBe('0');
-    expect(res.trailers['x-upstream-rpc']).toBe(
-      '/temporal.api.workflowservice.v1.WorkflowService/PollActivityTaskQueue',
-    );
-    expect(res.body).toBe('ok');
+      '/temporal.api.workflowservice.v1.WorkflowService/DescribeNamespace',
+    ]) {
+      const res = await callGrpcRpc(proxy.grpcPort, rpcPath);
+      expect(res.status).toBe(200);
+      expect(res.trailers['grpc-status']).toBe('0');
+      expect(res.trailers['x-upstream-rpc']).toBe(rpcPath);
+      expect(res.body).toBe('ok');
+    }
   });
 
   it('rejects non-allowlisted workflow RPCs with gRPC PERMISSION_DENIED (status 7)', async () => {

@@ -28,7 +28,7 @@ async function readSecretValue(envValue?: string, filePath?: string): Promise<st
 export async function loadS3ConfigFromEnv(): Promise<S3StoreConfig> {
   const endpoint = process.env.S3_ENDPOINT ?? 'http://versitygw.object-storage.svc:7070';
   const bucket = process.env.S3_BUCKET ?? 'agent-platform-artifacts';
-  const region = process.env.S3_REGION ?? 'ap-northeast-2';
+  const region = process.env.S3_REGION ?? 'us-east-1';
   const accessKeyId = await readSecretValue(
     process.env.AWS_ACCESS_KEY_ID,
     process.env.S3_ACCESS_KEY_FILE ?? '/run/agent-platform/s3/ACCESS_KEY_ID',
