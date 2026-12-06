@@ -21,14 +21,15 @@ spec:
         - repoURL: https://github.com/isac322/homelab.git
           targetRevision: HEAD
           ref: homelab
-        - chart: cert-manager
+          path: apps/objects/cert-manager
+        - path: .
           helm:
             releaseName: cert-manager
             valueFiles:
               - values.yaml
               - '$homelab/values/cert-manager/{{name}}.yaml'
-          repoURL: https://charts.jetstack.io
-          targetRevision: v1.21.3
+          repoURL: oci://quay.io/jetstack/charts/cert-manager
+          targetRevision: sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240 # renovate: chart=quay.io/jetstack/charts/cert-manager version=v1.21.3
       syncPolicy:
         automated:
           prune: true
@@ -39,6 +40,11 @@ spec:
             factor: 2
             maxDuration: 3m0s
           limit: 100
+        managedNamespaceMetadata:
+          labels:
+            pod-security.kubernetes.io/enforce: restricted
+            pod-security.kubernetes.io/audit: restricted
+            pod-security.kubernetes.io/warn: restricted
         syncOptions:
           - CreateNamespace=true
 ---

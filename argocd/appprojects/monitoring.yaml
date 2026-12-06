@@ -6,10 +6,10 @@ spec:
   description: Monitoring cluster
   sourceRepos:
     - https://grafana.github.io/helm-charts
-    - https://grafana-community.github.io/helm-charts
-    - https://prometheus-community.github.io/helm-charts
+    - oci://ghcr.io/grafana-community/helm-charts/loki
+    - oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
     - https://github.com/isac322/homelab.git
-    - registry-1.docker.io/bitnamicharts
+    - oci://registry-1.docker.io/bitnamicharts/thanos
   destinations:
     - namespace: loki
       name: backbone
@@ -18,5 +18,17 @@ spec:
     - namespace: kube-system
       name: backbone
   clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+    - group: ''
+      kind: Namespace
+    - group: 'admissionregistration.k8s.io'
+      kind: MutatingWebhookConfiguration
+    - group: 'admissionregistration.k8s.io'
+      kind: ValidatingWebhookConfiguration
+    - group: 'apiextensions.k8s.io'
+      kind: CustomResourceDefinition
+    - group: 'objectstorage.k8s.io'
+      kind: Bucket
+    - group: 'rbac.authorization.k8s.io'
+      kind: ClusterRole
+    - group: 'rbac.authorization.k8s.io'
+      kind: ClusterRoleBinding

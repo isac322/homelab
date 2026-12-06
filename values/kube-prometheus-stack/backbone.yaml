@@ -7,6 +7,12 @@ crds:
 
 nameOverride: shared
 
+# The chart can only disable operator RBAC together with Prometheus RBAC.
+# Reuse those templates below, moving just the operator's Secret permissions.
+global:
+  rbac:
+    create: false
+
 ## Configuration for alertmanager
 ## ref: https://prometheus.io/docs/alerting/alertmanager/
 ##
@@ -25,6 +31,9 @@ defaultRules:
 ## Using default values from https://github.com/grafana/helm-charts/blob/main/charts/grafana/values.yaml
 ##
 grafana:
+  rbac:
+    namespaced: true
+
   admin:
     existingSecret: grafana-admin-credentials
     userKey: admin-user
@@ -812,7 +821,7 @@ grafana:
                 target: '{{`{{ $labels.source_alertname }}{{ with $labels.namespace }} · {{ . }}{{ end }}{{ with $labels.job }} · {{ . }}{{ end }}{{ with $labels.pod }} · {{ . }}{{ end }}`}}'
                 current_value: '{{`severity={{ $labels.severity }}, firing`}}'
                 threshold: Prometheus 규칙의 for 조건을 넘겨 firing 상태임
-                description: '{{`Prometheus 규칙 {{ $labels.source_alertname }}이 발행한 알림을 전달합니다. 규칙 설명과 런북: https://prometheus.bhyoo.com/alerts?search={{ $labels.source_alertname }}`}}'
+                description: '{{`Prometheus 규칙 {{ $labels.source_alertname }}이 발행한 알림을 전달합니다.`}}'
                 summary: Prometheus 알림이 발생했습니다.
               labels:
                 managed_by: gitops
@@ -1364,7 +1373,8 @@ grafana:
       enabled: true
       label: grafana_dashboard
       labelValue: "1"
-      # Allow discovery in all namespaces for dashboards
+      # Dashboard ConfigMaps can live in other namespaces; alert Secrets cannot.
+      resource: configmap
       searchNamespace: ALL
 
       multicluster:
@@ -1378,6 +1388,7 @@ grafana:
 
       label: grafana_datasource
       labelValue: "1"
+      resource: configmap
 
       alertmanager:
         enabled: false
@@ -1483,6 +1494,8 @@ nodeExporter:
 ## Keep scheduler/proxy/k3s metrics here since their standalone scrapes are disabled.
 kubeApiServer:
   serviceMonitor:
+    scrapeClass: projected-metrics-token
+    authorization: null
     metricRelabelings:
       - sourceLabels: [__name__]
         regex: kubelet_.*|volume_manager_.*|volume_operation_.*|storage_operation_.*|csi_operations_.*|plugin_manager_.*|reconstruct_volume_.*|dra_operations_.*|dra_resource_.*
@@ -1511,6 +1524,8 @@ kubeApiServer:
 ##
 kubelet:
   serviceMonitor:
+    scrapeClass: projected-metrics-token
+    authorization: null
     attachMetadata:
       node: true
 
@@ -1591,6 +1606,11 @@ kubeControllerManager:
 kubeScheduler:
   enabled: false
 
+coreDns:
+  serviceMonitor:
+    # CoreDNS serves these metrics without authentication over HTTP.
+    authorization: null
+
 ## etcd metrics are scraped via additionalScrapeConfigs (node SD) instead of
 ## the default ServiceMonitor, because K3s has no component=etcd Pod.
 ## Keep kubeEtcd enabled for the dashboard and alert rules only.
@@ -1604,15 +1624,16 @@ kubeEtcd:
 ## Configuration for kube-state-metrics subchart
 ##
 kube-state-metrics:
+  collectorsExclude:
+    - secrets
+
   resources:
+    # 14d working set across the rollout: P50 110Mi, P99 128Mi, peak 140Mi.
     requests:
       cpu: 15m
-      # Since 2026-10-04 the daily P50 is 83-86Mi (raw 14d max 117Mi), so the
-      # older 35Mi regime is ignored. AGENTS.md: request 1.22x P50, limit
-      # 1.23x max (the old 120Mi limit was 0.98x max).
-      memory: 104Mi
+      memory: 128Mi
     limits:
-      memory: 144Mi
+      memory: 168Mi
 
   # PillarStore.status.capacity is the freshest capacity view reachable on
   # the pod network (the controller syncs it from the agent every ~30s).
@@ -1666,6 +1687,12 @@ prometheus-node-exporter:
 ## Manages Prometheus and Alertmanager components
 ##
 prometheusOperator:
+  # Limit workload and Secret informers without limiting monitor/rule discovery.
+  prometheusInstanceNamespaces: [prometheus]
+  alertmanagerInstanceNamespaces: [prometheus]
+  alertmanagerConfigNamespaces: [prometheus]
+  extraArgs:
+    - --watch-referenced-objects-in-all-namespaces=false
 
   admissionWebhooks:
     annotations:
@@ -1697,33 +1724,8 @@ prometheusOperator:
 ## Deploy a Prometheus instance
 ##
 prometheus:
-  ingress:
-    enabled: false
-    ingressClassName: traefik
-
-    annotations:
-      cert-manager.io/cluster-issuer: cluster-issuer-acme
-      cert-manager.io/private-key-algorithm: ECDSA
-      cert-manager.io/private-key-size: '384'
-      traefik.ingress.kubernetes.io/router.entrypoints: websecure
-
-    hosts:
-      - prometheus.bhyoo.com
-
-    tls:
-      - secretName: prometheus-general-tls
-        hosts:
-          - prometheus.bhyoo.com
-
-  route:
-    main:
-      enabled: true
-      hostnames:
-        - prometheus.bhyoo.com
-      parentRefs:
-        - name: bhyoo-gateway
-          namespace: ingress-ctrl
-          sectionName: https
+  serviceAccount:
+    createTokenSecret: false
 
   # Expose and scrape the Thanos sidecar so the Thanos/Sidecar dashboard has
   # data. Its queries select job=~".*thanos-sidecar.*", so the job label is
@@ -1738,21 +1740,43 @@ prometheus:
         action: replace
 
   prometheusSpec:
+    # The reloader sends SIGHUP; the Operator only enables HTTP lifecycle for HTTP reloads.
+    reloadStrategy: ProcessSignal
+
     podMonitorSelectorNilUsesHelmValues: false
     serviceMonitorSelectorNilUsesHelmValues: false
     ruleSelectorNilUsesHelmValues: false
     probeSelectorNilUsesHelmValues: false
     scrapeConfigSelectorNilUsesHelmValues: false
 
+    # Use a short-lived scrape credential rather than the default API token,
+    # whose compatibility expiration may be extended by the API server.
+    volumes:
+      - name: metrics-token
+        projected:
+          sources:
+            - serviceAccountToken:
+                path: token
+                expirationSeconds: 3600
+    volumeMounts:
+      - name: metrics-token
+        mountPath: /var/run/secrets/prometheus-scrape
+        readOnly: true
+
     scrapeClasses:
       - name: default
         default: true
-        metricRelabelings:
+        metricRelabelings: &clusterMetricRelabelings
           - sourceLabels: [cluster]
             regex: "^$"
             targetLabel: cluster
             replacement: backbone
             action: replace
+      - name: projected-metrics-token
+        authorization:
+          type: Bearer
+          credentialsFile: /var/run/secrets/prometheus-scrape/token
+        metricRelabelings: *clusterMetricRelabelings
 
     ## External labels to add to any time series or alerts when communicating with external systems
     ##
@@ -1829,7 +1853,7 @@ prometheus:
 
     ## Scrape etcd server metrics via Kubernetes node service discovery.
     ## K3s has no component=etcd Pod, so the kubeEtcd ServiceMonitor can't discover targets.
-    ## Port 2381 is open on all control-plane nodes (etcd-expose-metrics: true in K3s config).
+    ## The server firewall and the Cilium egress policy restrict port 2381 to this scrape path.
     ## The etcd port also exposes apiserver/containerd metrics, so we keep only etcd_*.
     ## job_name "etcd" matches the dashboard/alert pattern job=~".*etcd.*".
     additionalScrapeConfigs:
@@ -1861,3 +1885,109 @@ prometheus:
       fsGroupChangePolicy: OnRootMismatch
 
 cleanPrometheusOperatorObjectNames: true
+
+extraManifests:
+  - |-
+      {{- $rbacValues := deepCopy .Values -}}
+      {{- $_ := set $rbacValues.global.rbac "create" true -}}
+      {{- $rbacContext := merge (dict "Values" $rbacValues) (omit . "Values") -}}
+      {{- range $file := list "prometheus/clusterrole.yaml" "prometheus/clusterrolebinding.yaml" "prometheus-operator/clusterrolebinding.yaml" }}
+      {{ include (printf "%s/%s" $.Template.BasePath $file) $rbacContext }}
+      ---
+      {{- end }}
+      {{- $role := include (printf "%s/prometheus-operator/clusterrole.yaml" .Template.BasePath) $rbacContext | fromYaml -}}
+      {{- if ne $role.kind "ClusterRole" -}}
+        {{- fail "expected a Prometheus Operator ClusterRole from the chart" -}}
+      {{- end -}}
+      {{- $rules := list -}}
+      {{- range $rule := $role.rules -}}
+        {{- if and (has "*" $rule.resources) (or (has "" $rule.apiGroups) (has "*" $rule.apiGroups)) -}}
+          {{- fail "Prometheus Operator ClusterRole must not include a wildcard for core resources" -}}
+        {{- end -}}
+        {{- if has "secrets" $rule.resources -}}
+          {{- with without $rule.resources "secrets" -}}
+            {{- $rules = append $rules (set $rule "resources" .) -}}
+          {{- end -}}
+        {{- else -}}
+          {{- $rules = append $rules $rule -}}
+        {{- end -}}
+      {{- end }}
+      {{ toYaml (set $role "rules" $rules) }}
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: shared-operator-secrets
+      namespace: prometheus
+      annotations:
+        argocd.argoproj.io/sync-wave: "-1"
+    rules:
+      - apiGroups: [""]
+        resources: [secrets]
+        verbs: [get, list, watch, create, update, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: shared-operator-secrets
+      namespace: prometheus
+      annotations:
+        argocd.argoproj.io/sync-wave: "-1"
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: shared-operator-secrets
+    subjects:
+      - kind: ServiceAccount
+        name: shared-operator
+        namespace: prometheus
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: shared-grafana-clusterrole
+    rules:
+      - apiGroups: [""]
+        resources: [configmaps]
+        verbs: [get, watch, list]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: shared-grafana-clusterrolebinding
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: shared-grafana-clusterrole
+    subjects:
+      - kind: ServiceAccount
+        name: shared-grafana
+        namespace: prometheus
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: shared-prometheus
+      namespace: prometheus
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+          operator.prometheus.io/name: shared
+      policyTypes:
+        - Ingress
+      ingress:
+        # Prometheus scrapes itself, its config reloader and its Thanos sidecar.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+                  operator.prometheus.io/name: shared
+          ports:
+            - port: 9090
+            - port: 8080
+            - port: 10902
+        # Thanos Query reads recent samples from the sidecar's StoreAPI.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: thanos
+                  app.kubernetes.io/instance: thanos
+                  app.kubernetes.io/component: query
+          ports:
+            - port: 10901

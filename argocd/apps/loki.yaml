@@ -13,14 +13,15 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: loki
+      path: apps/objects/loki
+    - path: .
       helm:
         releaseName: loki
         valueFiles:
           - values.yaml
           - $homelab/values/loki/backbone.yaml
-      repoURL: https://grafana-community.github.io/helm-charts
-      targetRevision: 21.0.0
+      repoURL: oci://ghcr.io/grafana-community/helm-charts/loki
+      targetRevision: sha256:d093caa34895b4b585616188e97bd902bec5aad085c45788325314d0e79b87c9 # renovate: chart=ghcr.io/grafana-community/helm-charts/loki version=21.0.0
   syncPolicy:
     automated:
       prune: true
@@ -31,6 +32,11 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: 100
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true

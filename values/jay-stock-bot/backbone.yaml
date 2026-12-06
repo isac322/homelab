@@ -1,3 +1,6 @@
+image:
+  tag: sha-d598701@sha256:561055b440eb981877e4b5ff8c2e3bb75213604232f3f41e2a1810514e68d882 # renovate: image=ghcr.io/jayjeong8/stock-bot
+
 resources:
   requests:
     cpu: 20m
@@ -16,3 +19,24 @@ extraEnvFrom:
 persistence:
   storageClass: ssd-ha-retain
   size: 1Gi
+
+# The volume is ReadWriteOnce: a rolling update would wait forever for the old
+# pod to release it when the new pod lands on another node.
+strategy:
+  type: Recreate
+
+# The bot never calls the Kubernetes API.
+serviceAccount:
+  automount: false
+
+# The image runs as root and writes state into its working directory (/),
+# so runAsNonRoot is not set. Everything else follows the restricted profile.
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL

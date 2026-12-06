@@ -1,0 +1,231 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: cosi-controller-allow
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app: container-object-storage-interface-controller
+  enableDefaultDeny:
+    egress: false
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: versitygw-cosi-driver-allow
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: versitygw-cosi-driver
+      app.kubernetes.io/instance: versitygw-cosi-driver
+  enableDefaultDeny:
+    egress: false
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: TCP
+            - port: "53"
+              protocol: UDP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+            app.kubernetes.io/name: versitygw
+            app.kubernetes.io/instance: versitygw
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+            - port: "7071"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: versitygw-allow
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: versitygw
+      app.kubernetes.io/instance: versitygw
+  enableDefaultDeny:
+    ingress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+            app.kubernetes.io/name: versitygw-cosi-driver
+            app.kubernetes.io/instance: versitygw-cosi-driver
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+            - port: "7071"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: immich
+            cnpg.io/cluster: cnpg-immich
+            cnpg.io/podRole: instance
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: hindsight
+            cnpg.io/cluster: cnpg-hindsight
+            cnpg.io/podRole: instance
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+            - port: "7071"
+              protocol: TCP
+            - port: "8080"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: versitygw-hdd-cosi-driver-allow
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: versitygw-cosi-driver
+      app.kubernetes.io/instance: versitygw-hdd-cosi-driver
+  enableDefaultDeny:
+    egress: false
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: TCP
+            - port: "53"
+              protocol: UDP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+            app.kubernetes.io/name: versitygw
+            app.kubernetes.io/instance: versitygw-hdd
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+            - port: "7071"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: versitygw-hdd-allow
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: versitygw
+      app.kubernetes.io/instance: versitygw-hdd
+  enableDefaultDeny:
+    ingress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+            app.kubernetes.io/name: versitygw-cosi-driver
+            app.kubernetes.io/instance: versitygw-hdd-cosi-driver
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+            - port: "7071"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: immich
+            cnpg.io/cluster: cnpg-immich
+            cnpg.io/podRole: instance
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: hindsight
+            cnpg.io/cluster: cnpg-hindsight
+            cnpg.io/podRole: instance
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: prometheus
+            app.kubernetes.io/name: thanos
+            app.kubernetes.io/instance: thanos
+            app.kubernetes.io/component: compactor
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: prometheus
+            app.kubernetes.io/name: thanos
+            app.kubernetes.io/instance: thanos
+            app.kubernetes.io/component: storegateway
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: prometheus
+            app.kubernetes.io/name: storage-canary
+        # The shared Prometheus pod also runs the Thanos upload sidecar.
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: prometheus
+            k8s:operator.prometheus.io/name: shared
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: prometheus
+            k8s:operator.prometheus.io/name: shared
+      toPorts:
+        - ports:
+            - port: "9102"
+              protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress

@@ -15,6 +15,16 @@ let
     else
       "netfilter-persistent.service";
   server = hostConfig.k3sRole == "server";
+  etcdMetricsFirewall = lib.optional (
+    server && config.homelab.firewall.enable
+  ) "homelab-etcd-metrics-firewall.service";
+  agentTokenBootstrap = pkgs.writeTextFile {
+    name = "homelab-k3s-agent-token-bootstrap";
+    executable = true;
+    destination = "/bin/homelab-k3s-agent-token-bootstrap";
+    text =
+      "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ../../scripts/k3s-agent-token-bootstrap.py;
+  };
   maskUnattendedUpgradesLogindDelay = builtins.elem name [
     "n2p1"
     "n2p2"
@@ -119,8 +129,8 @@ let
   kubeReservedMemory = lib.replaceStrings [ "GiB" "MiB" ] [ "Gi" "Mi" ] config.homelab.k3s.goMemLimit;
   # ServiceAccount token issuers. The first one signs new tokens; every one
   # listed is accepted. The public issuer serves its discovery document and
-  # JWKS from a Cloudflare Worker (1-provision/env/backbone/res-k8s-oidc.tf) so
-  # AWS can trust ServiceAccount tokens (web identity) instead of a static
+  # JWKS from the static origin managed by the SaaS bootstrap so AWS can
+  # trust ServiceAccount tokens (web identity) instead of a static
   # access key. The in-cluster default stays listed so tokens issued under it
   # remain valid; K3s keeps api-audiences at the in-cluster URL and `k3s`.
   publicServiceAccountIssuer = "https://k8s-oidc-backbone.bhyoo.com";
@@ -203,6 +213,7 @@ in
   };
 
   config = lib.mkIf enabled {
+    environment.systemPackages = lib.optional server agentTokenBootstrap;
     environment.etc = {
       "rancher/k3s/config.yaml" = {
         text =
@@ -279,14 +290,17 @@ in
       '';
     };
     systemd.services.homelab-k3s = {
+      # The etcd LAN listener must not start without its ingress restriction.
+      # Agents don't expose this listener.
       description = "Run K3s ${if server then "server" else "agent"}";
       wantedBy = [ "multi-user.target" ];
-      requires = [ firewallService ];
+      requires = [ firewallService ] ++ etcdMetricsFirewall;
       after = [
         "network-online.target"
         "systemd-networkd.service"
         firewallService
       ]
+      ++ etcdMetricsFirewall
       ++ lib.optionals config.homelab.zram [ "dev-zram0.swap" ];
       wants = [
         "network-online.target"
@@ -313,6 +327,7 @@ in
             exit 1
           }
         done
+        ${lib.optionalString server "${agentTokenBootstrap}/bin/homelab-k3s-agent-token-bootstrap configure"}
         exec /usr/local/bin/k3s ${if server then "server" else "agent"} --config "$runtime_config"
       '';
       serviceConfig = {

@@ -21,6 +21,9 @@ spec:
           - $homelab/values/jellyfin/backbone.yaml
       repoURL: https://jellyfin.github.io/jellyfin-helm
       targetRevision: 3.7.0
+    - repoURL: https://github.com/isac322/homelab.git
+      targetRevision: HEAD
+      path: apps/objects/jellyfin
   syncPolicy:
     automated:
       prune: true
@@ -31,5 +34,11 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: 100
+    managedNamespaceMetadata:
+      labels:
+        homelab.bhyoo.com/gateway-attachment: nas-gateway
+        pod-security.kubernetes.io/enforce: privileged
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true

@@ -192,3 +192,45 @@ import {
   to = github_repository_ruleset.kwin_mcp_default
   id = "kwin-mcp:14473115"
 }
+
+# herdr-veil was created outside Terraform; adopt the existing repository.
+import {
+  to = github_repository.herdr_veil
+  id = "herdr-veil"
+}
+
+import {
+  to = github_repository_vulnerability_alerts.herdr_veil
+  id = "herdr-veil"
+}
+
+import {
+  to = github_repository_dependabot_security_updates.herdr_veil
+  id = "herdr-veil"
+}
+
+import {
+  to = github_actions_repository_permissions.herdr_veil
+  id = "herdr-veil"
+}
+
+# herdr-keep was created outside Terraform; adopt the existing repository.
+import {
+  to = github_repository.herdr_keep
+  id = "herdr-keep"
+}
+
+import {
+  to = github_repository_vulnerability_alerts.herdr_keep
+  id = "herdr-keep"
+}
+
+import {
+  to = github_repository_dependabot_security_updates.herdr_keep
+  id = "herdr-keep"
+}
+
+import {
+  to = github_actions_repository_permissions.herdr_keep
+  id = "herdr-keep"
+}

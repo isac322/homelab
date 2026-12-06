@@ -6,22 +6,31 @@ version:
 nameOverride: hindsight
 
 cluster:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   instances: 1
   imageName: ghcr.io/tensorchord/cloudnative-vectorchord:18.6-1.1.1@sha256:c7672bc011351a587cc292a94aac7eeebb593ed2e120077bd9c9944c9467db93
+  # Tier 2. 14-day working set (2026-12-02): P50 1741Mi, P99 2173Mi, max 2286Mi, but
+  # those sit against the old 2560Mi limit, so they show the cap, not the need. Recall
+  # stalled on IO:AioIoCompletion because the vchordrq indexes (7.4GB on memory_units,
+  # ~3-4GB hot for the omp bank) could not stay cached. Sized so the hot set fits:
+  # shared_buffers 1536MB plus page cache under a 6Gi limit (owner-approved 2026-12-02).
   resources:
     requests:
       cpu: 1
-      memory: 1280Mi
+      memory: 3Gi
     limits:
-      memory: 2560Mi
+      memory: 6Gi
   # Pillar PVs carry no node topology, so the instance is pinned to the storage
   # host to keep a local NVMe/TCP attach (homelab#385).
   affinity:
     nodeSelector:
       kubernetes.io/hostname: rock5bp
+  # Data use reached 29GiB on the 40Gi volume and grew about 7GiB/day during
+  # the recent burst. At that rate, 120Gi gives about eight days before the 70% warning.
   storage:
     storageClass: ssd-ha-retain
-    size: 20Gi
+    size: 120Gi
   walStorage:
     enabled: true
     storageClass: ssd-ha-retain
@@ -31,11 +40,23 @@ cluster:
       - vchord.so
     parameters:
       wal_compression: zstd
-      shared_buffers: 512MB
+      shared_buffers: 1536MB
+      effective_cache_size: 4GB
       work_mem: 16MB
       maintenance_work_mem: 128MB
       max_connections: "50"
       max_locks_per_transaction: "256"
+      # Hindsight's semantic arm keeps a similarity floor (>= 0.3) in WHERE. When fewer
+      # than LIMIT rows clear it, vchordrq keeps resuming and walks the whole bank,
+      # reading every 3072-d vector (upstream vectorize-io/hindsight#7005). Since the
+      # 2026-12-02 split into per-project banks, recall has no tag filter, so the
+      # prefilter that helped tag-scoped recall in the shared bank now only adds heap
+      # reads, and a scan cap applies only with it off. Measured 2026-12-04 on 36
+      # query/bank/type cases (omp-plugbear, omp-cc-lb, omp-homelab, isacmes): prefilter
+      # on walked up to 176k blocks (~30 s cold); off with a 2,000-tuple cap read <=24.5k
+      # blocks and returned identical rows in all 36.
+      vchordrq.prefilter: "off"
+      vchordrq.max_scan_tuples: "2000"
   postgresUID: 26
   postgresGID: 999
   initdb:

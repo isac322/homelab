@@ -38,44 +38,32 @@ resource "tfe_workspace_variable_set" "aws-to-backbone" {
   variable_set_id = tfe_variable_set.aws.id
   workspace_id    = tfe_workspace.backbone.id
 }
-resource "tfe_workspace_variable_set" "aws-to-vultr" {
-  variable_set_id = tfe_variable_set.aws.id
-  workspace_id    = tfe_workspace.vultr.id
-}
 resource "tfe_variable" "aws_env_enable" {
   key             = "TFC_AWS_PROVIDER_AUTH"
   value           = "true"
   category        = "env"
   variable_set_id = tfe_variable_set.aws.id
 }
+resource "tfe_variable" "aws_plan_role_arn" {
+  key             = "TFC_AWS_PLAN_ROLE_ARN"
+  value           = aws_iam_role.terraform-cloud-planner.arn
+  category        = "env"
+  variable_set_id = tfe_variable_set.aws.id
+
+  depends_on = [aws_iam_role_policy.terraform-cloud-planner]
+}
 resource "tfe_variable" "aws_role_arn" {
-  key             = "TFC_AWS_RUN_ROLE_ARN"
+  key             = "TFC_AWS_APPLY_ROLE_ARN"
   value           = aws_iam_role.terraform-cloud-deployer.arn
   category        = "env"
   sensitive       = true
   variable_set_id = tfe_variable_set.aws.id
-}
 
-##
-
-resource "tfe_variable_set" "aws_params" {
-  name         = "aws-parameters"
-  description  = "AWS related runtime parameters"
-  organization = tfe_organization.this.name
-}
-resource "tfe_workspace_variable_set" "aws_param_to_backbone" {
-  variable_set_id = tfe_variable_set.aws_params.id
-  workspace_id    = tfe_workspace.backbone.id
-}
-resource "tfe_workspace_variable_set" "aws_param_to_vultr" {
-  variable_set_id = tfe_variable_set.aws_params.id
-  workspace_id    = tfe_workspace.vultr.id
-}
-resource "tfe_variable" "aws_iam_group_name_cf_origin_ca_cert_issuer" {
-  key             = "aws_iam_group_name_cf_origin_ca_cert_issuer"
-  value           = aws_iam_group.cf_origin_ca_cert_issuer.name
-  category        = "terraform"
-  variable_set_id = tfe_variable_set.aws_params.id
+  # The sensitive legacy entry must be replaced when its key changes.
+  # Keep the fallback until the apply-specific entry is available.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 ##
@@ -89,13 +77,9 @@ resource "tfe_workspace_variable_set" "cf_to_backbone" {
   variable_set_id = tfe_variable_set.cloudflare.id
   workspace_id    = tfe_workspace.backbone.id
 }
-resource "tfe_workspace_variable_set" "cf_to_vultr" {
-  variable_set_id = tfe_variable_set.cloudflare.id
-  workspace_id    = tfe_workspace.vultr.id
-}
 resource "tfe_variable" "cf_token_generator" {
   key             = "cloudflare_token_for_token_issuing"
-  value_wo        = cloudflare_api_token.homelab_api_token_create.value
+  value_wo        = var.cloudflare_token_issuer_api_token
   category        = "terraform"
   sensitive       = true
   variable_set_id = tfe_variable_set.cloudflare.id
@@ -117,6 +101,31 @@ resource "tfe_variable" "cf_account_id" {
   value           = data.cloudflare_zone.main.account.id
   category        = "terraform"
   variable_set_id = tfe_variable_set.cloudflare.id
+}
+
+# Workspace variables override the non-priority shared set during migration.
+# Keep the existing input key so Vultr plans also work before bootstrap applies.
+resource "tfe_variable" "vultr_cf_dns_token" {
+  key          = "cloudflare_token_for_token_issuing"
+  value_wo     = cloudflare_api_token.vultr_dns.value
+  category     = "terraform"
+  sensitive    = true
+  workspace_id = tfe_workspace.vultr.id
+}
+resource "tfe_variable" "vultr_cf_main_zone_id" {
+  key          = "cloudflare_main_zone_id"
+  value        = data.cloudflare_zone.main.id
+  category     = "terraform"
+  sensitive    = true
+  workspace_id = tfe_workspace.vultr.id
+}
+
+resource "tfe_variable" "model_gateway_cf_token" {
+  key          = "cloudflare_model_gateway_api_token"
+  value_wo     = cloudflare_api_token.model_gateway.value
+  category     = "terraform"
+  sensitive    = true
+  workspace_id = tfe_workspace.backbone.id
 }
 
 ##

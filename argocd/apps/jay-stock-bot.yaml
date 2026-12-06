@@ -13,16 +13,17 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
+    - repoURL: https://github.com/isac322/homelab.git
+      targetRevision: HEAD
+      path: apps/objects/jay-stock-bot
     - chart: stock-bot
       helm:
         valueFiles:
           - values.yaml
           - $homelab/values/jay-stock-bot/backbone.yaml
-        parameters:
-          - name: image.tag
-            value: sha-d598701
+      # This application is frozen; do not track new chart releases.
       repoURL: ghcr.io/jayjeong8/charts
-      targetRevision: 0.1.1
+      targetRevision: "0.2.1"
   syncPolicy:
     automated:
       prune: true
@@ -35,3 +36,8 @@ spec:
       limit: 100
     syncOptions:
       - CreateNamespace=true
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: baseline
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted

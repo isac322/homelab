@@ -6,10 +6,32 @@ spec:
   description: Distributed Filesystem
   sourceRepos:
     - https://github.com/isac322/homelab.git
-    - ghcr.io/isac322/charts
+    - oci://ghcr.io/isac322/charts/pillar-csi
   destinations:
     - namespace: pillar-csi
       name: backbone
   clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+    - group: ''
+      kind: Namespace
+    - group: 'admissionregistration.k8s.io'
+      kind: MutatingWebhookConfiguration
+    - group: 'admissionregistration.k8s.io'
+      kind: ValidatingWebhookConfiguration
+    - group: 'apiextensions.k8s.io'
+      kind: CustomResourceDefinition
+    - group: 'pillar-csi.bhyoo.com'
+      kind: PillarAgent
+    - group: 'pillar-csi.bhyoo.com'
+      kind: PillarProtocol
+    - group: 'pillar-csi.bhyoo.com'
+      kind: PillarStorageClass
+    - group: 'pillar-csi.bhyoo.com'
+      kind: PillarStore
+    - group: 'rbac.authorization.k8s.io'
+      kind: ClusterRole
+    - group: 'rbac.authorization.k8s.io'
+      kind: ClusterRoleBinding
+    - group: 'storage.k8s.io'
+      kind: CSIDriver
+    - group: 'storage.k8s.io'
+      kind: StorageClass

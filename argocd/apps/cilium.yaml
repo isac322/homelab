@@ -14,13 +14,16 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: cilium
-      repoURL: https://helm.cilium.io/
-      targetRevision: 1.20.1
+    - path: .
+      repoURL: oci://quay.io/cilium/charts/cilium
+      targetRevision: sha256:906ce40d35daad838d12add8a5ba7033e767767f51799a93c7eace2cec9cdc05 # renovate: chart=quay.io/cilium/charts/cilium version=1.20.1
       helm:
         releaseName: cilium
         valueFiles:
           - $homelab/values/cilium/backbone.yaml
+    - repoURL: https://github.com/isac322/homelab.git
+      targetRevision: HEAD
+      path: apps/objects/cilium
   syncPolicy:
     automated:
       prune: true

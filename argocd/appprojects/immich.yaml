@@ -7,10 +7,12 @@ spec:
   sourceRepos:
     - https://github.com/isac322/homelab.git
     - ghcr.io/immich-app/immich-charts
-    - https://cloudnative-pg.github.io/charts/
+    - oci://ghcr.io/cloudnative-pg/charts/cluster
   destinations:
     - namespace: immich
       name: backbone
   clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+    - group: ''
+      kind: Namespace
+    - group: 'objectstorage.k8s.io'
+      kind: Bucket

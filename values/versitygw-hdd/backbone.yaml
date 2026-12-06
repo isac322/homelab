@@ -34,12 +34,17 @@ persistence:
   create: false
   claimName: versitygw-hdd-data
 
+podSecurityContext:
+  # Avoid walking the entire bucket tree on each mount of an already initialized volume.
+  fsGroupChangePolicy: OnRootMismatch
+
 resources:
+  # 14d working set: P50 114Mi, P99 289Mi, peak 383Mi during object-store traffic.
   requests:
     cpu: 150m
-    memory: 56Mi
+    memory: 128Mi
   limits:
-    memory: 384Mi
+    memory: 448Mi
 
 extraEnv:
   - name: VGW_METRICS_STATSD_SERVERS

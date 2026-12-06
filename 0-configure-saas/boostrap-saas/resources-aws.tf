@@ -51,17 +51,45 @@ resource "aws_iam_openid_connect_provider" "terraform-cloud" {
   thumbprint_list = ["9e99a48a9960b14926bb7f3b02e22da2b0ab7280"]
 }
 
+locals {
+  terraform_cloud_role_path   = "/cicd/"
+  terraform_cloud_deployer    = "terraform-cloud-deployer"
+  terraform_cloud_planner     = "terraform-cloud-planner"
+  iam_arn                     = "arn:aws:iam::${var.aws_admin_account_id}"
+  homelab_sa_roles            = "${local.iam_arn}:role/homelab/sa/*"
+  backbone_oidc_provider      = "${local.iam_arn}:oidc-provider/k8s-oidc-backbone.bhyoo.com"
+  backbone_parameters         = "arn:aws:ssm:ap-northeast-2:${var.aws_admin_account_id}:parameter/homelab/cluster/backbone/*"
+  terraform_cloud_aws_subject = "organization:${tfe_organization.this.name}:project:${tfe_project.homelab.name}:workspace:${tfe_workspace.backbone.name}"
+}
+
+resource "aws_iam_role" "terraform-cloud-planner" {
+  name               = local.terraform_cloud_planner
+  path               = local.terraform_cloud_role_path
+  assume_role_policy = data.aws_iam_policy_document.terraform-cloud-assume-role["plan"].json
+}
+
+resource "aws_iam_role_policy" "terraform-cloud-planner" {
+  name   = "resource-reader"
+  role   = aws_iam_role.terraform-cloud-planner.id
+  policy = data.aws_iam_policy_document.terraform-cloud-read-policy.json
+}
+
 resource "aws_iam_role" "terraform-cloud-deployer" {
-  name               = "terraform-cloud-deployer"
-  path               = "/cicd/"
-  assume_role_policy = data.aws_iam_policy_document.terraform-cloud-deployer-assume-role-policy.json
+  name               = local.terraform_cloud_deployer
+  path               = local.terraform_cloud_role_path
+  assume_role_policy = data.aws_iam_policy_document.terraform-cloud-assume-role["apply"].json
+
+  # Publish the working plan role before removing plan access from the old role.
+  depends_on = [tfe_variable.aws_plan_role_arn]
 }
 resource "aws_iam_role_policy" "terraform-cloud-deployer" {
   name   = "resource-manager"
   role   = aws_iam_role.terraform-cloud-deployer.id
   policy = data.aws_iam_policy_document.terraform-cloud-deployer-policy.json
 }
-data "aws_iam_policy_document" "terraform-cloud-deployer-assume-role-policy" {
+data "aws_iam_policy_document" "terraform-cloud-assume-role" {
+  for_each = toset(["plan", "apply"])
+
   statement {
     effect  = "Allow"
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -78,72 +106,144 @@ data "aws_iam_policy_document" "terraform-cloud-deployer-assume-role-policy" {
     }
 
     condition {
-      test = "StringLike"
-      values = [
-        "organization:${tfe_organization.this.name}:project:${tfe_project.homelab.name}:workspace:${tfe_workspace.backbone.name}:run_phase:*",
-        "organization:${tfe_organization.this.name}:project:${tfe_project.homelab.name}:workspace:${tfe_workspace.vultr.name}:run_phase:*",
-      ]
+      test     = "StringEquals"
+      values   = ["${local.terraform_cloud_aws_subject}:run_phase:${each.key}"]
       variable = "app.terraform.io:sub"
     }
   }
 }
+
+data "aws_iam_policy_document" "terraform-cloud-read-policy" {
+  statement {
+    actions = [
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+      "iam:ListInstanceProfilesForRole",
+      "iam:ListRoleTags",
+    ]
+    resources = [local.homelab_sa_roles]
+  }
+
+  statement {
+    actions   = ["iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags"]
+    resources = [local.backbone_oidc_provider]
+  }
+
+  # The provider refreshes SecureString values even for write-only resources.
+  statement {
+    actions   = ["ssm:GetParameter", "ssm:ListTagsForResource"]
+    resources = [local.backbone_parameters]
+  }
+
+  # The DescribeParameters API does not support resource-level permissions.
+  statement {
+    actions   = ["ssm:DescribeParameters"]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_policy" "homelab-sa-boundary" {
+  name        = "homelab-sa-boundary"
+  description = "Maximum permissions for Homelab service-account roles"
+  policy      = data.aws_iam_policy_document.homelab-sa-boundary.json
+}
+
+data "aws_iam_policy_document" "homelab-sa-boundary" {
+  statement {
+    actions   = ["ssm:GetParameter"]
+    resources = [local.backbone_parameters]
+  }
+
+  # The service account reads SecureStrings encrypted with the default SSM key.
+  statement {
+    actions   = ["kms:Decrypt"]
+    resources = ["arn:aws:kms:ap-northeast-2:${var.aws_admin_account_id}:key/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.ap-northeast-2.amazonaws.com"]
+    }
+    condition {
+      test     = "StringLike"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = [local.backbone_parameters]
+    }
+  }
+}
+
 data "aws_iam_policy_document" "terraform-cloud-deployer-policy" {
+  source_policy_documents = [data.aws_iam_policy_document.terraform-cloud-read-policy.json]
+
+  # The boundary caps the permissions of every role the deployer can create or
+  # grant access to. AttachRolePolicy stays implicitly denied because no role uses it.
   statement {
-    effect = "Allow"
+    effect = "Deny"
     actions = [
-      "iam:AddUserToGroup",
-      "iam:RemoveUserFromGroup",
+      "iam:CreateRole",
+      "iam:PutRolePolicy",
+      "iam:AttachRolePolicy",
+      "iam:PutRolePermissionsBoundary",
+      "iam:UpdateAssumeRolePolicy",
     ]
-    resources = [aws_iam_group.cf_origin_ca_cert_issuer.arn]
+    resources = [local.homelab_sa_roles]
+    condition {
+      test     = "StringNotEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [aws_iam_policy.homelab-sa-boundary.arn]
+    }
   }
 
   statement {
-    effect = "Allow"
-    actions = [
-      "iam:CreateUser",
-      "iam:GetUser",
-      "iam:UpdateUser",
-      "iam:DeleteUser",
-      "iam:TagUser",
-      "iam:CreateAccessKey",
-      "iam:ListAccessKeys",
-      "iam:UpdateAccessKey",
-      "iam:DeleteAccessKey",
-      "iam:ListGroupsForUser",
-      "iam:PutUserPolicy",
-      "iam:GetUserPolicy",
-      "iam:DeleteUserPolicy",
-    ]
-    resources = ["arn:aws:iam::${var.aws_admin_account_id}:user/homelab/sa/*"]
+    effect    = "Deny"
+    actions   = ["iam:DeleteRolePermissionsBoundary"]
+    resources = [local.homelab_sa_roles]
   }
 
-  # Web-identity roles for cluster ServiceAccounts (1-provision/env/backbone/res-k8s-oidc.tf).
-  # Same reach as the IAM users above: only the /homelab/sa/ path.
+  # Only the independent operator credentials used by bootstrap manage this control plane.
+  statement {
+    effect  = "Deny"
+    actions = ["iam:*"]
+    resources = [
+      aws_iam_policy.homelab-sa-boundary.arn,
+      aws_iam_openid_connect_provider.terraform-cloud.arn,
+      "${local.iam_arn}:role${local.terraform_cloud_role_path}${local.terraform_cloud_deployer}",
+      "${local.iam_arn}:role${local.terraform_cloud_role_path}${local.terraform_cloud_planner}",
+    ]
+  }
+
   statement {
     effect = "Allow"
     actions = [
       "iam:CreateRole",
-      "iam:GetRole",
+      "iam:PutRolePolicy",
+      "iam:PutRolePermissionsBoundary",
+      "iam:UpdateAssumeRolePolicy",
+    ]
+    resources = [local.homelab_sa_roles]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [aws_iam_policy.homelab-sa-boundary.arn]
+    }
+  }
+
+  statement {
+    actions = [
       "iam:UpdateRole",
       "iam:DeleteRole",
       "iam:TagRole",
       "iam:UntagRole",
-      "iam:UpdateAssumeRolePolicy",
-      "iam:PutRolePolicy",
-      "iam:GetRolePolicy",
       "iam:DeleteRolePolicy",
-      "iam:ListRolePolicies",
-      "iam:ListAttachedRolePolicies",
-      "iam:ListInstanceProfilesForRole",
     ]
-    resources = ["arn:aws:iam::${var.aws_admin_account_id}:role/homelab/sa/*"]
+    resources = [local.homelab_sa_roles]
   }
 
   statement {
     effect = "Allow"
     actions = [
       "iam:CreateOpenIDConnectProvider",
-      "iam:GetOpenIDConnectProvider",
       "iam:DeleteOpenIDConnectProvider",
       "iam:TagOpenIDConnectProvider",
       "iam:UntagOpenIDConnectProvider",
@@ -151,7 +251,7 @@ data "aws_iam_policy_document" "terraform-cloud-deployer-policy" {
       "iam:AddClientIDToOpenIDConnectProvider",
       "iam:RemoveClientIDFromOpenIDConnectProvider",
     ]
-    resources = ["arn:aws:iam::${var.aws_admin_account_id}:oidc-provider/k8s-oidc-backbone.bhyoo.com"]
+    resources = [local.backbone_oidc_provider]
   }
 
   statement {
@@ -159,58 +259,9 @@ data "aws_iam_policy_document" "terraform-cloud-deployer-policy" {
     actions = [
       "ssm:PutParameter",
       "ssm:DeleteParameter",
-      "ssm:GetParameter",
-      "ssm:GetParameters",
+      "ssm:RemoveTagsFromResource",
       "ssm:AddTagsToResource",
-      "ssm:ListTagsForResource",
     ]
-    resources = ["arn:aws:ssm:*:${var.aws_admin_account_id}:parameter/homelab/cluster/*"]
-  }
-
-  statement {
-    effect = "Allow"
-    actions = [
-      "ssm:DescribeParameters",
-    ]
-    resources = ["*"]
-  }
-
-  statement {
-    effect = "Deny"
-    actions = [
-      "ssm:PutParameter",
-      "ssm:DeleteParameter",
-    ]
-    resources = [aws_ssm_parameter.cloudflare_origin_ca_key.arn]
-  }
-}
-
-################### parameters ###################
-
-resource "aws_ssm_parameter" "cloudflare_origin_ca_key" {
-  name        = "/homelab/shared/cloudflare/token/origin-ca"
-  description = "https://developers.cloudflare.com/fundamentals/api/get-started/ca-keys/#viewchange-your-origin-ca-keys"
-  type        = "SecureString"
-  value_wo    = var.cloudflare_origin_ca_key
-  # Terraform cannot see a write-only value change. Bump this after
-  # rotating cloudflare_origin_ca_key so the new value is written.
-  value_wo_version = 1
-}
-
-
-resource "aws_iam_group" "cf_origin_ca_cert_issuer" {
-  name = "cloudflare-origin-ca-cert-issuer"
-  path = "/homelab/shared/sa/"
-}
-resource "aws_iam_group_policy" "read_cf_origin_ca" {
-  name   = "read-cf-origin-ca"
-  group  = aws_iam_group.cf_origin_ca_cert_issuer.name
-  policy = data.aws_iam_policy_document.cloudflare_origin_ca_cert_generator.json
-}
-data "aws_iam_policy_document" "cloudflare_origin_ca_cert_generator" {
-  statement {
-    effect    = "Allow"
-    actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.cloudflare_origin_ca_key.arn]
+    resources = [local.backbone_parameters]
   }
 }

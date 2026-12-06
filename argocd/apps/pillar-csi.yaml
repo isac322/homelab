@@ -13,14 +13,17 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: pillar-csi
-      repoURL: ghcr.io/isac322/charts
-      targetRevision: 0.5.4
+    - path: .
+      repoURL: oci://ghcr.io/isac322/charts/pillar-csi
+      targetRevision: sha256:6b3cbe8d36ffbf023bcad8c303a84c7379546bf9739521d1158b7af8f338c3d4 # renovate: chart=ghcr.io/isac322/charts/pillar-csi version=0.5.4
       helm:
         releaseName: pillar-csi
         valueFiles:
           - values.yaml
           - $homelab/values/pillar-csi/backbone.yaml
+    - repoURL: https://github.com/isac322/homelab.git
+      targetRevision: HEAD
+      path: apps/objects/pillar-csi/monitoring
   # The chart generates the admission webhook certificate with genCA and only
   # reuses it through `lookup`, which ArgoCD rendering does not support. Keep the
   # certificate created by the first sync instead of rotating it on every refresh.
@@ -50,6 +53,11 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: 100
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: privileged
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true

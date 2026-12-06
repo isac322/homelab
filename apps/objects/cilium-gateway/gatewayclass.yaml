@@ -12,6 +12,9 @@ metadata:
   namespace: ingress-ctrl
 spec:
   description: JSON request audit log without credentials
+  service:
+    # Keep internal Gateway ingress on the load balancer IPs, off node LAN IPs.
+    allocateLoadBalancerNodePorts: false
   telemetry:
     accessLogs:
       - format: JSON

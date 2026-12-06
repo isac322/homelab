@@ -1,3 +1,6 @@
+image:
+  tag: sha-12f5f20@sha256:53d1d55a34659ac5b9e15fb5699fb6245cd1b283a21b0ed27df137ecd3723f4c # renovate: image=ghcr.io/jayjeong8/coin-bot
+
 resources:
   requests:
     cpu: 25m
@@ -17,3 +20,19 @@ secrets:
 
 imagePullSecrets:
   - name: ghcr-creds
+
+# The bot never calls the Kubernetes API.
+serviceAccount:
+  automount: false
+
+# The image runs as root and writes state into its working directory (/),
+# so runAsNonRoot is not set. Everything else follows the restricted profile.
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL

@@ -1,3 +1,6 @@
+image:
+  tag: v0.37.0@sha256:88deef34ff5c85cb69676d7073dd641bd5c35b156bc1ef4a35ca8fbf9644da98 # renovate: image=registry.k8s.io/descheduler/descheduler
+
 schedule: "*/15 * * * *"
 # Delete finished Jobs after 1 day. failedJobsHistoryLimit alone keeps the last
 # failed Job until a newer one fails, so KubeJobFailed fired for 165 days

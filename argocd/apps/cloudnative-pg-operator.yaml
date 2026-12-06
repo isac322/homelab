@@ -13,13 +13,14 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: cloudnative-pg
+      path: apps/objects/cnpg-system
+    - path: .
       helm:
         valueFiles:
           - values.yaml
           - $homelab/values/cloudnative-pg/operator.yaml
-      repoURL: https://cloudnative-pg.github.io/charts/
-      targetRevision: 0.29.1
+      repoURL: oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg
+      targetRevision: sha256:3245fa051bb21d0dd9246272f57a2760b4234817a164a3167d2a1e7fb9f63fd9 # renovate: chart=ghcr.io/cloudnative-pg/charts/cloudnative-pg version=0.29.1
   syncPolicy:
     automated:
       prune: true
@@ -30,6 +31,11 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: 100
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
@@ -49,14 +55,14 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: plugin-barman-cloud
+    - path: .
       helm:
         releaseName: barman-cloud
         valueFiles:
           - values.yaml
           - $homelab/values/cloudnative-pg/plugin-barman-cloud.yaml
-      repoURL: https://cloudnative-pg.github.io/charts/
-      targetRevision: 0.8.1
+      repoURL: oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud
+      targetRevision: sha256:b48511269e2c75603ee2f06f6c5444e8154542103a3c3b9d692344725bac37b7 # renovate: chart=ghcr.io/cloudnative-pg/charts/plugin-barman-cloud version=0.8.1
   syncPolicy:
     automated:
       prune: true

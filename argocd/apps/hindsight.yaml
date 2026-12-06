@@ -13,14 +13,14 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: cluster
+    - path: .
       helm:
         releaseName: cnpg
         valueFiles:
           - values.yaml
           - $homelab/values/cloudnative-pg/cluster-hindsight.yaml
-      repoURL: https://cloudnative-pg.github.io/charts/
-      targetRevision: 0.9.0
+      repoURL: oci://ghcr.io/cloudnative-pg/charts/cluster
+      targetRevision: sha256:c8130c6573ab59e7629390ee5c468e5bc3d8536e6ec4ca8deea1aee792c4a9e5 # renovate: chart=ghcr.io/cloudnative-pg/charts/cluster version=0.9.0
   syncPolicy:
     automated:
       prune: true
@@ -67,6 +67,12 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: 100
+    managedNamespaceMetadata:
+      labels:
+        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
+        pod-security.kubernetes.io/enforce: baseline
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true
 ---

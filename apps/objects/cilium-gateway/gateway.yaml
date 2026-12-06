@@ -28,4 +28,7 @@ spec:
             name: wildcard-bhyoo-com-tls
       allowedRoutes:
         namespaces:
-          from: All
+          from: Selector
+          selector:
+            matchLabels:
+              homelab.bhyoo.com/gateway-attachment: bhyoo-gateway

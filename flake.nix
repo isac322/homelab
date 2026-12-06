@@ -142,6 +142,34 @@
                 rock.environment.etc."systemd/system/systemd-networkd.service.d/50-homelab-wireguard-credentials.conf".text;
               rockK3s = rock.environment.etc."rancher/k3s/config.yaml".text;
               firewall = rpi5.environment.etc."iptables/rules.v4".text;
+              edgeAuditConfigured =
+                rules:
+                let
+                  lines = lib.splitString "\n" rules;
+                  chainRules = chain: lib.filter (lib.hasPrefix "-A ${chain} ") lines;
+                  auditJumps =
+                    path:
+                    map (subnet: "${path subnet} -m conntrack --ctstate NEW -j HOMELAB_EDGE_AUDIT") [
+                      "10.222.0.192/27"
+                      "10.222.0.224/27"
+                    ];
+                in
+                lib.take 3 (lib.drop 3 (chainRules "HOMELAB_INPUT"))
+                == auditJumps (subnet: "-A HOMELAB_INPUT -i wg0 -s ${subnet}")
+                ++ [ "-A HOMELAB_INPUT -p icmp --icmp-type echo-request -m conntrack --ctstate NEW -j ACCEPT" ]
+                &&
+                  lib.take 4 (chainRules "HOMELAB_FORWARD") == auditJumps (
+                    subnet: "-A HOMELAB_FORWARD -i wg0 -s ${subnet} -o wg0 -d ${topology.wg0.trustedNetwork}"
+                  )
+                  ++ [
+                    "-A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.trustedNetwork} -d ${topology.wg0.edgeNetwork} -j ACCEPT"
+                    "-A HOMELAB_FORWARD -i wg0 -o wg0 -s ${topology.wg0.edgeNetwork} -d ${topology.wg0.trustedNetwork} -j ACCEPT"
+                  ]
+                &&
+                  chainRules "HOMELAB_EDGE_AUDIT" == [
+                    "-A HOMELAB_EDGE_AUDIT -p tcp -m iprange --dst-range 10.222.0.1-10.222.0.4 -m multiport --dports 80,443 -j RETURN"
+                    ''-A HOMELAB_EDGE_AUDIT -m limit --limit 6/minute --limit-burst 10 -j LOG --log-prefix "HOMELAB-EDGE-AUDIT "''
+                  ];
               hosts = n2p1.environment.etc.hosts.text;
               rockLan = rock.environment.etc."systemd/network/10-homelab-lan.network".text;
               rockResolved = rock.environment.etc."systemd/resolved.conf".text;
@@ -192,6 +220,7 @@
                   # attrNames order.
                   expected = lib.sort lib.lessThan (
                     lib.optional (linuxHosts.${hostName}.k3sRole != null) "homelab-k3s"
+                    ++ lib.optional (builtins.elem hostName k3sServers) "homelab-etcd-metrics-firewall"
                     ++ [ "homelab-ipv6-firewall" ]
                     ++ lib.optionals (hostName == "rock5bp") [
                       "homelab-irq-affinity"
@@ -256,6 +285,32 @@
                   lib.hasInfix "\n  - local-storage\n"
                     self.systemConfigs.${hostName}.config.environment.etc."rancher/k3s/config.yaml".text
                 ) k3sServers;
+              etcdMetricsRestricted = lib.all (
+                hostName:
+                let
+                  cfg = self.systemConfigs.${hostName}.config;
+                  service = "homelab-etcd-metrics-firewall.service";
+                  k3s = cfg.systemd.services.homelab-k3s;
+                  rules = cfg.environment.etc."homelab/etcd-metrics.nft".text;
+                  expectedRules = [
+                    "type filter hook input priority filter - 5; policy accept;"
+                    ''iifname "lo" return''
+                    "ip saddr ${topology.k3s.prometheusPodCIDR} return"
+                    "tcp dport 2381 counter reject with tcp reset"
+                  ];
+                  permitsOnlyPrometheus =
+                    path:
+                    lib.filter (lib.hasInfix "2381") (lib.splitString "\n" cfg.environment.etc.${path}.text)
+                    == [ "-A HOMELAB_TCP -s ${topology.k3s.prometheusPodCIDR} -p tcp --dport 2381 -j ACCEPT" ];
+                in
+                builtins.elem service k3s.requires
+                && builtins.elem service k3s.after
+                && lib.hasInfix (lib.concatStringsSep "\n    " expectedRules) rules
+                && (
+                  !cfg.homelab.firewall.manageRules
+                  || (permitsOnlyPrometheus "homelab/firewall.rules" && permitsOnlyPrometheus "iptables/rules.v4")
+                )
+              ) k3sServers;
               hostHardeningConfigured = lib.all (
                 hostName:
                 let
@@ -296,13 +351,29 @@
                   ]
                 else audit == null)
               ) (builtins.attrNames linuxHosts);
+              optionalWifiConfigured = lib.all (
+                hostName:
+                let
+                  host = lib.removeSuffix "-commit" hostName;
+                  path = "systemd/network/wlan0.network.d/50-homelab-online.conf";
+                  etc = self.systemConfigs.${hostName}.config.environment.etc;
+                in
+                if host == "rock5bp" || host == "rpi4" then
+                  (etc.${path}.text or null) == "[Link]\nRequiredForOnline=no\n"
+                  && lib.hasInfix "\nRequiredForOnline=yes\n" etc."systemd/network/10-homelab-lan.network".text
+                  && !(builtins.hasAttr "systemd/network/wlan0.network" etc)
+                else
+                  !(builtins.hasAttr path etc)
+              ) (builtins.attrNames self.systemConfigs);
             in
             assert projectServiceOwnershipIsMinimal;
             assert projectEtcOwnershipIsExplicit;
             assert preservationOwnershipIsExplicit;
             assert globalPackageOwnershipIsExclusive;
             assert serversDisableLocalStorage;
+            assert etcdMetricsRestricted;
             assert hostHardeningConfigured;
+            assert optionalWifiConfigured;
             assert self.systemConfigs.v1.config.homelab.firewall.sshSources == [
               topology.vpn0.network "125.186.132.27/32"
             ];
@@ -336,10 +407,34 @@
             assert builtins.elem "age" n2p1NixPackages;
             assert builtins.elem "jq" n2p1NixPackages;
             assert !(builtins.elem "curl" n2p1NixPackages);
+            assert lib.all
+              (name: builtins.elem "odroid-alsa.service" self.systemConfigs.${name}.config.systemd.maskedUnits)
+              [
+                "n2p1"
+                "n2p1-commit"
+                "n2p2"
+                "n2p2-commit"
+              ];
+            assert lib.all
+              (
+                name:
+                let
+                  cfg = self.systemConfigs.${name}.config;
+                in
+                builtins.elem "systemd-swap.service" cfg.systemd.maskedUnits
+                && builtins.hasAttr "systemd/zram-generator.conf" cfg.environment.etc
+                && builtins.head cfg.systemd.services.userborn.serviceConfig.ExecStartPost == "/usr/bin/grpconv"
+              )
+              [
+                "macmini"
+                "macmini-commit"
+              ];
             assert !(builtins.elem "wireguard-tools" n2p1NixPackages);
             assert builtins.elem "iptables.service" macmini.systemd.services.homelab-k3s.requires;
             assert rock.homelab.firewall.manageRules == false;
             assert rpi5.homelab.firewall.manageRules;
+            assert edgeAuditConfigured firewall;
+            assert edgeAuditConfigured rpi5.environment.etc."homelab/firewall.rules".text;
             assert !(builtins.elem "cron" rock.homelab.distroPackages.absent);
             assert builtins.elem "cron" n2p1.homelab.distroPackages.absent;
             assert !(builtins.hasAttr "homelab/firewall.rules" rock.environment.etc);
@@ -487,6 +582,9 @@
               rock.systemd.services.homelab-k3s.serviceConfig.LoadCredentialEncrypted
               == [ "k3s-token:/var/lib/homelab-secrets/active/k3s-token.cred" ];
             assert
+              lib.hasInfix "homelab-k3s-agent-token-bootstrap configure" rock.systemd.services.homelab-k3s.script
+              && !(lib.hasInfix "homelab-k3s-agent-token-bootstrap" macmini.systemd.services.homelab-k3s.script);
+            assert
               lib.count (line: lib.hasSuffix " k8s.backbone.homelab.bhyoo.com" line) (lib.splitString "\n" hosts)
               == 3;
             pkgs.runCommand "homelab-rendered-contracts" { } "touch $out";
@@ -528,6 +626,15 @@
         # Every declared node's DKMS package must still assemble from its pinned sources.
         // lib.filterAttrs (name: _: lib.hasPrefix "nvme-tcp-dkms-" name) self.packages.${system}
         // {
+          argocd-app-yaml =
+            pkgs.runCommand "homelab-argocd-app-yaml-check"
+              {
+                nativeBuildInputs = [ pkgs.yamllint ];
+              }
+              ''
+                yamllint -d '{rules: {key-duplicates: enable}}' ${./argocd/apps}
+                touch $out
+              '';
           lifecycle-fixtures = lifecycleFixtures;
           topology =
             pkgs.runCommand "homelab-topology-check"
@@ -536,6 +643,27 @@
               }
               ''
                 HOMELAB_SOURCE_ROOT=${self} python3 ${./nix/scripts/check-topology.py}
+                touch $out
+              '';
+          k3s-token-contracts =
+            pkgs.runCommand "homelab-k3s-token-contracts"
+              {
+                nativeBuildInputs = [
+                  pkgs.age
+                  pkgs.bash
+                  pkgs.coreutils
+                  pkgs.gawk
+                  pkgs.gnutar
+                  pkgs.jq
+                  pkgs.openssl
+                  pkgs.python3
+                  pkgs.sops
+                  pkgs.yq-go
+                ];
+              }
+              ''
+                bash ${./nix/scripts/check-k3s-token} ${./nix/scripts/wireguard-secrets}
+                python3 -B ${./nix/scripts}/check-k3s-agent-token-bootstrap.py
                 touch $out
               '';
           migration-contracts =

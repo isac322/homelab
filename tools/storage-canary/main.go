@@ -573,13 +573,6 @@ func directHash(ctx context.Context, file string, lim *rate.Limiter) (string, er
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-type diffRange struct {
-	Offset int64  `json:"offset"`
-	Len    int    `json:"len"`
-	Source string `json:"source"`
-	Local  string `json:"local"`
-}
-
 func (a *arm) investigate(ctx context.Context, e entry, iter int, file, firstSum string) {
 	second, err := directHash(ctx, file, nil)
 	if err != nil {
@@ -589,14 +582,14 @@ func (a *arm) investigate(ctx context.Context, e entry, iter int, file, firstSum
 	if err != nil {
 		out.Error("investigate refetch", "arm", a.name, "err", err)
 	}
-	var ranges []diffRange
+	var evidence diffSummary
 	if rc, err := a.bkt.Get(ctx, e.Name); err != nil {
 		out.Error("investigate get", "arm", a.name, "err", err)
 	} else {
 		if d, err := openDirect(file); err != nil {
 			out.Error("investigate open", "arm", a.name, "err", err)
 		} else {
-			ranges, err = diff(rc, d)
+			evidence, err = diff(rc, d)
 			if err != nil && !errors.Is(err, io.EOF) {
 				out.Error("investigate diff", "arm", a.name, "err", err)
 			}
@@ -608,7 +601,7 @@ func (a *arm) investigate(ctx context.Context, e entry, iter int, file, firstSum
 	tag := fmt.Sprintf("%s-%s-%d-%s", now.Format("20060102T150405Z"), a.name, iter, strings.ReplaceAll(e.Name, "/", "_"))
 	windows := dirSize(a.evidence) < maxEvidenceBytes
 	if windows {
-		for _, r := range ranges[:min(len(ranges), maxWindows)] {
+		for _, r := range evidence.samples[:min(len(evidence.samples), maxWindows)] {
 			saveWindow(ctx, a.bkt, e.Name, file, r.Offset, filepath.Join(a.evidence, fmt.Sprintf("%s-%d", tag, r.Offset)))
 		}
 	}
@@ -618,53 +611,16 @@ func (a *arm) investigate(ctx context.Context, e entry, iter int, file, firstSum
 		"arm": a.name, "iter": iter, "object": e.Name, "manifest": e.Sum,
 		"first_read": firstSum, "second_read": second, "fresh_s3": fresh,
 		"persistent": second == firstSum, "source_ok": fresh == e.Sum,
-		"ranges": ranges, "windows_saved": windows, "time": now,
+		"range_count": evidence.count, "ranges": evidence.samples, "windows_saved": windows, "time": now,
 		"node": os.Getenv("NODE_NAME"), "pod": os.Getenv("POD_NAME"), "kernel": kernelRelease(),
 		"mount_point": mnt.point, "mount_source": mnt.source, "mount_fstype": mnt.fstype,
 	}, "", "  ")
 	if err := os.WriteFile(report, b, 0o644); err != nil {
 		out.Error("investigate report", "arm", a.name, "err", err)
 	}
-	out.Warn("MISMATCH", "arm", a.name, "iter", iter, "object", e.Name, "ranges", len(ranges),
+	out.Warn("MISMATCH", "arm", a.name, "iter", iter, "object", e.Name, "ranges", evidence.count,
 		"persistent", second == firstSum, "source_ok", fresh == e.Sum, "report", report,
 		"mount_source", mnt.source, "mount_fstype", mnt.fstype)
-}
-
-func diff(a, b io.Reader) ([]diffRange, error) {
-	ba, bb := make([]byte, 1<<20), make([]byte, 1<<20)
-	var off int64
-	var ranges []diffRange
-	var cur *diffRange
-	for {
-		na, ea := io.ReadFull(a, ba)
-		nb, eb := io.ReadFull(b, bb)
-		n := min(na, nb)
-		for i := range n {
-			if ba[i] != bb[i] {
-				if cur != nil && off+int64(i) <= cur.Offset+int64(cur.Len)+16 {
-					cur.Len = int(off + int64(i) - cur.Offset + 1)
-				} else {
-					ranges = append(ranges, diffRange{Offset: off + int64(i), Len: 1})
-					cur = &ranges[len(ranges)-1]
-				}
-			}
-		}
-		for i := range ranges {
-			r := &ranges[i]
-			if r.Source == "" && r.Offset >= off && r.Offset+int64(r.Len) <= off+int64(n) {
-				lo := r.Offset - off
-				r.Source = hex.EncodeToString(ba[lo : lo+int64(r.Len)])
-				r.Local = hex.EncodeToString(bb[lo : lo+int64(r.Len)])
-			}
-		}
-		off += int64(n)
-		if ea != nil || eb != nil || na != nb {
-			if na != nb {
-				return ranges, fmt.Errorf("length differs at %d", off)
-			}
-			return ranges, io.EOF
-		}
-	}
 }
 
 func saveWindow(ctx context.Context, bkt objstore.Bucket, name, file string, at int64, prefix string) {

@@ -22,7 +22,17 @@
 
 `StorageIntegrity*` 알림, Thanos/Prometheus 블록 손상, pillar-csi volume의 checksum 불일치를 보면 이 절부터 읽는다. #385의 최신 상태는 이 문서와 [#385 댓글](https://github.com/isac322/homelab/issues/385)에 있다.
 
-**현재 상태 (2026-10-11):** 원인은 rock5bp의 NIC(RTL8125B, RK3588 PCIe) 수신 경로로 좁혀졌다. 2026-10-08..11 factorial 실험(driver 교체 r8125/r8169, Relaxed Ordering, rx checksum, 손실 유도, 수신자 교체)으로 확인했다.
+**현재 상태 (2026-12-04):** 12월 3일 storage target의 재부팅을 걸쳐 쓴 canary PVC에서 두 번 이전 데이터가 읽혔다. 10월의 NIC tail splice와 다른 모양이다. 두 건은 원격 initiator의 XFS → pillar-csi NVMe/TCP → `hot-data` zvol 경로에서 났다. Initiator는 재부팅하지 않았다.
+
+- 17:50 KST (17:40:17 target 종료 직후): 두 번의 `O_DIRECT` hash가 같았고, S3에서 다시 읽은 hash는 manifest와 같았다. 첫 차이는 522,551,296바이트(16 KiB 경계)였다. 여기서 시작하는 256 KiB는 canary가 이전에 검증한 다른 Thanos 객체의 동일 위치 데이터와 완전히 일치했다.
+- 21:35 KST (21:23:37 target 종료 직후): 첫 차이는 138,149,888바이트(16 KiB 경계)였다. 로컬 sample 256 KiB에 원본과 다른 CRC32C 정상 Thanos chunk 397개가 이어져 있었다. 이전 객체는 식별하지 못했다. Canary가 report를 만드는 중 96 MiB 한도로 OOM 종료되어 전체 hash와 JSON은 남지 않았다.
+- 두 offset을 3 MB/s download 시작 시각에 대입하면 각각 target 종료 1.5초, 1.8초 전이다. 원본 객체는 이후 canary에서 다시 통과했다. NVMe/TCP digest나 ZFS checksum 오류는 없었고, 두 사건은 object-storage/pillar-csi default-deny 적용 전에 발생했다. 새 Thanos sidecar의 업로드도 두 사건보다 늦다.
+- Canary는 재연결 뒤 download를 마치고 `fsync`에 성공한 다음 `O_DIRECT`로 읽었다. Zvol은 `sync=standard`, `volblocksize=16K`, `buffered_io=0`이고, 양쪽 queue는 write-back/FUA, target은 `VWC=1`이었다. XFS에는 barrier를 끄는 옵션이 없었다. 재부팅을 거친 쓰기가 이전 데이터로 남았지만, 재부팅 전 쓰기 완료 응답 여부나 FLUSH가 어느 지점까지 도달했는지는 당시 trace가 없어 미확인이다.
+- PostgreSQL 두 인스턴스의 데이터/WAL, Prometheus, Thanos store-gateway는 같은 target의 loopback NVMe/TCP를 쓴다. Thanos compactor, Loki, S3 gateway는 원격이다. 이번에 직접 확인한 손상은 canary PVC에 한정된다. 정상 Pod 상태나 완료된 ZFS scrub으로 DB와 bucket의 내용까지 검증한 것은 아니다.
+- `zpool status -v`: 모든 pool이 `ONLINE`, READ/WRITE/CKSUM 0. HDD pool의 12월 scrub은 82.21%에서 멈췄고 `0B repaired`였다. 완료된 scrub이 아니다.
+- 다음 검증(승인 필요): 별도 target과 scratch zvol에서 같은 쓰기를 target 재부팅 전후에 비교한다. 쓰기 완료 응답과 FLUSH/FUA를 기록하고, 이미 `fsync`한 쓰기와 재연결 뒤 `fsync`한 쓰기를 나눠 본다. Loopback 또는 직접 zvol, `sync=always`를 대조군으로 쓴다.
+
+**10월 조사(2026-10-11):** 작은 손상의 원인은 rock5bp의 NIC(RTL8125B, RK3588 PCIe) 수신 경로로 좁혀졌다. 2026-10-08..11 factorial 실험(driver 교체 r8125/r8169, Relaxed Ordering, rx checksum, 손실 유도, 수신자 교체)으로 확인했다.
 
 - 손상 모양: full-size(1514바이트) frame의 마지막 10바이트(payload 1448바이트의 마지막 부분)가 같은 stream의 다른 데이터로 채워지고 TCP checksum이 달라진다("tail splice"). AF_PACKET 포착에서 이 모양이 우세했고(r8169 86개 중 14, r8125 12개 중 8) 세 sender 모두에서 나왔다.
 - driver 무관: out-of-tree `r8125` 9.014.01과 in-tree `r8169`(6.1) 둘 다에서 나온다. PCIe Relaxed Ordering도 무관하다(꺼도 발생). 수신자를 macmini로 바꾸면 1503 GiB에 0건이므로 sender·스위치·공통 경로는 아니고 rock5bp 수신 경로 특정이다.
@@ -261,7 +271,7 @@ Report 주요 field:
 - `manifest`, `first_read`, `second_read`, `fresh_s3`: 각 sha256.
 - `persistent`: `second_read == first_read`. `true`면 다시 읽어도 같은 손상이 나오므로 disk에 기록된 손상이다. `false`면 read 경로에서 생긴 일시적 손상이다.
 - `source_ok`: `fresh_s3 == manifest`. `false`면 S3 원본이 바뀐 것이므로 storage 손상으로 보지 않는다.
-- `ranges[{offset,len,source,local}]`: 다른 구간(hex).
+- `range_count`: 다른 구간의 전체 개수. `ranges[{offset,len,source,local}]`에는 첫 128개까지 기록하며, `source`와 `local`은 각 구간의 첫 64바이트를 hex로 기록한다. 예전 report에 `range_count`가 없으면 `ranges`의 길이를 본다.
 - `time`, `node`, `pod`, `kernel`, `mount_point`, `mount_source`, `mount_fstype`.
 
 `local`이 `source`를 ±2/±4바이트 민 모양이고 빈 자리가 0이면, 또는 같은 파일의 거리 D만큼 떨어진 위치 바이트와 같으면 #385와 같은 현상이다. 거리 D는 window 파일에서 `local` 바이트를 검색해 구한다.

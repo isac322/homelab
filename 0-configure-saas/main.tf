@@ -31,16 +31,12 @@ provider "aws" {
 }
 
 provider "cloudflare" {
-  api_key = var.cloudflare_global_api_key
-  email   = var.cloudflare_email
+  api_token = var.cloudflare_bootstrap_api_token
 }
 
 module "saas" {
   source = "./boostrap-saas"
 
-  cloudflare_email                    = var.cloudflare_email
-  cloudflare_global_api_key           = var.cloudflare_global_api_key
-  cloudflare_origin_ca_key            = var.cloudflare_origin_ca_key
   vultr_personal_access_token         = var.vultr_personal_access_token
   postmark_account_token              = var.postmark_account_token
   openai_api_key                      = var.openai_api_key
@@ -60,7 +56,8 @@ module "saas" {
   aws_admin_user_name   = "bhyoo"
   aws_admin_email       = "bhyoo@bhyoo.com"
 
-  cloudflare_main_domain = "bhyoo.com"
+  cloudflare_main_domain            = "bhyoo.com"
+  cloudflare_token_issuer_api_token = var.cloudflare_token_issuer_api_token
 
   tfe_organization = "bhyoo"
   tfe_email        = "bhyoo@bhyoo.com"
@@ -69,5 +66,15 @@ module "saas" {
     aws        = aws
     tfe        = tfe
     cloudflare = cloudflare
+  }
+}
+
+# The issuer token is now created in the dashboard. Keep the old token alive
+# until its replacement reaches the backbone workspace, then delete it there.
+removed {
+  from = module.saas.cloudflare_api_token.homelab_api_token_create
+
+  lifecycle {
+    destroy = false
   }
 }

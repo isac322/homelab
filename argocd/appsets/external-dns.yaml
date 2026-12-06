@@ -21,6 +21,9 @@ spec:
         - repoURL: https://github.com/isac322/homelab.git
           targetRevision: HEAD
           ref: homelab
+          path: apps/objects/external-dns
+          directory:
+            include: network-policy.yaml
         - chart: external-dns
           helm:
             releaseName: external-dns
@@ -39,6 +42,11 @@ spec:
             factor: 2
             maxDuration: 3m0s
           limit: 100
+        managedNamespaceMetadata:
+          labels:
+            pod-security.kubernetes.io/enforce: restricted
+            pod-security.kubernetes.io/audit: restricted
+            pod-security.kubernetes.io/warn: restricted
         syncOptions:
           - CreateNamespace=true
 ---

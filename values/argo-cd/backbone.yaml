@@ -59,10 +59,52 @@ configs:
   cm:
     kustomize.buildOptions: "--enable-helm"
     resource.customizations.health.gateway.networking.k8s.io_HTTPRoute: |
-      hs = {}
-      hs.status = "Healthy"
-      hs.message = ""
-      return hs
+      local refs = obj.spec and obj.spec.parentRefs or {}
+      local parents = obj.status and obj.status.parents or {}
+      local namespace = obj.metadata.namespace
+      local generation = obj.metadata.generation
+
+      local function sameParent(a, b)
+        return a.name == b.name
+          and (a.namespace or namespace) == (b.namespace or namespace)
+          and (a.group or "gateway.networking.k8s.io") == (b.group or "gateway.networking.k8s.io")
+          and (a.kind or "Gateway") == (b.kind or "Gateway")
+          and a.sectionName == b.sectionName
+          and a.port == b.port
+      end
+
+      local waiting = #refs == 0
+      for _, ref in ipairs(refs) do
+        local ready = false
+        for _, parent in ipairs(parents) do
+          if parent.parentRef and sameParent(ref, parent.parentRef) then
+            local accepted, resolved = false, false
+            for _, condition in ipairs(parent.conditions or {}) do
+              if generation and condition.observedGeneration == generation
+                and (condition.type == "Accepted" or condition.type == "ResolvedRefs") then
+                if condition.status == "False" then
+                  local detail = condition.message
+                  if not detail or detail == "" then
+                    detail = condition.reason or "False"
+                  end
+                  return {status = "Degraded", message = ref.name .. ": " .. condition.type .. ": " .. detail}
+                end
+                if condition.status == "True" then
+                  accepted = accepted or condition.type == "Accepted"
+                  resolved = resolved or condition.type == "ResolvedRefs"
+                end
+              end
+            end
+            ready = ready or (accepted and resolved)
+          end
+        end
+        waiting = waiting or not ready
+      end
+
+      if waiting then
+        return {status = "Progressing", message = "Waiting for current Accepted and ResolvedRefs on all HTTPRoute parents"}
+      end
+      return {status = "Healthy"}
     url: https://argocd.bhyoo.com
     admin.enabled: "false"
     dex.config: |
@@ -85,6 +127,9 @@ configs:
     server.enable.gzip: true
 
 controller:
+  image:
+    # Preserve the version labels derived from global.image.tag.
+    tag: &argocdImage v3.6.4@sha256:49f36ec5292e8009ef43e6404bdc123d59c0d52f992f9a6c9ec85e011a735121 # renovate: image=quay.io/argoproj/argocd
   resources:
     limits:
       memory: 2Gi
@@ -100,6 +145,10 @@ controller:
 dex:
   # Tier 1; initial sizing approved for rollout. Re-size after 14 days of Thanos history.
   enabled: true
+  image:
+    tag: v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab # renovate: image=ghcr.io/dexidp/dex
+  initImage:
+    tag: *argocdImage
   resources:
     limits:
       memory: 128Mi
@@ -139,6 +188,8 @@ redis:
 
 
 server:
+  image:
+    tag: *argocdImage
   resources:
     limits:
       memory: 224Mi
@@ -164,6 +215,8 @@ server:
       enabled: true
 
 repoServer:
+  image:
+    tag: *argocdImage
   resources:
     limits:
       memory: 512Mi
@@ -177,6 +230,8 @@ repoServer:
       enabled: true
 
 applicationSet:
+  image:
+    tag: *argocdImage
   resources:
     limits:
       memory: 112Mi
@@ -188,6 +243,10 @@ applicationSet:
     enabled: true
     serviceMonitor:
       enabled: true
+
+redisSecretInit:
+  image:
+    tag: *argocdImage
 
 notifications:
   enabled: false

@@ -1,0 +1,8 @@
+{
+  "issuer": "https://k8s-oidc-backbone.bhyoo.com",
+  "jwks_uri": "https://k8s-oidc-backbone.bhyoo.com/openid/v1/jwks",
+  "response_types_supported": ["id_token"],
+  "subject_types_supported": ["public"],
+  "id_token_signing_alg_values_supported": ["RS256"],
+  "claims_supported": ["sub", "iss", "aud", "exp", "iat", "nbf", "jti"]
+}

@@ -1,30 +1,3 @@
-variable "cloudflare_email" {
-  type        = string
-  description = "email address of cloudflare-global-api-key"
-  sensitive   = true
-  ephemeral   = true
-}
-variable "cloudflare_global_api_key" {
-  type        = string
-  description = "https://developers.cloudflare.com/fundamentals/api/get-started/keys/"
-  sensitive   = true
-  ephemeral   = true
-  validation {
-    condition     = length(var.cloudflare_global_api_key) > 0
-    error_message = "requires non-zero cloudflare_global_api_key"
-  }
-}
-variable "cloudflare_origin_ca_key" {
-  type        = string
-  description = "https://developers.cloudflare.com/fundamentals/api/get-started/ca-keys/"
-  sensitive   = true
-  ephemeral   = true
-  validation {
-    condition     = length(var.cloudflare_origin_ca_key) > 0
-    error_message = "requires non-zero cloudflare_origin_ca_key"
-  }
-}
-
 variable "vultr_personal_access_token" {
   type      = string
   sensitive = true
@@ -88,6 +61,19 @@ variable "cloudflare_main_domain" {
   validation {
     condition     = length(var.cloudflare_main_domain) > 0
     error_message = "requires non-zero cloudflare_domain"
+  }
+}
+
+# Created in the dashboard: Cloudflare refuses API Tokens permissions on a
+# token that another token creates. See README.md.
+variable "cloudflare_token_issuer_api_token" {
+  description = "Cloudflare token the backbone workspace uses to create its scoped tokens."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+  validation {
+    condition     = length(var.cloudflare_token_issuer_api_token) > 0
+    error_message = "requires non-zero cloudflare_token_issuer_api_token"
   }
 }
 

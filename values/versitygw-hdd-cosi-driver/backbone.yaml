@@ -21,6 +21,8 @@ versitygw:
     secretName: "versitygw-hdd-root-credentials"
 
 sidecar:
+  image:
+    tag: v0.2.2@sha256:c7166a73a303c43c8c1dca3e81aacf2fa85e98b46bcab0b64249cde19fa67979 # renovate: image=registry.k8s.io/sig-storage/objectstorage-sidecar
   resources:
     requests:
       cpu: 5m

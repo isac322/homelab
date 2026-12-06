@@ -1,4 +1,13 @@
 clusterSecretStore:
+  # spec.conditions of the ClusterSecretStore. Empty means every namespace may
+  # reference the store. Namespaces targeted by the ClusterExternalSecret below
+  # must also be allowed here.
+  conditions: []
+    # - namespaces:
+    #     - my-namespace
+    # - namespaceSelector:
+    #     matchLabels:
+    #       my-label: "true"
   aws:
     enabled: true
     region: ""

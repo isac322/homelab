@@ -13,14 +13,15 @@ spec:
     - repoURL: https://github.com/isac322/homelab.git
       targetRevision: HEAD
       ref: homelab
-    - chart: hermes-operator
+      path: apps/objects/hermes-operator
+    - path: .
       helm:
         releaseName: hermes-operator
         valueFiles:
           - values.yaml
           - $homelab/values/hermes-operator/backbone.yaml
-      repoURL: ghcr.io/paperclipinc/charts
-      targetRevision: 0.2.0
+      repoURL: oci://ghcr.io/paperclipinc/charts/hermes-operator
+      targetRevision: sha256:9b46519dc7dba6927df00538bb63ec477f74a8a864a2b129299fb365292a0a0c # renovate: chart=ghcr.io/paperclipinc/charts/hermes-operator version=0.2.0
   syncPolicy:
     automated:
       prune: true
@@ -31,6 +32,11 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: 100
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
@@ -60,6 +66,12 @@ spec:
         factor: 2
         maxDuration: 3m0s
       limit: 100
+    managedNamespaceMetadata:
+      labels:
+        homelab.bhyoo.com/gateway-attachment: bhyoo-gateway
+        pod-security.kubernetes.io/enforce: baseline
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
     syncOptions:
       - CreateNamespace=true
   ignoreDifferences:
