@@ -3,7 +3,6 @@ kind: Kustomization
 namespace: agent-sandbox
 resources:
   - namespace.yaml
-  - pvc.yaml
   - secret-store.yaml
   - external-secret-mirror.yaml
   - external-secret-model-proxy.yaml
