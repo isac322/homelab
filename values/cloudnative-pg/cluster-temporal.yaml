@@ -1,0 +1,96 @@
+# Temporal PostgreSQL cluster (Tier 2 Stateful DB).
+# Note: Cluster-wide limits.cpu MUST remain unset per AGENTS.md (CFS throttling stalls DB queries).
+type: postgresql
+mode: standalone
+version:
+  postgresql: "18"
+
+nameOverride: temporal
+
+cluster:
+  instances: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+  # Pillar PVs carry no node topology, so pin to rock5bp for local NVMe/TCP attach (homelab#385).
+  affinity:
+    nodeSelector:
+      kubernetes.io/hostname: rock5bp
+  storage:
+    storageClass: ssd-ha-retain
+    size: 20Gi
+  walStorage:
+    enabled: true
+    storageClass: ssd-ha-retain
+    size: 20Gi
+  postgresql:
+    parameters:
+      wal_compression: zstd
+      shared_buffers: 512MB
+      work_mem: 16MB
+      maintenance_work_mem: 128MB
+      max_connections: "80"
+      max_locks_per_transaction: "128"
+  postgresUID: 26
+  postgresGID: 999
+  initdb:
+    database: temporal
+    owner: temporal
+  monitoring:
+    enabled: true
+    podMonitor:
+      metricRelabelings:
+        - sourceLabels: [cluster]
+          targetLabel: cnpg_cluster
+    prometheusRule:
+      excludeRules:
+        - CNPGClusterLogicalReplicationErrorsCritical
+        - CNPGClusterLogicalReplicationErrors
+        - CNPGClusterLogicalReplicationStoppedCritical
+        - CNPGClusterLogicalReplicationStopped
+        - CNPGClusterHACritical
+        - CNPGClusterHAWarning
+
+backups:
+  enabled: true
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+  objectStore:
+    create: true
+    helmHook: false
+    annotations:
+      argocd.argoproj.io/sync-wave: "-1"
+  instanceSidecarConfiguration:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+  endpointURL: "http://versitygw-hdd.object-storage.svc:7070"
+  provider: s3
+  data:
+    compression: gzip
+    encryption: ''
+  wal:
+    compression: zstd
+    maxParallel: 2
+    encryption: ''
+  secret:
+    create: false
+    name: temporal-s3-creds
+  s3:
+    bucket: cnpg-temporal-backup-hdd
+    region: ap-northeast-2
+  scheduledBackups:
+    - name: daily-backup
+      schedule: "0 15 2 * * *"
+      backupOwnerReference: self
+      method: plugin
+      pluginConfiguration:
+        name: barman-cloud.cloudnative-pg.io
+  retentionPolicy: "7d"

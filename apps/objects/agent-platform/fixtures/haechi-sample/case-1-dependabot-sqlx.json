@@ -1,0 +1,41 @@
+{
+  "id": "case-1-dependabot-sqlx",
+  "repo": "isac322/cc-lb",
+  "prNumber": 1426,
+  "round": 1,
+  "baseSha": "aaa1111",
+  "headSha": "bbb2222",
+  "isBotAuthor": true,
+  "isDependabot": true,
+  "dependabotUpdates": [
+    {
+      "name": "sqlx",
+      "fromVersion": "0.8.2",
+      "toVersion": "0.8.6",
+      "updateType": "minor"
+    }
+  ],
+  "changedFiles": ["Cargo.toml", "Cargo.lock"],
+  "unifiedDiff": "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -12,1 +12,1 @@\n-sqlx = { version = \"0.8.2\", features = [\"postgres\", \"runtime-tokio\"] }\n+sqlx = { version = \"0.8.6\", features = [\"postgres\", \"runtime-tokio\"] }\n",
+  "candidateFindings": [
+    {
+      "id": "sqlx-offline-drift",
+      "lens": "correctness",
+      "severity": "P1",
+      "path": "Cargo.toml",
+      "line": 12,
+      "title": "SQLx offline query metadata requires verification against sqlx-prepare",
+      "evidence": "sqlx macro compatibility changes require running cargo test --workspace --locked in isolated probe.",
+      "suggestion": "Refresh .sqlx query cache if offline verification fails.",
+      "touchedInCurrentRound": true
+    }
+  ],
+  "expected": {
+    "dependabotTier": "D2",
+    "event": "REQUEST_CHANGES",
+    "escalateToOwner": false,
+    "p0p1Ids": ["sqlx-offline-drift"],
+    "p2Ids": [],
+    "falsePositiveIds": []
+  }
+}

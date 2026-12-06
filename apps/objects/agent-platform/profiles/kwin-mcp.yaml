@@ -1,0 +1,30 @@
+repo: isac322/kwin-mcp
+projectOwner: isac322
+defaultBranch: main
+language: python
+hindsightBank: repo--isac322--kwin-mcp
+
+visualPaths:
+  - src/kwin_mcp/accessibility.py
+  - src/kwin_mcp/geometry.py
+  - src/kwin_mcp/input.py
+  - src/kwin_mcp/screenshot.py
+
+testCommands:
+  - pytest -q
+
+lintCommands:
+  - ruff check src tests
+
+highRiskDependencies:
+  - mcp
+  - fastmcp
+  - pillow
+  - dbus-next
+  - pydantic
+
+reviewInvariants:
+  - Screen/window coordinate geometry conversions must handle logical vs physical scale factors consistently across HiDPI outputs.
+  - DBus and KWin compositor calls must sanitize untrusted input, apply explicit timeouts, and clean up temporary capture artifacts on error.
+  - MCP tool schemas and error payloads must remain deterministic and strictly typed for downstream LLM callers.
+  - Changes under visualPaths require regression tests verifying hit-testing offsets, bounding boxes, and screenshot cropping.

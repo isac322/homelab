@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal
+spec:
+  selector:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/component: server
+  ports:
+    - name: grpc
+      port: 7233
+      targetPort: grpc
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-ui
+spec:
+  selector:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/component: ui
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# Activity-only gRPC allowlist proxy consumed by agent-sandbox workers (never expose :7233 directly).
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-sandbox-proxy
+spec:
+  selector:
+    app.kubernetes.io/name: temporal-sandbox-proxy
+    app.kubernetes.io/component: proxy
+  ports:
+    - name: grpc
+      port: 7234
+      targetPort: 7234

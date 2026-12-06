@@ -1,0 +1,32 @@
+{
+  "id": "case-3-bot-r2-escalation",
+  "repo": "isac322/pillar-csi",
+  "prNumber": 88,
+  "round": 3,
+  "baseSha": "ddd1111",
+  "headSha": "ddd3333",
+  "isBotAuthor": true,
+  "isDependabot": false,
+  "changedFiles": ["pkg/driver/node.go"],
+  "unifiedDiff": "diff --git a/pkg/driver/node.go b/pkg/driver/node.go\n--- a/pkg/driver/node.go\n+++ b/pkg/driver/node.go\n@@ -90,2 +90,3 @@ func NodeUnstageVolume(ctx context.Context) error {\n+// retry disconnect\n return nil\n",
+  "candidateFindings": [
+    {
+      "id": "bot-untouched-p2",
+      "lens": "correctness",
+      "severity": "P2",
+      "path": "pkg/driver/node.go",
+      "line": 22,
+      "title": "Missing target path idempotency guard on repeated NodeUnstageVolume calls",
+      "evidence": "Repeat unstage RPC fails when mount point was already detached.",
+      "suggestion": "Return codes.OK when path does not exist.",
+      "touchedInCurrentRound": false
+    }
+  ],
+  "expected": {
+    "event": "REQUEST_CHANGES",
+    "escalateToOwner": true,
+    "p0p1Ids": [],
+    "p2Ids": ["bot-untouched-p2"],
+    "falsePositiveIds": []
+  }
+}

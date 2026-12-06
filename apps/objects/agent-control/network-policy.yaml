@@ -1,0 +1,44 @@
+# Restrict raw Temporal server :7233 to agent-control pods only;
+# agent-sandbox workers connect solely through temporal-sandbox-proxy (:7234).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: temporal-server-ingress
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: temporal
+      app.kubernetes.io/component: server
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+      toPorts:
+        - ports:
+            - port: "7233"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: monitoring
+      toPorts:
+        - ports:
+            - port: "9090"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: temporal-sandbox-proxy-ingress
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: temporal-sandbox-proxy
+      app.kubernetes.io/component: proxy
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-sandbox
+      toPorts:
+        - ports:
+            - port: "7234"
+              protocol: TCP

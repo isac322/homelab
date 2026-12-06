@@ -1,0 +1,35 @@
+repo: isac322/cc-lb
+projectOwner: isac322
+defaultBranch: main
+language: rust+typescript
+hindsightBank: repo--isac322--cc-lb
+
+visualPaths:
+  - crates/cc-lb-admin/web/index.html
+  - crates/cc-lb-admin/web/public/**
+  - crates/cc-lb-admin/web/src/**
+
+testCommands:
+  - cargo test --workspace --locked
+  - pnpm --dir crates/cc-lb-admin/web test
+
+lintCommands:
+  - cargo clippy --workspace --all-targets -- -D warnings
+  - cargo fmt --check
+
+highRiskDependencies:
+  - sqlx
+  - tokio
+  - hyper
+  - axum
+  - reqwest
+  - serde
+  - rustls
+  - tower
+
+reviewInvariants:
+  - No blocking I/O or mutex guards held across `.await` points on Tokio request hot paths.
+  - All SQLx queries and schema migrations must remain backward-compatible during rolling restarts and compile cleanly without offline cache drift.
+  - Proxy request/response streaming paths must bound memory buffering, preserve upstream cancellation, and propagate client disconnect aborts.
+  - Token accounting, quota calculations, and rate-limiter counters must avoid float precision loss or integer underflow/overflow.
+  - Admin UI changes under visualPaths require browser rendering checks and API contract parity verification.

@@ -1,0 +1,59 @@
+# Tier 4 Batch maintenance job: monthly PostgreSQL REINDEX to keep Temporal shard indexes compact.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: temporal-pg-reindex
+  labels:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/component: maintenance
+spec:
+  schedule: "0 4 1 * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: reindex
+              image: postgres:18-alpine
+              env:
+                - name: PGHOST
+                  value: cnpg-temporal-rw.agent-control.svc
+                - name: PGDATABASE
+                  valueFrom:
+                    secretKeyRef:
+                      name: cnpg-temporal-app
+                      key: dbname
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: cnpg-temporal-app
+                      key: username
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: cnpg-temporal-app
+                      key: password
+              command:
+                - sh
+                - -c
+                - psql -v ON_ERROR_STOP=1 -c "REINDEX DATABASE \"$PGDATABASE\";"
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]

@@ -1,0 +1,20 @@
+# Phase 0 draft route; Phase 1 adds Caddy/Envoy Basic Auth middleware before publishing externally.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: temporal-ui
+spec:
+  parentRefs:
+    - name: bhyoo-gateway
+      namespace: ingress-ctrl
+      sectionName: https
+  hostnames:
+    - temporal.bhyoo.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: temporal-ui
+          port: 8080

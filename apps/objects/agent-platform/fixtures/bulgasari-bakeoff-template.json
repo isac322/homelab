@@ -1,0 +1,23 @@
+{
+  "suiteName": "phase-0-d8-bakeoff-template",
+  "cases": [
+    {
+      "id": "bakeoff-cc-lb-1",
+      "repo": "isac322/cc-lb",
+      "issueNumber": 1401,
+      "mode": "triage",
+      "title": "Quota counter precision drift on fractional millisecond streaming responses",
+      "body": "Verify integer truncation vs rounded token accounting under concurrent streams.",
+      "expectedCheckPassed": true
+    },
+    {
+      "id": "bakeoff-kwin-mcp-1",
+      "repo": "isac322/kwin-mcp",
+      "issueNumber": 42,
+      "mode": "implement",
+      "title": "Fix HiDPI screenshot crop coordinates on 1.5x fractional scale monitors",
+      "body": "Logical-to-physical conversion drops fractional remainder when monitor offset is non-zero.",
+      "expectedCheckPassed": true
+    }
+  ]
+}

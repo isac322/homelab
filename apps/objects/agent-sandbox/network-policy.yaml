@@ -1,0 +1,41 @@
+# Strict sandbox egress policy:
+# - Denies direct access to Temporal :7233 and Hindsight :8888 (omitted from egress allowlist).
+# - Permits temporal-sandbox-proxy :7234, VersityGW object storage, kube-dns, and public HTTPS (D2 read-only GitHub API).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-sandbox-egress
+spec:
+  endpointSelector: {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal-sandbox-proxy
+      toPorts:
+        - ports:
+            - port: "7234"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+    - toEntities:
+        - world
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

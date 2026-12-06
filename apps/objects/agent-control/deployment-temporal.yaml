@@ -1,0 +1,94 @@
+# Tier 1 Core Infrastructure — Temporal server single-pod deployment.
+# Decision D5: AUTO_SETUP=true + NUM_HISTORY_SHARDS=16 for initial bring-up;
+# replace AUTO_SETUP with an explicit schema migration Job before major version upgrades.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: temporal
+  labels:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/component: server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: temporal
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: temporal
+        app.kubernetes.io/component: server
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - rock5bp
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: temporal
+          image: temporalio/server:1.32.2
+          ports:
+            - name: grpc
+              containerPort: 7233
+            - name: metrics
+              containerPort: 9090
+          env:
+            - name: AUTO_SETUP
+              value: "true"
+            - name: NUM_HISTORY_SHARDS
+              value: "16"
+            - name: DB
+              value: postgres12_pgx
+            - name: DB_PORT
+              value: "5432"
+            - name: POSTGRES_SEEDS
+              value: cnpg-temporal-rw.agent-control.svc
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: cnpg-temporal-app
+                  key: dbname
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: cnpg-temporal-app
+                  key: username
+            - name: POSTGRES_PWD
+              valueFrom:
+                secretKeyRef:
+                  name: cnpg-temporal-app
+                  key: password
+            - name: PROMETHEUS_ENDPOINT
+              value: 0.0.0.0:9090
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              # Tier 1 rule: never set limits.cpu (avoid CFS latency spikes).
+              memory: 1Gi
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
