@@ -82,6 +82,15 @@ variable "hermes_model_api" {
   sensitive = true
 }
 
+variable "issue_agent_model_api" {
+  type = object({
+    api_key  = string
+    base_url = string
+  })
+  sensitive = true
+  default   = null
+}
+
 variable "grafana_telegram_bot_token" {
   type      = string
   sensitive = true
