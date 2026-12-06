@@ -39,4 +39,30 @@ spec:
   ports:
     - name: grpc
       port: 7234
-      targetPort: 7234
+      targetPort: grpc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hindsight-broker
+spec:
+  selector:
+    app.kubernetes.io/name: hindsight-broker
+    app.kubernetes.io/component: broker
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: agent-gateway
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

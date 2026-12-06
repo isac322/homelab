@@ -37,7 +37,7 @@ spec:
         {
           'hermes-operator': {'hermes': ['isacmes', 'isacmes-jay', 'yjyou']},
           'flareway-system': {'flareway-system': ['default']},
-          'cnpg-system': {'hindsight': ['cnpg-hindsight'], 'immich': ['cnpg-immich']}
+          'cnpg-system': {'hindsight': ['cnpg-hindsight'], 'immich': ['cnpg-immich'], 'agent-control': ['cnpg-temporal']}
         }[request.userInfo.username.split(':')[2]]
     - name: isManagedNamespace
       expression: has(request.namespace) && request.namespace in variables.allowedAccounts

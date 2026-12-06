@@ -1,0 +1,120 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-gateway
+  labels:
+    app.kubernetes.io/name: agent-gateway
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-gateway
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-gateway
+        app.kubernetes.io/component: gateway
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: ghcr.io/isac322/agent-platform:sha-8c3171dd467f@sha256:92f8b9532c650dd997a66be5c74bc4cf304a68c2fd5e3d696b464988005dd694
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: AGENT_ROLE
+              value: agent-gateway
+            - name: GATEWAY_PORT
+              value: "8080"
+            - name: SHADOW_MODE
+              value: "true"
+            - name: SHADOW_POLL_ENABLED
+              value: "true"
+            - name: SHADOW_POLL_INTERVAL_MS
+              value: "60000"
+            - name: SHADOW_STARTUP_BACKFILL_LIMIT
+              value: "2"
+            - name: TEMPORAL_ADDRESS
+              value: temporal.agent-control.svc:7233
+            - name: TEMPORAL_NAMESPACE
+              value: default
+            - name: CONTROL_TASK_QUEUE
+              value: agent-control
+            - name: SANDBOX_TASK_QUEUE
+              value: haechi-sandbox
+            - name: S3_ENDPOINT
+              value: http://versitygw.object-storage.svc:7070
+            - name: S3_BUCKET
+              value: agent-platform-artifacts
+            - name: S3_REGION
+              value: ap-northeast-2
+            - name: S3_ACCESS_KEY_FILE
+              value: /run/agent-platform/s3/ACCESS_KEY_ID
+            - name: S3_SECRET_KEY_FILE
+              value: /run/agent-platform/s3/ACCESS_SECRET_KEY
+            - name: GITHUB_TOKEN_FILE
+              value: /run/agent-platform/github/token
+            - name: GITHUB_WEBHOOK_SECRET_FILE
+              value: /run/agent-platform/webhook/secret
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: s3-creds
+              mountPath: /run/agent-platform/s3
+              readOnly: true
+            - name: github-read
+              mountPath: /run/agent-platform/github
+              readOnly: true
+            - name: webhook-secret
+              mountPath: /run/agent-platform/webhook
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: s3-creds
+          secret:
+            secretName: agent-artifacts-s3-creds
+            defaultMode: 0440
+        - name: github-read
+          secret:
+            secretName: agent-github-read
+            defaultMode: 0440
+        - name: webhook-secret
+          secret:
+            secretName: agent-gateway-webhook
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

@@ -28,6 +28,9 @@ spec:
             - key: app.kubernetes.io/instance
               operator: In
               values: [isacmes, isacmes-jay, yjyou]
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: hindsight-broker
       toPorts:
         - ports:
             - port: "8888"

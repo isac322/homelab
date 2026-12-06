@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: temporal-sandbox-proxy
+  labels:
+    app.kubernetes.io/name: temporal-sandbox-proxy
+    app.kubernetes.io/component: proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: temporal-sandbox-proxy
+      app.kubernetes.io/component: proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: temporal-sandbox-proxy
+        app.kubernetes.io/component: proxy
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: proxy
+          image: ghcr.io/isac322/agent-platform:sha-8c3171dd467f@sha256:92f8b9532c650dd997a66be5c74bc4cf304a68c2fd5e3d696b464988005dd694
+          ports:
+            - name: grpc
+              containerPort: 7234
+            - name: health
+              containerPort: 8082
+          env:
+            - name: AGENT_ROLE
+              value: temporal-sandbox-proxy
+            - name: SANDBOX_PROXY_PORT
+              value: "7234"
+            - name: SANDBOX_PROXY_HEALTH_PORT
+              value: "8082"
+            - name: TEMPORAL_UPSTREAM
+              value: temporal.agent-control.svc:7233
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

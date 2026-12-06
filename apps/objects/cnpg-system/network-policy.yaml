@@ -53,6 +53,10 @@ spec:
             k8s:io.kubernetes.pod.namespace: hindsight
             cnpg.io/cluster: cnpg-hindsight
             cnpg.io/podRole: instance
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            cnpg.io/cluster: cnpg-temporal
+            cnpg.io/podRole: instance
       toPorts:
         - ports:
             - port: "5432"

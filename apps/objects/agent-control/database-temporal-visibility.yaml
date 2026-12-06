@@ -1,0 +1,11 @@
+# Dedicated visibility database inside cnpg-temporal (Temporal requires separate temporal and temporal_visibility schemas).
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: temporal-visibility
+spec:
+  name: temporal_visibility
+  owner: temporal
+  cluster:
+    name: cnpg-temporal
+  databaseReclaimPolicy: retain

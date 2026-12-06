@@ -3,11 +3,24 @@ kind: Kustomization
 namespace: agent-control
 resources:
   - namespace.yaml
+  - secret-store.yaml
   - bucket-temporal-backup.yaml
   - bucket-agent-artifacts.yaml
+  - external-secret-s3-creds.yaml
+  - external-secret-github.yaml
+  - external-secret-hindsight.yaml
+  - external-secret-webhook.yaml
+  - secret-mirror-rbac.yaml
+  - database-temporal-visibility.yaml
+  - configmap-temporal.yaml
   - deployment-temporal.yaml
   - deployment-temporal-ui.yaml
+  - deployment-temporal-sandbox-proxy.yaml
+  - deployment-hindsight-broker.yaml
+  - deployment-control-worker.yaml
+  - deployment-agent-gateway.yaml
   - httproute-temporal-ui.yaml
+  - httproute-agent-shadow.yaml
   - cronjob-temporal-reindex.yaml
   - service.yaml
   - network-policy.yaml

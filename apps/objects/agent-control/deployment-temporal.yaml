@@ -1,6 +1,6 @@
 # Tier 1 Core Infrastructure — Temporal server single-pod deployment.
-# Decision D5: AUTO_SETUP=true + NUM_HISTORY_SHARDS=16 for initial bring-up;
-# replace AUTO_SETUP with an explicit schema migration Job before major version upgrades.
+# InitContainer runs idempotent schema setup/update via temporal-sql-tool and renders
+# /run/temporal/config.yaml safely from template without shell escaping hazards.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,6 +22,8 @@ spec:
         app.kubernetes.io/name: temporal
         app.kubernetes.io/component: server
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -33,44 +35,99 @@ spec:
                       - rock5bp
       securityContext:
         runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: temporal-init
+          image: temporalio/admin-tools:1.32.2
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              export SQL_HOST="cnpg-temporal-rw.agent-control.svc"
+              export SQL_PORT="5432"
+              export SQL_PLUGIN="postgres12_pgx"
+              export SQL_USER="$PG_USER"
+              export SQL_PASSWORD="$PG_PASSWORD"
+
+              # Wait for both CNPG databases (temporal + temporal_visibility) to accept schema updates
+              attempt=0
+              until temporal-sql-tool --db "$PG_DB" setup-schema -v 0.0 2>/dev/null || temporal-sql-tool --db "$PG_DB" update-schema -d /etc/temporal/schema/postgresql/v12/temporal/versioned 2>/dev/null; do
+                attempt=$((attempt + 1))
+                if [ "$attempt" -ge 60 ]; then
+                  echo "Timed out waiting for temporal DB" >&2
+                  exit 1
+                fi
+                sleep 3
+              done
+              temporal-sql-tool --db "$PG_DB" update-schema -d /etc/temporal/schema/postgresql/v12/temporal/versioned
+
+              temporal-sql-tool --db temporal_visibility setup-schema -v 0.0 2>/dev/null || true
+              temporal-sql-tool --db temporal_visibility update-schema -d /etc/temporal/schema/postgresql/v12/visibility/versioned
+
+              awk '{
+                gsub(/__PG_DB__/, ENVIRON["PG_DB"]);
+                gsub(/__PG_USER__/, ENVIRON["PG_USER"]);
+                gsub(/__PG_PASSWORD__/, ENVIRON["PG_PASSWORD"]);
+                gsub(/__POD_IP__/, ENVIRON["POD_IP"]);
+                print
+              }' /etc/temporal/tpl/config.yaml.tpl > /run/temporal/config.yaml
+          env:
+            - name: PG_DB
+              valueFrom:
+                secretKeyRef:
+                  name: cnpg-temporal-app
+                  key: dbname
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: cnpg-temporal-app
+                  key: username
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cnpg-temporal-app
+                  key: password
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: template
+              mountPath: /etc/temporal/tpl
+              readOnly: true
+            - name: rendered-config
+              mountPath: /run/temporal
+            - name: tmp
+              mountPath: /tmp
       containers:
         - name: temporal
           image: temporalio/server:1.32.2
+          command:
+            - temporal-server
+            - --config-file
+            - /run/temporal/config.yaml
+            - --allow-no-auth
+            - start
           ports:
             - name: grpc
               containerPort: 7233
             - name: metrics
               containerPort: 9090
-          env:
-            - name: AUTO_SETUP
-              value: "true"
-            - name: NUM_HISTORY_SHARDS
-              value: "16"
-            - name: DB
-              value: postgres12_pgx
-            - name: DB_PORT
-              value: "5432"
-            - name: POSTGRES_SEEDS
-              value: cnpg-temporal-rw.agent-control.svc
-            - name: POSTGRES_DB
-              valueFrom:
-                secretKeyRef:
-                  name: cnpg-temporal-app
-                  key: dbname
-            - name: POSTGRES_USER
-              valueFrom:
-                secretKeyRef:
-                  name: cnpg-temporal-app
-                  key: username
-            - name: POSTGRES_PWD
-              valueFrom:
-                secretKeyRef:
-                  name: cnpg-temporal-app
-                  key: password
-            - name: PROMETHEUS_ENDPOINT
-              value: 0.0.0.0:9090
           resources:
             requests:
               cpu: 250m
@@ -81,14 +138,31 @@ spec:
           livenessProbe:
             tcpSocket:
               port: grpc
-            initialDelaySeconds: 30
+            initialDelaySeconds: 20
             periodSeconds: 15
           readinessProbe:
             tcpSocket:
               port: grpc
-            initialDelaySeconds: 15
+            initialDelaySeconds: 10
             periodSeconds: 10
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: rendered-config
+              mountPath: /run/temporal
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: template
+          configMap:
+            name: temporal-config
+        - name: rendered-config
+          emptyDir:
+            sizeLimit: 8Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

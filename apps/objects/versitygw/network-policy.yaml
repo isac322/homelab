@@ -94,6 +94,10 @@ spec:
             k8s:io.kubernetes.pod.namespace: hindsight
             cnpg.io/cluster: cnpg-hindsight
             cnpg.io/podRole: instance
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-sandbox
       toPorts:
         - ports:
             - port: "7070"
@@ -185,6 +189,10 @@ spec:
             k8s:io.kubernetes.pod.namespace: hindsight
             cnpg.io/cluster: cnpg-hindsight
             cnpg.io/podRole: instance
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-sandbox
       toPorts:
         - ports:
             - port: "7070"

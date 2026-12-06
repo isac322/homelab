@@ -1,0 +1,17 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: agent-platform
+spec:
+  description: Temporal-orchestrated agent platform (haechibot & bulgasaribot)
+  sourceRepos:
+    - https://github.com/isac322/homelab.git
+    - https://cloudnative-pg.github.io/charts/
+  destinations:
+    - namespace: agent-control
+      name: backbone
+    - namespace: agent-sandbox
+      name: backbone
+  clusterResourceWhitelist:
+    - group: '*'
+      kind: '*'

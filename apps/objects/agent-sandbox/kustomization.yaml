@@ -4,4 +4,12 @@ namespace: agent-sandbox
 resources:
   - namespace.yaml
   - pvc.yaml
+  - secret-store.yaml
+  - external-secret-mirror.yaml
+  - external-secret-model-proxy.yaml
+  - deployment-haechibot-worker.yaml
   - network-policy.yaml
+configMapGenerator:
+  - name: agent-model-proxy-config
+    files:
+      - model-proxy/Caddyfile
