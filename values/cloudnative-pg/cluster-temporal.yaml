@@ -84,7 +84,7 @@ backups:
     create: false
     name: temporal-s3-creds
   s3:
-    bucket: bucket-fa380dfb-157e-4196-ba4a-0e10594ff1e2
+    bucket: bucket-8215a88a-b4e7-478e-b60a-58f1483628ab
     region: us-east-1
   scheduledBackups:
     - name: daily-backup
