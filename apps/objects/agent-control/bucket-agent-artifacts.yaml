@@ -1,24 +1,9 @@
 apiVersion: objectstorage.k8s.io/v1alpha1
-kind: Bucket
-metadata:
-  name: agent-platform-artifacts
-spec:
-  bucketClaim:
-    name: agent-platform-artifacts
-    namespace: agent-control
-  bucketClassName: versitygw
-  driverName: versitygw.cosi.dev
-  deletionPolicy: Retain
-  protocols:
-    - S3
----
-apiVersion: objectstorage.k8s.io/v1alpha1
 kind: BucketClaim
 metadata:
   name: agent-platform-artifacts
 spec:
   bucketClassName: versitygw
-  existingBucketName: agent-platform-artifacts
   protocols:
     - S3
 ---

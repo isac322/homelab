@@ -1,24 +1,9 @@
 apiVersion: objectstorage.k8s.io/v1alpha1
-kind: Bucket
-metadata:
-  name: cnpg-temporal-backup-hdd
-spec:
-  bucketClaim:
-    name: cnpg-temporal-backup-hdd
-    namespace: agent-control
-  bucketClassName: versitygw-hdd-cosi-driver
-  driverName: versitygw-hdd.cosi.dev
-  deletionPolicy: Retain
-  protocols:
-    - S3
----
-apiVersion: objectstorage.k8s.io/v1alpha1
 kind: BucketClaim
 metadata:
   name: cnpg-temporal-backup-hdd
 spec:
   bucketClassName: versitygw-hdd-cosi-driver
-  existingBucketName: cnpg-temporal-backup-hdd
   protocols:
     - S3
 ---

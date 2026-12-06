@@ -48,7 +48,10 @@ spec:
             - name: S3_ENDPOINT
               value: http://versitygw.object-storage.svc:7070
             - name: S3_BUCKET
-              value: agent-platform-artifacts
+              valueFrom:
+                secretKeyRef:
+                  name: agent-artifacts-s3-creds
+                  key: S3_BUCKET
             - name: S3_REGION
               value: ap-northeast-2
             - name: S3_ACCESS_KEY_FILE
