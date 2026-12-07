@@ -1,12 +1,23 @@
-model_provider = "agent-platform"
+model_provider = "model-api"
 
-# No credentials live here or inside Codex env: the colocated model-proxy Caddy
-# sidecar injects the Authorization header on loopback 127.0.0.1:8317.
-# Note: [mcp_servers.codegraph] is injected per-run into $CODEX_HOME/config.toml
-# only for `deep` review tier so `fast` reviews avoid cold MCP startup overhead.
-[model_providers.agent-platform]
-name = "Agent Platform model-proxy"
-base_url = "http://127.0.0.1:8317/backend-api/codex"
+# Codex connects directly to the model API using MODEL_API_KEY from process env.
+# managed_config.toml [shell_environment_policy] strips *KEY* from agent shell commands.
+# experimental_realtime_ws_base_url, base_url, and model_catalog_url are injected per-run
+# from MODEL_BASE_URL.
+# [mcp_servers.codegraph] is injected per-run only for `deep` review tier or issue tasks.
+[features]
+standalone_web_search = true
+
+[model_providers.model-api]
+name = "OpenAI"
+env_key = "MODEL_API_KEY"
 wire_api = "responses"
-requires_openai_auth = false
 supports_websockets = true
+supports_standalone_web_search = true
+
+[model_providers.model-api.capabilities]
+external_web_access = true
+remote_compaction = "v2"
+
+[model_providers.model-api.http_headers]
+x-openai-actor-authorization = "1"

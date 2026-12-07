@@ -184,6 +184,79 @@ CODEGRAPH_MCP_TOOLS = "search,callers,callees,impact,node,explore"
 `;
 
 /**
+ * Injects or updates top-level `experimental_realtime_ws_base_url` and `[model_providers.model-api]`
+ * `base_url` / `model_catalog_url` (never leaking into `[model_providers.model-api.*]` subtables)
+ * when `MODEL_BASE_URL` is provided.
+ */
+export function applyModelBaseUrl(baseConfig: string, modelBaseUrl?: string): string {
+  const trimmed = modelBaseUrl?.trim();
+  if (!trimmed) {
+    return baseConfig;
+  }
+  const normalized = trimmed.replace(/\/+$/, '');
+  const realtimeLine = `experimental_realtime_ws_base_url = ${JSON.stringify(`${normalized}/realtime`)}`;
+  const baseUrlLine = `base_url = ${JSON.stringify(normalized)}`;
+  const catalogUrlLine = `model_catalog_url = ${JSON.stringify(`${normalized}/models`)}`;
+
+  const lines = baseConfig.split('\n');
+  const firstTableIdx = lines.findIndex((line) => /^\s*\[/.test(line));
+  const topEndIdx = firstTableIdx === -1 ? lines.length : firstTableIdx;
+  let hasRealtimeUrl = false;
+  let modelProviderIdx = -1;
+  for (let i = 0; i < topEndIdx; i += 1) {
+    const line = lines[i] ?? '';
+    if (/^\s*experimental_realtime_ws_base_url\s*=/.test(line)) {
+      lines[i] = realtimeLine;
+      hasRealtimeUrl = true;
+    } else if (modelProviderIdx === -1 && /^\s*model_provider\s*=/.test(line)) {
+      modelProviderIdx = i;
+    }
+  }
+  if (!hasRealtimeUrl) {
+    lines.splice(modelProviderIdx === -1 ? 0 : modelProviderIdx + 1, 0, realtimeLine);
+  }
+
+  const headerIdx = lines.findIndex((line) =>
+    /^\s*\[model_providers\.model-api\]\s*(?:#.*)?$/.test(line),
+  );
+  if (headerIdx === -1) {
+    const joined = lines.join('\n');
+    const suffix = joined.endsWith('\n') || joined === '' ? '' : '\n';
+    return `${joined}${suffix}\n[model_providers.model-api]\nname = "OpenAI"\n${baseUrlLine}\n${catalogUrlLine}\nenv_key = "MODEL_API_KEY"\nwire_api = "responses"\nsupports_websockets = true\n`;
+  }
+
+  let endIdx = lines.length;
+  for (let i = headerIdx + 1; i < lines.length; i += 1) {
+    if (/^\s*\[/.test(lines[i] ?? '')) {
+      endIdx = i;
+      break;
+    }
+  }
+
+  let hasBaseUrl = false;
+  let hasCatalogUrl = false;
+  for (let i = headerIdx + 1; i < endIdx; i += 1) {
+    const line = lines[i] ?? '';
+    if (/^\s*base_url\s*=/.test(line)) {
+      lines[i] = baseUrlLine;
+      hasBaseUrl = true;
+    } else if (/^\s*model_catalog_url\s*=/.test(line)) {
+      lines[i] = catalogUrlLine;
+      hasCatalogUrl = true;
+    }
+  }
+
+  const inserts: string[] = [];
+  if (!hasBaseUrl) inserts.push(baseUrlLine);
+  if (!hasCatalogUrl) inserts.push(catalogUrlLine);
+  if (inserts.length > 0) {
+    lines.splice(headerIdx + 1, 0, ...inserts);
+  }
+
+  return lines.join('\n');
+}
+
+/**
  * Prepares an ephemeral per-run CODEX_HOME containing system AGENTS.md and config.toml
  * with the checked-out PR worktree explicitly pinned as `trust_level = "untrusted"`.
  * Injects `[mcp_servers.codegraph]` only when requested (`deep` review tier or issue tasks).
@@ -193,6 +266,7 @@ export async function prepareIsolatedCodexHome(params: {
   repoRoot: string;
   etcCodexDir?: string;
   enableCodeGraph?: boolean;
+  modelBaseUrl?: string;
 }): Promise<string> {
   const etcDir = params.etcCodexDir ?? process.env.ETC_CODEX_DIR ?? '/etc/codex';
   await fs.mkdir(params.baseDir, { recursive: true });
@@ -210,11 +284,12 @@ export async function prepareIsolatedCodexHome(params: {
     }
   }
 
+  const configuredBase = applyModelBaseUrl(baseConfig, params.modelBaseUrl);
   const codegraphBlock = params.enableCodeGraph ? CODEGRAPH_MCP_CONFIG_BLOCK : '';
   const trustBlock = `\n[projects.${JSON.stringify(params.repoRoot)}]\ntrust_level = "untrusted"\n`;
   await fs.writeFile(
     path.join(codexHome, 'config.toml'),
-    `${baseConfig}${codegraphBlock}${trustBlock}`,
+    `${configuredBase}${codegraphBlock}${trustBlock}`,
     { mode: 0o600 },
   );
 
@@ -229,6 +304,7 @@ export function buildCodexProcessEnv(params: {
   codexHome: string;
   homeDir: string;
   ghConfigDir?: string;
+  modelApiKey?: string;
 }): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -245,6 +321,10 @@ export function buildCodexProcessEnv(params: {
   };
   if (params.ghConfigDir) {
     env.GH_CONFIG_DIR = params.ghConfigDir;
+  }
+  const trimmedKey = params.modelApiKey?.trim();
+  if (trimmedKey) {
+    env.MODEL_API_KEY = trimmedKey;
   }
   return env;
 }
@@ -354,6 +434,8 @@ export interface RunCodexPrReviewOptions {
   homeDir?: string;
   ghConfigDir?: string;
   etcCodexDir?: string;
+  modelBaseUrl?: string;
+  modelApiKey?: string;
   signal?: AbortSignal;
   onProgress?: (eventType: string) => void;
   codexFactory?: CodexFactory;
@@ -374,12 +456,14 @@ export async function runCodexPrReview(
     repoRoot: options.repoRoot,
     etcCodexDir: options.etcCodexDir,
     enableCodeGraph,
+    modelBaseUrl: options.modelBaseUrl ?? process.env.MODEL_BASE_URL,
   });
 
   const env = buildCodexProcessEnv({
     codexHome,
     homeDir,
     ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
+    modelApiKey: options.modelApiKey ?? process.env.MODEL_API_KEY,
   });
 
   try {
@@ -478,6 +562,8 @@ export interface RunCodexIssueTaskOptions {
   homeDir?: string;
   ghConfigDir?: string;
   etcCodexDir?: string;
+  modelBaseUrl?: string;
+  modelApiKey?: string;
   signal?: AbortSignal;
   onProgress?: (eventType: string) => void;
   codexFactory?: CodexFactory;
@@ -493,12 +579,14 @@ export async function runCodexIssueTask(
     baseDir,
     repoRoot: options.repoRoot,
     etcCodexDir: options.etcCodexDir,
+    modelBaseUrl: options.modelBaseUrl ?? process.env.MODEL_BASE_URL,
   });
 
   const env = buildCodexProcessEnv({
     codexHome,
     homeDir,
     ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
+    modelApiKey: options.modelApiKey ?? process.env.MODEL_API_KEY,
   });
 
   try {

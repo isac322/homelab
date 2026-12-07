@@ -228,14 +228,8 @@ If verification fails, delete the issuer CNAME and re-add the hostname to the
 Worker's Domains; the Worker script is untouched until step 5. Keep both TLS
 thumbprints until the cutover passes.
 
-The model gateway retains account-wide Workers Scripts Write and zone-scoped
-Workers Routes Write for the script and its custom domain. Cloudflare's
-[per-Worker roles](https://developers.cloudflare.com/workers/authorization/workers/#limitations)
-do not support Worker creation or Custom Domains. The token can still modify
-other Workers in the account and routes in the managed zone, but it has no
-DNS Write grant. The issuer's DNS-only CNAME stays off the Worker proxy.
-Any principal with DNS Write on the issuer's zone remains trusted for DNS
-integrity.
+The issuer's DNS-only CNAME stays off Cloudflare Workers. Any principal with DNS
+Write on the issuer's zone remains trusted for DNS integrity.
 
 To rotate the K3s signing key, apply the updated public JWKS from
 `kubectl get --raw /openid/v1/jwks` through this bootstrap. Keep the old public

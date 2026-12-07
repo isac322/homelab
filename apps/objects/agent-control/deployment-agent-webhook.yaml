@@ -1,5 +1,5 @@
 # Tier 3 Webhook Receiver — stateless @octokit/webhooks handler for GitHub events.
-# Holds only the HMAC webhook secret (`agent-gateway-webhook`) and Temporal client access
+# Holds only the HMAC webhook secret (`agent-webhook-secret`) and Temporal client access
 # (zero GitHub tokens, zero S3 credentials).
 apiVersion: apps/v1
 kind: Deployment
@@ -87,7 +87,7 @@ spec:
       volumes:
         - name: webhook-secret
           secret:
-            secretName: agent-gateway-webhook
+            secretName: agent-webhook-secret
             defaultMode: 0440
         - name: tmp
           emptyDir:

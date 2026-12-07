@@ -5,6 +5,7 @@ import type { ThreadEvent } from '@openai/codex-sdk';
 import { describe, expect, it } from 'vitest';
 import type { RepoProfile } from '../src/config/profiles.js';
 import {
+  applyModelBaseUrl,
   buildCodexProcessEnv,
   CODEX_PR_REVIEW_OUTPUT_SCHEMA,
   prepareIsolatedCodexHome,
@@ -16,8 +17,30 @@ const testProfile: RepoProfile = {
   projectOwner: 'isac322',
 };
 
+const sampleModelApiConfig = [
+  'model_provider = "model-api"',
+  '',
+  '[features]',
+  'standalone_web_search = true',
+  '',
+  '[model_providers.model-api]',
+  'name = "OpenAI"',
+  'env_key = "MODEL_API_KEY"',
+  'wire_api = "responses"',
+  'supports_websockets = true',
+  'supports_standalone_web_search = true',
+  '',
+  '[model_providers.model-api.capabilities]',
+  'external_web_access = true',
+  'remote_compaction = "v2"',
+  '',
+  '[model_providers.model-api.http_headers]',
+  'x-openai-actor-authorization = "1"',
+  '',
+].join('\n');
+
 describe('codex-runner isolation, env filtering, structured memory, and streamed execution', () => {
-  it('prepares isolated CODEX_HOME marking the PR worktree untrusted', async () => {
+  it('prepares isolated CODEX_HOME with top-level realtime URL and [model_providers.model-api] endpoints', async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-prep-'));
     const etcDir = path.join(tmpRoot, 'etc-codex');
     const workDir = path.join(tmpRoot, 'work');
@@ -25,7 +48,9 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
     await fs.mkdir(etcDir, { recursive: true });
     await fs.mkdir(repoRoot, { recursive: true });
     await fs.writeFile(path.join(etcDir, 'AGENTS.md'), '# Global Instructions\n');
-    await fs.writeFile(path.join(etcDir, 'config.toml'), 'model_provider = "agent-platform"\n');
+    await fs.writeFile(path.join(etcDir, 'config.toml'), sampleModelApiConfig);
+
+    const modelBaseUrl = 'https://model-api.example.invalid/openai/backend-api/codex';
 
     try {
       const fastHome = await prepareIsolatedCodexHome({
@@ -33,13 +58,33 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
         repoRoot,
         etcCodexDir: etcDir,
         enableCodeGraph: false,
+        modelBaseUrl: `${modelBaseUrl}/`,
       });
 
       const agentsMd = await fs.readFile(path.join(fastHome, 'AGENTS.md'), 'utf8');
       const fastConfigToml = await fs.readFile(path.join(fastHome, 'config.toml'), 'utf8');
 
       expect(agentsMd).toBe('# Global Instructions\n');
-      expect(fastConfigToml).toContain('model_provider = "agent-platform"');
+      expect(fastConfigToml).toContain('model_provider = "model-api"');
+      expect(fastConfigToml).toContain(`experimental_realtime_ws_base_url = "${modelBaseUrl}/realtime"`);
+      expect(fastConfigToml).toContain(`base_url = "${modelBaseUrl}"`);
+      expect(fastConfigToml).toContain(`model_catalog_url = "${modelBaseUrl}/models"`);
+
+      const realtimeIdx = fastConfigToml.indexOf(`experimental_realtime_ws_base_url = "${modelBaseUrl}/realtime"`);
+      const featuresIdx = fastConfigToml.indexOf('[features]');
+      const providerIdx = fastConfigToml.indexOf('[model_providers.model-api]');
+      const baseUrlIdx = fastConfigToml.indexOf(`base_url = "${modelBaseUrl}"`);
+      const catalogIdx = fastConfigToml.indexOf(`model_catalog_url = "${modelBaseUrl}/models"`);
+      const capabilitiesIdx = fastConfigToml.indexOf('[model_providers.model-api.capabilities]');
+      const headersIdx = fastConfigToml.indexOf('[model_providers.model-api.http_headers]');
+
+      expect(realtimeIdx).toBeGreaterThanOrEqual(0);
+      expect(realtimeIdx).toBeLessThan(featuresIdx);
+      expect(baseUrlIdx).toBeGreaterThan(providerIdx);
+      expect(catalogIdx).toBeGreaterThan(providerIdx);
+      expect(baseUrlIdx).toBeLessThan(capabilitiesIdx);
+      expect(catalogIdx).toBeLessThan(capabilitiesIdx);
+      expect(capabilitiesIdx).toBeLessThan(headersIdx);
       expect(fastConfigToml).toContain(`[projects.${JSON.stringify(repoRoot)}]`);
       expect(fastConfigToml).toContain('trust_level = "untrusted"');
       expect(fastConfigToml).not.toContain('[mcp_servers.codegraph]');
@@ -49,10 +94,17 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
         repoRoot,
         etcCodexDir: etcDir,
         enableCodeGraph: true,
+        modelBaseUrl,
       });
       const deepConfigToml = await fs.readFile(path.join(deepHome, 'config.toml'), 'utf8');
       expect(deepConfigToml).toContain('[mcp_servers.codegraph]');
       expect(deepConfigToml).toContain('CODEGRAPH_MCP_TOOLS');
+
+      const minimal = applyModelBaseUrl('model_provider = "model-api"\n', `${modelBaseUrl}/`);
+      expect(minimal).toContain(`experimental_realtime_ws_base_url = "${modelBaseUrl}/realtime"`);
+      expect(minimal).toContain('[model_providers.model-api]');
+      expect(minimal).toContain(`base_url = "${modelBaseUrl}"`);
+      expect(minimal).toContain(`model_catalog_url = "${modelBaseUrl}/models"`);
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
@@ -62,24 +114,39 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
     const oldOpenAi = process.env.OPENAI_API_KEY;
     const oldAws = process.env.AWS_SECRET_ACCESS_KEY;
     const oldGh = process.env.GITHUB_TOKEN;
+    const oldModelApi = process.env.MODEL_API_KEY;
     process.env.OPENAI_API_KEY = 'sk-secret-do-not-leak';
     process.env.AWS_SECRET_ACCESS_KEY = 'aws-secret-do-not-leak';
     process.env.GITHUB_TOKEN = 'ghp-secret-do-not-leak';
+    process.env.MODEL_API_KEY = 'parent-model-key-should-not-auto-leak';
 
     try {
-      const env = buildCodexProcessEnv({
+      const envWithoutKey = buildCodexProcessEnv({
         codexHome: '/workspace/run-1/codex-home',
         homeDir: '/workspace/home',
         ghConfigDir: '/run/agent-platform/github',
       });
 
-      expect(env.CODEX_HOME).toBe('/workspace/run-1/codex-home');
-      expect(env.HOME).toBe('/workspace/home');
-      expect(env.GH_CONFIG_DIR).toBe('/run/agent-platform/github');
-      expect(env.OPENAI_API_KEY).toBeUndefined();
-      expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
-      expect(env.GITHUB_TOKEN).toBeUndefined();
-      expect(JSON.stringify(env)).not.toContain('secret-do-not-leak');
+      expect(envWithoutKey.CODEX_HOME).toBe('/workspace/run-1/codex-home');
+      expect(envWithoutKey.HOME).toBe('/workspace/home');
+      expect(envWithoutKey.GH_CONFIG_DIR).toBe('/run/agent-platform/github');
+      expect(envWithoutKey.MODEL_API_KEY).toBeUndefined();
+      expect(envWithoutKey.OPENAI_API_KEY).toBeUndefined();
+      expect(envWithoutKey.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+      expect(envWithoutKey.GITHUB_TOKEN).toBeUndefined();
+      expect(JSON.stringify(envWithoutKey)).not.toContain('secret-do-not-leak');
+
+      const envWithKey = buildCodexProcessEnv({
+        codexHome: '/workspace/run-1/codex-home',
+        homeDir: '/workspace/home',
+        ghConfigDir: '/run/agent-platform/github',
+        modelApiKey: 'explicit-model-api-key',
+      });
+
+      expect(envWithKey.MODEL_API_KEY).toBe('explicit-model-api-key');
+      expect(envWithKey.OPENAI_API_KEY).toBeUndefined();
+      expect(envWithKey.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+      expect(envWithKey.GITHUB_TOKEN).toBeUndefined();
     } finally {
       if (oldOpenAi === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = oldOpenAi;
@@ -87,6 +154,8 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       else process.env.AWS_SECRET_ACCESS_KEY = oldAws;
       if (oldGh === undefined) delete process.env.GITHUB_TOKEN;
       else process.env.GITHUB_TOKEN = oldGh;
+      if (oldModelApi === undefined) delete process.env.MODEL_API_KEY;
+      else process.env.MODEL_API_KEY = oldModelApi;
     }
   });
 
@@ -97,7 +166,7 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
     await fs.mkdir(etcDir, { recursive: true });
     await fs.mkdir(repoRoot, { recursive: true });
     await fs.writeFile(path.join(etcDir, 'AGENTS.md'), '# Agents');
-    await fs.writeFile(path.join(etcDir, 'config.toml'), 'model_provider = "agent-platform"\n');
+    await fs.writeFile(path.join(etcDir, 'config.toml'), sampleModelApiConfig);
 
     let capturedCodexHome = '';
     let capturedWorkingDir = '';
