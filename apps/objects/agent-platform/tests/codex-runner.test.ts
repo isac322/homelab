@@ -420,6 +420,93 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
         const persistedCfg = await fs.readFile(path.join(persistentCodexHome, 'config.toml'), 'utf8');
         expect(persistedCfg).toContain('[mcp_servers.codegraph]');
         expect(persistedCfg).toContain('service_tier = "fast"');
+
+        // Cumulative ~1.2M input_tokens across triage still resumes; >=4M starts fresh
+        const makeResultGen = (tid: string, text: string) =>
+          (async function* (): AsyncGenerator<ThreadEvent> {
+            yield { type: 'thread.started', thread_id: tid };
+            yield { type: 'item.completed', item: { id: 'm', type: 'agent_message', text } };
+            yield {
+              type: 'turn.completed',
+              usage: { input_tokens: 100, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 },
+            };
+          })();
+        const implJson = JSON.stringify({
+          status: 'ready',
+          pr: { title: 'fix', body: 'Fixes #1' },
+          issue_comment: null,
+          questions: [],
+          summary: 'done',
+          blockers: [],
+          local_checks: [{ command: 'go test ./...', exit_code: 0 }],
+          visual_evidence_manifest: null,
+        });
+
+        let sawResumeAt12M = false;
+        const r1 = await runBulgasariCodexTask({
+          runId: 'r-12m',
+          repo: 'isac322/cc-lb',
+          issueNumber: 1,
+          defaultBranch: 'master',
+          mode: 'implement',
+          title: 't',
+          body: 'b',
+          actor: 'isac322',
+          actorTrusted: true,
+          profile: { repo: 'isac322/cc-lb', projectOwner: 'isac322', visualPaths: [] },
+          repoRoot,
+          persistentCodexHome,
+          resumeThreadId: 'th-prev',
+          priorTurnCount: 1,
+          priorLastInputTokens: 1_200_000,
+          etcCodexDir: etcDir,
+          modelBaseUrl: 'https://api.example.invalid/openai/backend-api/codex',
+          modelApiKey: 'test-key',
+          codexFactory: () => ({
+            resumeThread() {
+              sawResumeAt12M = true;
+              return { async runStreamed() { return { events: makeResultGen('th-prev', implJson) }; } } as never;
+            },
+            startThread() {
+              throw new Error('should not start fresh at 1.2M cumulative tokens');
+            },
+          }),
+        });
+        expect(sawResumeAt12M).toBe(true);
+        expect(r1.resumed).toBe(true);
+
+        let sawFreshAt5M = false;
+        const r2 = await runBulgasariCodexTask({
+          runId: 'r-5m',
+          repo: 'isac322/cc-lb',
+          issueNumber: 1,
+          defaultBranch: 'master',
+          mode: 'implement',
+          title: 't',
+          body: 'b',
+          actor: 'isac322',
+          actorTrusted: true,
+          profile: { repo: 'isac322/cc-lb', projectOwner: 'isac322', visualPaths: [] },
+          repoRoot,
+          persistentCodexHome,
+          resumeThreadId: 'th-prev',
+          priorTurnCount: 1,
+          priorLastInputTokens: 5_000_000,
+          etcCodexDir: etcDir,
+          modelBaseUrl: 'https://api.example.invalid/openai/backend-api/codex',
+          modelApiKey: 'test-key',
+          codexFactory: () => ({
+            resumeThread() {
+              throw new Error('should not resume at 5M cumulative tokens');
+            },
+            startThread() {
+              sawFreshAt5M = true;
+              return { async runStreamed() { return { events: makeResultGen('th-new', implJson) }; } } as never;
+            },
+          }),
+        });
+        expect(sawFreshAt5M).toBe(true);
+        expect(r2.resumed).toBe(false);
       } finally {
         if (origDockerHost === undefined) delete process.env.DOCKER_HOST;
         else process.env.DOCKER_HOST = origDockerHost;

@@ -84,6 +84,7 @@ export async function runHardenedGit(params: {
   extraEnv?: Record<string, string>;
   stdinText?: string;
   timeoutMs?: number;
+  allowFileProtocol?: boolean;
 }): Promise<{ code: number; stdout: string; stderr: string }> {
   const args = [
     '-c',
@@ -93,7 +94,7 @@ export async function runHardenedGit(params: {
     '-c',
     'credential.helper=',
     '-c',
-    'protocol.file.allow=never',
+    params.allowFileProtocol ? 'protocol.file.allow=always' : 'protocol.file.allow=never',
     '-c',
     'transfer.fsckObjects=true',
     '-c',
@@ -584,8 +585,9 @@ export async function pushBundleAndUpsertPullRequest(params: {
           'fetch',
           '--quiet',
           params.bundleFilePath,
-          `refs/heads/${params.branchName}:refs/heads/${params.branchName}`,
+          `+refs/heads/${params.branchName}:refs/heads/${params.branchName}`,
         ],
+        allowFileProtocol: true,
       });
       if (unbundleRes.code !== 0) {
         throw new Error(`git bundle fetch failed: ${unbundleRes.stderr}`);
@@ -628,18 +630,24 @@ export async function pushBundleAndUpsertPullRequest(params: {
         extraForbiddenPrefixes: params.extraForbiddenSecretValues,
       });
 
+      const pushArgs = [
+        '--git-dir',
+        mirrorDir,
+        'push',
+        '--quiet',
+        '--porcelain',
+        '--no-verify',
+      ];
+      if (currentRemoteSha) {
+        pushArgs.push(`--force-with-lease=refs/heads/${params.branchName}:${currentRemoteSha}`);
+      }
+      pushArgs.push(
+        '--',
+        `https://github.com/${params.repo}.git`,
+        `${params.expectedHeadSha}:refs/heads/${params.branchName}`,
+      );
       const pushRes = await runHardenedGit({
-        args: [
-          '--git-dir',
-          mirrorDir,
-          'push',
-          '--quiet',
-          '--porcelain',
-          '--no-verify',
-          '--',
-          `https://github.com/${params.repo}.git`,
-          `${params.expectedHeadSha}:refs/heads/${params.branchName}`,
-        ],
+        args: pushArgs,
         token: params.token,
         timeoutMs: 180_000,
       });
