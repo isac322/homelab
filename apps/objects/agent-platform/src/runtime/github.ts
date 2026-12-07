@@ -4,7 +4,6 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { DependencyUpdate } from '../context-pack/classifier.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -52,7 +51,6 @@ export interface PullRequestSummary {
 export interface PullRequestSnapshot extends PullRequestSummary {
   changedFiles: string[];
   unifiedDiff: string;
-  dependabotUpdates: DependencyUpdate[];
 }
 
 export interface LegacyReviewSummary {
@@ -67,22 +65,6 @@ export interface LegacyReviewSummary {
 export function isBotLogin(login: string): boolean {
   const lower = login.toLowerCase();
   return lower.endsWith('[bot]') || lower === 'dependabot' || lower === 'bulgasaribot' || lower === 'haechibot';
-}
-
-export function parseDependabotTitle(title: string): DependencyUpdate[] {
-  // Matches typical Dependabot titles like: "Bump sqlx from 0.8.2 to 0.8.6" or "build(deps): bump foo from 1.0.0 to 2.0.0"
-  const match = /\bbump\s+([^\s]+)\s+from\s+([^\s]+)\s+to\s+([^\s]+)/i.exec(title);
-  if (!match || !match[1]) {
-    return [];
-  }
-  return [
-    {
-      name: match[1],
-      fromVersion: match[2],
-      toVersion: match[3],
-      updateType: 'unknown',
-    },
-  ];
 }
 
 export const OPEN_PULLS_PAGE_SIZE = 100;
@@ -201,7 +183,6 @@ export async function getPullRequestSnapshot(
     htmlUrl: pr.html_url,
     changedFiles: files.map((f) => f.filename),
     unifiedDiff,
-    dependabotUpdates: isDependabot ? parseDependabotTitle(pr.title) : [],
   };
 }
 
@@ -252,6 +233,7 @@ export async function checkoutPrWorktree(options: {
   repo: string;
   baseSha: string;
   headSha: string;
+  baseRef?: string;
   token: string;
   workspaceBaseDir?: string;
 }): Promise<CheckedOutWorktree> {
@@ -289,9 +271,16 @@ export async function checkoutPrWorktree(options: {
     );
     await execFileAsync(
       'git',
-      ['fetch', '-q', '--depth', '20', 'origin', options.baseSha, options.headSha],
+      ['fetch', '-q', '--depth', '50', 'origin', options.baseSha, options.headSha],
       { cwd: repoRoot, env: gitEnv },
     );
+    if (options.baseRef) {
+      await execFileAsync(
+        'git',
+        ['update-ref', `refs/remotes/origin/${options.baseRef}`, options.baseSha],
+        { cwd: repoRoot, env: gitEnv },
+      );
+    }
     await execFileAsync('git', ['checkout', '-q', '--detach', options.headSha], {
       cwd: repoRoot,
       env: gitEnv,

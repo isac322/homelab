@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateReviewVerdict, type ReviewFinding } from '../src/context-pack/r2-policy.js';
+import {
+  evaluateReviewVerdict,
+  isCleanMergeOrRebaseCarryover,
+  type ReviewFinding,
+} from '../src/context-pack/r2-policy.js';
 
 function makeFinding(overrides: Partial<ReviewFinding> = {}): ReviewFinding {
   return {
@@ -53,5 +57,11 @@ describe('D6 Option A R2+ Policy', () => {
     expect(verdict.blockingFindings).toHaveLength(1);
     expect(verdict.escalateToOwner).toBe(true);
     expect(verdict.escalationMention).toBe('@isac322');
+  });
+
+  it('detects clean merge/rebase carryover when sorted patch-id sets match', () => {
+    expect(isCleanMergeOrRebaseCarryover(['p1', 'p2'], ['p2', 'p1'])).toBe(true);
+    expect(isCleanMergeOrRebaseCarryover(['p1', 'p2'], ['p1', 'p3'])).toBe(false);
+    expect(isCleanMergeOrRebaseCarryover([], [])).toBe(false);
   });
 });

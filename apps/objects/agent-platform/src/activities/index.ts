@@ -2,29 +2,27 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Context } from '@temporalio/activity';
-import { resolveModelPolicy, type ModelScope } from '../config/models.js';
+import { resolveModelPolicy } from '../config/models.js';
 import { loadRepoProfile } from '../config/profiles.js';
-import { buildContextPack } from '../context-pack/builder.js';
 import {
-  classifyDependabotPr,
-  classifyPrChangeKind,
+  evaluateReviewVerdict,
   isCleanMergeOrRebaseCarryover,
-  isDependencyFile,
-} from '../context-pack/classifier.js';
-import { evaluateReviewVerdict } from '../context-pack/r2-policy.js';
-import { SandboxAgentAdapter, type CodingAgentAdapter } from '../harness/bulgasari-adapter.js';
-import { deduplicateFindings, runReviewLens, type LensOutput, type ReviewLensId } from '../harness/lens-runner.js';
-import type { IssueTaskMode, CodingRunResult } from '../harness/bulgasari-adapter.js';
+} from '../context-pack/r2-policy.js';
+import {
+  runCodexIssueTask,
+  runCodexPrReview,
+  type CodingRunResult,
+  type IssueTaskMode,
+} from '../harness/codex-runner.js';
 import type {
   BundleHandoffResult,
-  ContextPackHandle,
+  CodexReviewActivityInput,
+  CodexReviewActivityOutput,
   HindsightRetainInput,
   PreflightResult,
   PublishPrInput,
   PublishReviewInput,
-  SynthesizeChallengeInput,
 } from '../workflows/types.js';
-import type { EvaluatedReviewVerdict } from '../context-pack/r2-policy.js';
 
 export interface HaechiActivities {
   preflightPrActivity(input: {
@@ -36,31 +34,10 @@ export interface HaechiActivities {
     previousPatchIds?: string[];
     currentPatchIds?: string[];
     changedFiles?: string[];
+    baseRef?: string;
   }): Promise<PreflightResult>;
 
-  buildContextPackActivity(input: {
-    repo: string;
-    prNumber: number;
-    baseSha: string;
-    headSha: string;
-    repoRoot: string;
-    unifiedDiff: string;
-    s3BaseUri?: string;
-  }): Promise<ContextPackHandle>;
-
-  runReviewLensActivity(input: {
-    repo: string;
-    prNumber: number;
-    round: number;
-    lens: ReviewLensId;
-    scope: ModelScope;
-    repoRoot: string;
-    contextPackHandle: ContextPackHandle;
-  }): Promise<LensOutput>;
-
-  synthesizeAndChallengeActivity(
-    input: SynthesizeChallengeInput,
-  ): Promise<EvaluatedReviewVerdict>;
+  runCodexReviewActivity(input: CodexReviewActivityInput): Promise<CodexReviewActivityOutput>;
 
   publishReviewActivity(
     input: PublishReviewInput,
@@ -100,14 +77,13 @@ export interface BulgasariActivities {
 export interface DefaultActivitiesOptions {
   profilesDir: string;
   contractsDir: string;
-  codingAdapter?: CodingAgentAdapter;
 }
 
 function safeHeartbeat(details: unknown): void {
   try {
     Context.current().heartbeat(details);
   } catch {
-    // Allow direct execution outside Temporal Activity runtime during local unit tests or CLI benchmarks.
+    // Allow direct execution outside Temporal Activity runtime during local unit tests.
   }
 }
 
@@ -118,116 +94,35 @@ export function createDefaultHaechiActivities(options: DefaultActivitiesOptions)
       const changedFiles = input.changedFiles ?? [];
       const prevPatchIds = input.previousPatchIds ?? [];
       const currPatchIds = input.currentPatchIds ?? [];
+      const baseRef = input.baseRef ?? profile.defaultBranch;
 
       if (isCleanMergeOrRebaseCarryover(prevPatchIds, currPatchIds)) {
         return {
           shouldReview: false,
           skipReason: 'clean_carryover',
           carryoverApproved: true,
-          isDependabot: input.isDependabot,
-          changeKind: classifyPrChangeKind(changedFiles),
-          lenses: [],
-          modelScope: 'docs_convention_p3',
           projectOwner: profile.projectOwner,
+          baseRef,
           changedFiles,
           currentPatchIds: currPatchIds,
         };
       }
-
-      if (input.isDependabot) {
-        const depClass = classifyDependabotPr(
-          {
-            isDependabot: true,
-            changedFiles,
-            hasCodeChanges: changedFiles.some((f) => !isDependencyFile(f)),
-            updates: [],
-          },
-          profile,
-        );
-        if (depClass.tier === 'D0') {
-          return {
-            shouldReview: false,
-            skipReason: 'dependabot_d0',
-            carryoverApproved: true,
-            isDependabot: true,
-            dependabotTier: 'D0',
-            changeKind: 'code',
-            lenses: [],
-            modelScope: 'dependabot_d1',
-            projectOwner: profile.projectOwner,
-            changedFiles,
-            currentPatchIds: currPatchIds,
-          };
-        }
-        return {
-          shouldReview: true,
-          isDependabot: true,
-          dependabotTier: depClass.tier,
-          changeKind: 'code',
-          lenses: depClass.tier === 'D1' ? ['correctness', 'security'] : ['correctness', 'security', 'test_audit'],
-          modelScope: depClass.modelScope ?? 'dependabot_d2',
-          projectOwner: profile.projectOwner,
-          changedFiles,
-          currentPatchIds: currPatchIds,
-        };
-      }
-
-      const changeKind = classifyPrChangeKind(changedFiles);
-      const isDocsOnly = changeKind === 'docs_prose';
 
       return {
         shouldReview: true,
-        isDependabot: false,
-        changeKind,
-        lenses: isDocsOnly
-          ? ['docs_convention']
-          : ['correctness', 'concurrency', 'security', 'test_audit'],
-        modelScope: isDocsOnly ? 'docs_convention_p3' : 'core_review',
         projectOwner: profile.projectOwner,
+        baseRef,
         changedFiles,
         currentPatchIds: currPatchIds,
       };
     },
 
-    async buildContextPackActivity(input) {
+    async runCodexReviewActivity(input) {
+      safeHeartbeat({ stage: 'starting', prNumber: input.prNumber });
       const profile = await loadRepoProfile(input.repo, options.profilesDir);
-      const pack = await buildContextPack({
-        repoRoot: input.repoRoot,
-        profile,
-        prNumber: input.prNumber,
-        baseSha: input.baseSha,
-        headSha: input.headSha,
-        unifiedDiff: input.unifiedDiff,
-        s3SpilloverBaseUri: input.s3BaseUri,
-      });
-
-      if (pack.spilloverRequired && pack.artifactRef) {
-        return {
-          spilloverRef: pack.artifactRef,
-          sha256: pack.sha256,
-          bytes: pack.totalBytes,
-        };
-      }
-
-      return {
-        inlinePack: pack,
-        sha256: pack.sha256,
-        bytes: pack.totalBytes,
-      };
-    },
-
-    async runReviewLensActivity(input) {
-      safeHeartbeat({ lens: input.lens, stage: 'starting' });
-      const profile = await loadRepoProfile(input.repo, options.profilesDir);
-      const coreContract = await fs.readFile(
-        path.join(options.contractsDir, 'haechibot-core.md'),
-        'utf8',
-      );
-      if (!input.contextPackHandle.inlinePack) {
-        throw new Error(
-          `Context Pack spilled to S3 (${input.contextPackHandle.spilloverRef?.uri ?? 'unknown'}); attach S3 hydration before live run.`,
-        );
-      }
+      const coreContract = await fs
+        .readFile(path.join(options.contractsDir, 'haechibot-core.md'), 'utf8')
+        .catch(() => '');
 
       let abortSignal: AbortSignal | undefined;
       try {
@@ -236,38 +131,36 @@ export function createDefaultHaechiActivities(options: DefaultActivitiesOptions)
         abortSignal = undefined;
       }
 
-      const output = await runReviewLens({
-        lens: input.lens,
-        scope: input.scope,
-        coreContract,
-        profile,
-        contextPack: input.contextPackHandle.inlinePack,
-        toolsContext: {
-          repoRoot: input.repoRoot,
-          hindsightBank: profile.hindsightBank,
-          botTag: 'bot:haechi',
-        },
+      const codexOutput = await runCodexPrReview({
+        repo: input.repo,
+        prNumber: input.prNumber,
+        baseRef: input.baseRef,
+        baseSha: input.baseSha,
+        headSha: input.headSha,
         round: input.round,
+        profile,
+        repoRoot: process.cwd(),
+        coreContract,
         signal: abortSignal,
+        onProgress: (eventType) => safeHeartbeat({ stage: 'codex', eventType }),
       });
 
-      safeHeartbeat({ lens: input.lens, stage: 'completed', findings: output.findings.length });
-      return output;
-    },
-
-    async synthesizeAndChallengeActivity(input) {
-      const merged = deduplicateFindings(input.lensOutputs);
-      return evaluateReviewVerdict({
+      const verdict = evaluateReviewVerdict({
         round: input.round,
         isBotAuthor: input.isBotAuthor,
         projectOwner: input.projectOwner,
-        findings: merged,
+        findings: codexOutput.findings,
       });
+
+      return {
+        verdict,
+        summary: codexOutput.summary,
+        modelSummary: 'codex (gpt-6.2-sol high)',
+      };
     },
 
     async publishReviewActivity(input) {
       safeHeartbeat({ idempotencyKey: input.idempotencyKey, prNumber: input.prNumber });
-      // Concrete GitHub REST/GraphQL client will live in github-publisher; Phase 0 returns deterministic ack.
       return {
         reviewId: `dryrun-${input.idempotencyKey}`,
         status: `published:${input.verdict.event}`,
@@ -276,7 +169,6 @@ export function createDefaultHaechiActivities(options: DefaultActivitiesOptions)
 
     async retainHindsightActivity(input) {
       const policy = resolveModelPolicy('post_retain');
-      // Async post-retain summary uses gpt-6-luna; Phase 0 verifies contract & model routing.
       return {
         retained: input.summary.trim().length > 0,
         model: policy.model,
@@ -286,16 +178,14 @@ export function createDefaultHaechiActivities(options: DefaultActivitiesOptions)
 }
 
 export function createDefaultBulgasariActivities(options: DefaultActivitiesOptions): BulgasariActivities {
-  const adapter = options.codingAdapter ?? new SandboxAgentAdapter();
-
   return {
     async runCodingTaskActivity(input) {
       safeHeartbeat({ issueNumber: input.issueNumber, mode: input.mode });
       const profile = await loadRepoProfile(input.repo, options.profilesDir);
-      const coreContract = await fs.readFile(
-        path.join(options.contractsDir, 'bulgasaribot-core.md'),
-        'utf8',
-      );
+      const coreContract = await fs
+        .readFile(path.join(options.contractsDir, 'bulgasaribot-core.md'), 'utf8')
+        .catch(() => '');
+
       let abortSignal: AbortSignal | undefined;
       try {
         abortSignal = Context.current().cancellationSignal;
@@ -303,20 +193,16 @@ export function createDefaultBulgasariActivities(options: DefaultActivitiesOptio
         abortSignal = undefined;
       }
 
-      return adapter.runTask({
+      return runCodexIssueTask({
         issueNumber: input.issueNumber,
         title: input.title,
         body: input.body,
         mode: input.mode,
         profile,
-        coreContract,
         repoRoot: input.repoRoot,
-        toolsContext: {
-          repoRoot: input.repoRoot,
-          hindsightBank: profile.hindsightBank,
-          botTag: 'bot:bulgasari',
-        },
+        coreContract,
         signal: abortSignal,
+        onProgress: (eventType) => safeHeartbeat({ stage: 'codex', eventType }),
       });
     },
 

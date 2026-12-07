@@ -7,8 +7,9 @@ on:
       - master
     paths:
       - apps/objects/agent-platform/**
+      - apps/objects/issue-agent/profile/skills/**
+      - apps/objects/.dockerignore
       - '!apps/objects/agent-platform/tests/**'
-      - '!apps/objects/agent-platform/fixtures/**'
       - '!apps/objects/agent-platform/README.md'
       - .github/workflows/agent-platform.yaml
 
@@ -46,13 +47,14 @@ jobs:
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --tag "${IMAGE}:${TAG}" \
-            apps/objects/agent-platform
+            -f apps/objects/agent-platform/Dockerfile \
+            apps/objects
 
       - name: Smoke test
         run: |
           set -euo pipefail
-          docker run --rm --user 1000:1000 --entrypoint node "${IMAGE}:${TAG}" -e "console.log('ok')"
-          docker run --rm --user 1000:1000 --entrypoint sh "${IMAGE}:${TAG}" -c "git --version && rg --version && test -f /app/dist/workflow-bundle.js"
+          docker run --rm --user 1000:1000 --entrypoint node "${IMAGE}:${TAG}" -e "import('@openai/codex-sdk').then(m => { new m.Codex(); console.log('codex-sdk ok'); })"
+          docker run --rm --user 1000:1000 --entrypoint sh "${IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && test -f /etc/codex/skills/isac-pr-review/SKILL.md && test -f /app/dist/workflow-bundle.js"
 
       - name: Publish image
         run: |

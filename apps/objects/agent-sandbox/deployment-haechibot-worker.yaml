@@ -1,6 +1,6 @@
 # Phase 1 Shadow Mode haechibot-worker pinned to macmini with node-local emptyDir (43Gi)
 # per homelab#385, colocated with loopback-only model-proxy Caddy sidecar.
-# Connects solely via temporal-sandbox-proxy (:7234) and hindsight-broker (:8081).
+# Runs native Codex CLI via temporal-sandbox-proxy (:7234) only.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -124,32 +124,25 @@ spec:
             - name: SANDBOX_TASK_QUEUE
               value: haechi-sandbox
             - name: MAX_CONCURRENT_ACTIVITIES
-              value: "4"
+              value: "2"
             - name: AGENT_WORKSPACE_DIR
               value: /workspace
-            - name: MODEL_PROXY_BASE_URL
-              value: http://127.0.0.1:8317/v1
-            - name: MODEL_PROXY_API_KEY
-              value: proxy-managed
-            - name: S3_ENDPOINT
-              value: http://versitygw.object-storage.svc:7070
-            - name: S3_BUCKET
-              valueFrom:
-                secretKeyRef:
-                  name: agent-artifacts-s3-creds
-                  key: S3_BUCKET
-            - name: S3_REGION
-              value: us-east-1
-            - name: S3_ACCESS_KEY_FILE
-              value: /run/agent-platform/s3/ACCESS_KEY_ID
-            - name: S3_SECRET_KEY_FILE
-              value: /run/agent-platform/s3/ACCESS_SECRET_KEY
+            - name: HOME
+              value: /workspace/home
+            - name: CODEX_HOME
+              value: /workspace/codex-home
             - name: GITHUB_TOKEN_FILE
               value: /run/agent-platform/github/token
-            - name: HINDSIGHT_BROKER_URL
-              value: http://hindsight-broker.agent-control.svc:8081
-            - name: HINDSIGHT_BROKER_AUTH_FILE
-              value: /run/agent-platform/hindsight/broker-token
+            - name: GH_CONFIG_DIR
+              value: /run/agent-platform/github
+            - name: GH_PROMPT_DISABLED
+              value: "1"
+            - name: GH_NO_UPDATE_NOTIFIER
+              value: "1"
+            - name: GIT_TERMINAL_PROMPT
+              value: "0"
+            - name: CODEGRAPH_NO_DOWNLOAD
+              value: "1"
           readinessProbe:
             httpGet:
               path: /healthz
@@ -165,10 +158,10 @@ spec:
           resources:
             requests:
               cpu: 100m
-              memory: 512Mi
+              memory: 1Gi
             limits:
               # Tier 3 rule: never set limits.cpu.
-              memory: 2Gi
+              memory: 4Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -182,13 +175,6 @@ spec:
             - name: github-read
               mountPath: /run/agent-platform/github
               readOnly: true
-            - name: s3-creds
-              mountPath: /run/agent-platform/s3
-              readOnly: true
-            - name: broker-auth
-              mountPath: /run/agent-platform/hindsight/broker-token
-              subPath: token
-              readOnly: true
       volumes:
         - name: workspace
           emptyDir:
@@ -199,14 +185,6 @@ spec:
         - name: github-read
           secret:
             secretName: agent-github-read
-            defaultMode: 0440
-        - name: s3-creds
-          secret:
-            secretName: agent-artifacts-s3-creds
-            defaultMode: 0440
-        - name: broker-auth
-          secret:
-            secretName: hindsight-broker-auth
             defaultMode: 0440
         - name: model-proxy-key
           secret:

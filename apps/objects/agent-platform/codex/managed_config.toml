@@ -1,0 +1,42 @@
+# Codex managed config layer (/etc/codex/managed_config.toml).
+# Highest precedence across all layers (session flags, project .codex/, user config).
+
+model_reasoning_effort = "high"
+model_context_window = 872000
+service_tier = "fast"
+
+[agents]
+default_subagent_reasoning_effort = "high"
+max_threads = 2
+
+[features]
+fast_mode = true
+
+[features.multi_agent_v2]
+expose_spawn_agent_model_overrides = false
+
+# Strip secrets (*KEY*, *SECRET*, *TOKEN*) and pass only safe non-secret variables.
+[shell_environment_policy]
+inherit = "all"
+ignore_default_excludes = false
+include_only = [
+  "HOME",
+  "PATH",
+  "SHELL",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TMPDIR",
+  "TZ",
+  "HOSTNAME",
+  "GH_CONFIG_DIR",
+  "GH_PROMPT_DISABLED",
+  "GH_NO_UPDATE_NOTIFIER",
+  "GIT_TERMINAL_PROMPT",
+  "CODEX_HOME",
+  "CODEGRAPH_NO_DOWNLOAD",
+  "NODE_VERSION",
+]

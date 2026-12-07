@@ -1,9 +1,5 @@
-import type { ModelScope } from '../config/models.js';
-import type { ArtifactRef, ContextPack } from '../context-pack/builder.js';
-import type { DependabotClassification } from '../context-pack/classifier.js';
-import type { EvaluatedReviewVerdict, ReviewFinding } from '../context-pack/r2-policy.js';
-import type { CodingRunResult, IssueTaskMode } from '../harness/bulgasari-adapter.js';
-import type { LensOutput, ReviewLensId } from '../harness/lens-runner.js';
+import type { EvaluatedReviewVerdict } from '../context-pack/r2-policy.js';
+import type { CodingRunResult, IssueTaskMode } from '../harness/codex-runner.js';
 
 export const CONTINUE_AS_NEW_HISTORY_THRESHOLD = 2500;
 export const DEFAULT_NORMAL_DEBOUNCE_MS = 90_000;
@@ -33,7 +29,6 @@ export interface PrReviewWorkflowInput {
   isBotAuthor: boolean;
   isDependabot: boolean;
   round?: number;
-  round1Findings?: ReviewFinding[];
   normalDebounceMs?: number;
   forcePushDebounceMs?: number;
   lastReviewedSha?: string;
@@ -59,23 +54,29 @@ export interface PrReviewWorkflowState {
 
 export interface PreflightResult {
   shouldReview: boolean;
-  skipReason?: 'closed' | 'draft' | 'clean_carryover' | 'dependabot_d0';
+  skipReason?: 'closed' | 'draft' | 'clean_carryover';
   carryoverApproved?: boolean;
-  isDependabot: boolean;
-  dependabotTier?: DependabotClassification['tier'];
-  changeKind: 'docs_prose' | 'code' | 'mixed';
-  lenses: ReviewLensId[];
-  modelScope: ModelScope;
   projectOwner: string;
+  baseRef: string;
   changedFiles: string[];
   currentPatchIds: string[];
 }
 
-export interface ContextPackHandle {
-  inlinePack?: ContextPack;
-  spilloverRef?: ArtifactRef;
-  sha256: string;
-  bytes: number;
+export interface CodexReviewActivityInput {
+  repo: string;
+  prNumber: number;
+  baseRef: string;
+  baseSha: string;
+  headSha: string;
+  round: number;
+  isBotAuthor: boolean;
+  projectOwner: string;
+}
+
+export interface CodexReviewActivityOutput {
+  verdict: EvaluatedReviewVerdict;
+  summary: string;
+  modelSummary: string;
 }
 
 export interface IssueCommentEvent {
@@ -122,31 +123,6 @@ export interface IssueLifecycleState {
   lastSummary?: string;
 }
 
-export interface BundleHandoffResult {
-  bundleRef: ArtifactRef;
-  visualRefs: ArtifactRef[];
-  branchName: string;
-  headSha: string;
-}
-
-export interface PublishPrInput {
-  repo: string;
-  issueNumber: number;
-  existingPrNumber?: number;
-  bundle: BundleHandoffResult;
-  summary: string;
-}
-
-export interface SynthesizeChallengeInput {
-  repo: string;
-  prNumber: number;
-  headSha: string;
-  round: number;
-  isBotAuthor: boolean;
-  projectOwner: string;
-  lensOutputs: LensOutput[];
-}
-
 export interface PublishReviewInput {
   repo: string;
   prNumber: number;
@@ -166,3 +142,28 @@ export interface HindsightRetainInput {
   summary: string;
   referencedPaths: string[];
 }
+
+export interface BundleHandoffResult {
+  bundleRef: {
+    uri: string;
+    sha256: string;
+    bytes: number;
+  };
+  visualRefs: Array<{
+    uri: string;
+    sha256: string;
+    bytes: number;
+  }>;
+  branchName: string;
+  headSha: string;
+}
+
+export interface PublishPrInput {
+  repo: string;
+  issueNumber: number;
+  existingPrNumber?: number;
+  bundle: BundleHandoffResult;
+  summary: string;
+}
+
+export type { CodingRunResult, IssueTaskMode };

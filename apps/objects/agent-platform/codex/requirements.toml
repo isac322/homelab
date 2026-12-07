@@ -1,0 +1,14 @@
+# Codex system requirements (/etc/codex/requirements.toml).
+allow_managed_hooks_only = true
+
+[features]
+hooks = true
+
+[hooks]
+managed_dir = "/etc/codex/hooks"
+
+[mcp_servers.codegraph.identity]
+command = { executable = "/usr/local/bin/codegraph", args = [
+  { match = "exact", value = "serve" },
+  { match = "exact", value = "--mcp" },
+] }

@@ -123,3 +123,18 @@ export function evaluateReviewVerdict(input: EvaluateReviewVerdictInput): Evalua
     escalationMention: escalateToOwner ? `@${input.projectOwner}` : undefined,
   };
 }
+
+/**
+ * Checks whether two commits share the exact same set of patch-ids (clean merge/rebase carryover).
+ */
+export function isCleanMergeOrRebaseCarryover(
+  previousPatchIds: string[],
+  currentPatchIds: string[],
+): boolean {
+  if (previousPatchIds.length === 0 || previousPatchIds.length !== currentPatchIds.length) {
+    return false;
+  }
+  const prevSorted = [...previousPatchIds].sort();
+  const currSorted = [...currentPatchIds].sort();
+  return prevSorted.every((id, idx) => id === currSorted[idx]);
+}

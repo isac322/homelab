@@ -46,7 +46,7 @@ const retainActivities = proxyActivities<Pick<HaechiActivities, 'retainHindsight
 /**
  * Durable per-PR review entity workflow (`pr-review:<repo>#<num>`):
  * - Debounces push bursts before running work
- * - Immediately cancels active LLM lens runs when a newer `synchronize` arrives
+ * - Immediately cancels active Codex runs when a newer `synchronize` arrives
  * - Preserves clean merge/rebase reviews via patch-id carryover
  * - Publishes idempotently with 20x exponential retry (GraphQL/REST 502 immunity)
  */
@@ -58,12 +58,7 @@ export async function prReviewWorkflow(
   const shadowMode = input.shadowMode ?? false;
   const sandboxQueueOpt = input.sandboxTaskQueue ? { taskQueue: input.sandboxTaskQueue } : {};
 
-  const shortActivities = proxyActivities<
-    Pick<
-      HaechiActivities,
-      'preflightPrActivity' | 'buildContextPackActivity' | 'synthesizeAndChallengeActivity'
-    >
-  >({
+  const preflightActivities = proxyActivities<Pick<HaechiActivities, 'preflightPrActivity'>>({
     ...sandboxQueueOpt,
     startToCloseTimeout: '4 minutes',
     heartbeatTimeout: '90 seconds',
@@ -74,14 +69,14 @@ export async function prReviewWorkflow(
     },
   });
 
-  const lensActivities = proxyActivities<Pick<HaechiActivities, 'runReviewLensActivity'>>({
+  const reviewActivities = proxyActivities<Pick<HaechiActivities, 'runCodexReviewActivity'>>({
     ...sandboxQueueOpt,
-    startToCloseTimeout: '8 minutes',
-    heartbeatTimeout: '90 seconds',
+    startToCloseTimeout: '15 minutes',
+    heartbeatTimeout: '2 minutes',
     cancellationType: 'WAIT_CANCELLATION_COMPLETED',
     retry: {
-      maximumAttempts: 3,
-      initialInterval: '2s',
+      maximumAttempts: 2,
+      initialInterval: '5s',
       backoffCoefficient: 2,
     },
   });
@@ -142,7 +137,6 @@ export async function prReviewWorkflow(
       if (isClosed) break;
     }
 
-    // Debounce burst pushes; any arriving synchronize resets pendingSync & debounce window.
     state.status = 'debouncing';
     while (pendingSync && !isClosed) {
       const target = pendingSync;
@@ -154,12 +148,11 @@ export async function prReviewWorkflow(
       );
       if (isClosed) break;
       if (!interrupted) {
-        // Debounce window expired cleanly for `target`.
         state.currentHeadSha = target.headSha;
         currentBaseSha = target.baseSha;
 
         state.status = 'preflight';
-        const preflight = await shortActivities.preflightPrActivity({
+        const preflight = await preflightActivities.preflightPrActivity({
           repo: state.repo,
           prNumber: state.prNumber,
           baseSha: currentBaseSha,
@@ -173,85 +166,41 @@ export async function prReviewWorkflow(
           if (preflight.skipReason === 'clean_carryover') {
             state.carryoverSkippedCount += 1;
             state.lastReviewedSha = state.currentHeadSha;
-          } else if (preflight.skipReason === 'dependabot_d0') {
-            const pubRes = await publishActivities.publishReviewActivity({
-              repo: state.repo,
-              prNumber: state.prNumber,
-              headSha: state.currentHeadSha,
-              round: state.round,
-              verdict: {
-                event: 'APPROVE',
-                blockingFindings: [],
-                nonBlockingFindings: [],
-                escalateToOwner: false,
-              },
-              summary: 'Auto-approved Dependabot D0 lockfile-only patch update.',
-              idempotencyKey: `${state.repo}#${state.prNumber}@${state.currentHeadSha}:d0`,
-              shadowMode,
-              modelSummary: 'D0 (0 LLM calls)',
-            });
-            state.publishedCount += 1;
-            state.lastReviewedSha = state.currentHeadSha;
-            state.lastShadowReportUri = pubRes.shadowReportUri;
-            state.lastVerdictEvent = 'APPROVE';
           }
           break;
         }
 
-        const contextPackHandle = await shortActivities.buildContextPackActivity({
-          repo: state.repo,
-          prNumber: state.prNumber,
-          baseSha: currentBaseSha,
-          headSha: state.currentHeadSha,
-          repoRoot: '.',
-          unifiedDiff: '',
-        });
-
         state.status = 'reviewing';
         const scope = new CancellationScope();
         activeScope = scope;
-        let lensOutputs;
+        let reviewOutput;
         try {
-          lensOutputs = await scope.run(() =>
-            Promise.all(
-              preflight.lenses.map((lens) =>
-                lensActivities.runReviewLensActivity({
-                  repo: state.repo,
-                  prNumber: state.prNumber,
-                  round: state.round,
-                  lens,
-                  scope: preflight.modelScope,
-                  repoRoot: '.',
-                  contextPackHandle,
-                }),
-              ),
-            ),
+          reviewOutput = await scope.run(() =>
+            reviewActivities.runCodexReviewActivity({
+              repo: state.repo,
+              prNumber: state.prNumber,
+              baseRef: preflight.baseRef,
+              baseSha: currentBaseSha,
+              headSha: state.currentHeadSha,
+              round: state.round,
+              isBotAuthor: input.isBotAuthor,
+              projectOwner: preflight.projectOwner,
+            }),
           );
         } catch (err) {
           activeScope = null;
           if (pendingSync || isClosed) {
-            // Cancelled because a newer SHA arrived; re-enter debounce loop cleanly.
             continue;
           }
           throw err;
         }
         activeScope = null;
 
-        // Guard against race where synchronize arrived right as lenses resolved.
         if (pendingSync || isClosed) {
           continue;
         }
 
-        const verdict = await shortActivities.synthesizeAndChallengeActivity({
-          repo: state.repo,
-          prNumber: state.prNumber,
-          headSha: state.currentHeadSha,
-          round: state.round,
-          isBotAuthor: input.isBotAuthor,
-          projectOwner: preflight.projectOwner,
-          lensOutputs,
-        });
-
+        const verdict = reviewOutput.verdict;
         state.status = 'publishing';
         const publishResult = await publishActivities.publishReviewActivity({
           repo: state.repo,
@@ -261,10 +210,10 @@ export async function prReviewWorkflow(
           verdict,
           summary: verdict.escalateToOwner
             ? `Escalating unresolved blocking findings to ${verdict.escalationMention ?? '@' + preflight.projectOwner} after round ${state.round}.`
-            : `Completed round ${state.round} review (${verdict.event}).`,
+            : reviewOutput.summary,
           idempotencyKey: `${state.repo}#${state.prNumber}@${state.currentHeadSha}:r${state.round}`,
           shadowMode,
-          modelSummary: `${preflight.modelScope} (${preflight.lenses.join(', ')})`,
+          modelSummary: reviewOutput.modelSummary,
         });
 
         state.publishedCount += 1;
@@ -275,7 +224,6 @@ export async function prReviewWorkflow(
         state.status = verdict.escalateToOwner ? 'escalated' : 'idle';
         state.round += 1;
 
-        // Best-effort async memory retention (does not fail the PR review on memory backend error).
         try {
           await retainActivities.retainHindsightActivity({
             repo: state.repo,

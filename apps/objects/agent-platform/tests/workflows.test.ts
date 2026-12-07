@@ -49,31 +49,22 @@ describe('Temporal Entity Workflows', () => {
             shouldReview: false,
             skipReason: 'clean_carryover',
             carryoverApproved: true,
-            isDependabot: false,
-            changeKind: 'code',
-            lenses: [],
-            modelScope: 'core_review',
             projectOwner: 'isac322',
+            baseRef: 'main',
             changedFiles: ['src/lib.rs'],
             currentPatchIds: input.currentPatchIds ?? [],
           };
         }
         return {
           shouldReview: true,
-          isDependabot: false,
-          changeKind: 'code',
-          lenses: ['correctness'],
-          modelScope: 'core_review',
           projectOwner: 'isac322',
+          baseRef: 'main',
           changedFiles: ['src/lib.rs'],
           currentPatchIds: input.currentPatchIds ?? ['patch-1'],
         };
       },
-      async buildContextPackActivity(input) {
-        return { sha256: `sha-${input.headSha}`, bytes: 512 };
-      },
-      async runReviewLensActivity(input) {
-        if (input.contextPackHandle.sha256 === 'sha-sha-1') {
+      async runCodexReviewActivity(input) {
+        if (input.headSha === 'sha-1') {
           const ctx = Context.current();
           resolveSha1Started();
           await new Promise<void>((_, reject) => {
@@ -94,14 +85,15 @@ describe('Temporal Entity Workflows', () => {
             ctx.cancellationSignal.addEventListener('abort', () => clearInterval(hb), { once: true });
           });
         }
-        return { lens: input.lens, summary: 'ok', findings: [] };
-      },
-      async synthesizeAndChallengeActivity() {
         return {
-          event: 'APPROVE',
-          blockingFindings: [],
-          nonBlockingFindings: [],
-          escalateToOwner: false,
+          verdict: {
+            event: 'APPROVE',
+            blockingFindings: [],
+            nonBlockingFindings: [],
+            escalateToOwner: false,
+          },
+          summary: 'ok',
+          modelSummary: 'codex (gpt-6.2-sol high)',
         };
       },
       async publishReviewActivity(input) {
@@ -186,7 +178,7 @@ describe('Temporal Entity Workflows', () => {
       async runCodingTaskActivity(input) {
         if (input.issueNumber === 101) {
           return {
-            engine: 'sandbox-agent',
+            engine: 'codex-sdk',
             mode: input.mode,
             securityAdvisory: true,
             triageOutcome: 'reproduced',
@@ -197,7 +189,7 @@ describe('Temporal Entity Workflows', () => {
           };
         }
         return {
-          engine: 'sandbox-agent',
+          engine: 'codex-sdk',
           mode: input.mode,
           securityAdvisory: false,
           triageOutcome: 'reproduced',
