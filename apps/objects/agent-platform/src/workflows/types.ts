@@ -1,4 +1,9 @@
-import type { EvaluatedReviewVerdict } from '../context-pack/r2-policy.js';
+import type {
+  EvaluatedReviewVerdict,
+  FindingSeverity,
+  IncrementalDiffScope,
+  OpenBlockingThreadRef,
+} from '../context-pack/r2-policy.js';
 import type { ReviewReasoningEffort, ReviewTier } from '../context-pack/review-tier.js';
 import type { CodingRunResult, IssueTaskMode } from '../harness/codex-runner.js';
 
@@ -22,18 +27,58 @@ export interface MentionEvent {
   targetHeadSha?: string;
 }
 
+export interface ReviewThreadCommentSummary {
+  author: string;
+  role: 'bot' | 'maintainer' | 'author:untrusted';
+  body: string;
+  createdAt: string;
+}
+
+export interface PrReviewThreadSummary {
+  threadId: string;
+  isResolved: boolean;
+  resolvedBy?: string;
+  resolvedByMaintainer: boolean;
+  isOutdated: boolean;
+  path: string | null;
+  line: number | null;
+  side: 'RIGHT' | 'LEFT';
+  fingerprint: string;
+  severity: FindingSeverity;
+  isBlocking: boolean;
+  maintainerParticipated: boolean;
+  hasUnansweredHumanReply: boolean;
+  comments: ReviewThreadCommentSummary[];
+}
+
+export interface ThreadlessFindingRef {
+  id: string;
+  fingerprint: string;
+  severity: FindingSeverity;
+  blocking: boolean;
+  summaryLine: string;
+}
+
 export interface PrReviewWorkflowInput {
   repo: string;
   prNumber: number;
   baseSha: string;
   headSha: string;
-  isBotAuthor: boolean;
   isDependabot: boolean;
   round?: number;
   normalDebounceMs?: number;
   forcePushDebounceMs?: number;
   lastReviewedSha?: string;
+  lastReviewedAt?: string;
   lastPatchIds?: string[];
+  lastVerdictEvent?: string;
+  ownerNotified?: boolean;
+  publishedCount?: number;
+  carryoverSkippedCount?: number;
+  cancelledRunsCount?: number;
+  isContinueAsNew?: boolean;
+  initialPendingSync?: SynchronizeEvent | null;
+  initialPendingMentions?: MentionEvent[];
   sandboxTaskQueue?: string;
   shadowMode?: boolean;
 }
@@ -43,14 +88,17 @@ export interface PrReviewWorkflowState {
   prNumber: number;
   currentHeadSha: string;
   lastReviewedSha?: string;
+  lastReviewedAt?: string;
   round: number;
-  status: 'debouncing' | 'preflight' | 'reviewing' | 'publishing' | 'idle' | 'closed' | 'escalated';
+  status: 'debouncing' | 'preflight' | 'reviewing' | 'publishing' | 'idle' | 'error' | 'closed';
   publishedCount: number;
   carryoverSkippedCount: number;
   cancelledRunsCount: number;
   shadowMode: boolean;
   lastShadowReportUri?: string;
   lastVerdictEvent?: string;
+  ownerNotified?: boolean;
+  lastError?: string;
 }
 
 export interface PreflightResult {
@@ -61,12 +109,17 @@ export interface PreflightResult {
   baseRef: string;
   baseSha?: string;
   headSha?: string;
-  changedFiles: string[];
   currentPatchIds: string[];
   reviewTier?: ReviewTier;
   reasoningEffort?: ReviewReasoningEffort;
   enableCodeGraph?: boolean;
   tierTriggers?: string[];
+  threads?: PrReviewThreadSummary[];
+  openBlockingThreads?: OpenBlockingThreadRef[];
+  waivedFingerprints?: string[];
+  threadlessFindings?: ThreadlessFindingRef[];
+  recentIssueComments?: ReviewThreadCommentSummary[];
+  incrementalScope?: IncrementalDiffScope;
 }
 
 export interface CodexReviewActivityInput {
@@ -76,13 +129,20 @@ export interface CodexReviewActivityInput {
   baseSha: string;
   headSha: string;
   round: number;
-  isBotAuthor: boolean;
   projectOwner: string;
   reviewTier?: ReviewTier;
   reasoningEffort?: ReviewReasoningEffort;
   enableCodeGraph?: boolean;
   tierTriggers?: string[];
   lastReviewedSha?: string;
+  ownerNotified?: boolean;
+  mentions?: MentionEvent[];
+  threads?: PrReviewThreadSummary[];
+  openBlockingThreads?: OpenBlockingThreadRef[];
+  waivedFingerprints?: string[];
+  threadlessFindings?: ThreadlessFindingRef[];
+  recentIssueComments?: ReviewThreadCommentSummary[];
+  incrementalScope?: IncrementalDiffScope;
 }
 
 export interface CodexReviewActivityOutput {

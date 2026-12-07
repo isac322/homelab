@@ -14,11 +14,9 @@ import {
 const testProfile: RepoProfile = {
   repo: 'isac322/cc-lb',
   projectOwner: 'isac322',
-  defaultBranch: 'main',
-  reviewInvariants: ['No blocking I/O across .await points.'],
 };
 
-describe('codex-runner isolation, env filtering, and streamed execution', () => {
+describe('codex-runner isolation, env filtering, structured memory, and streamed execution', () => {
   it('prepares isolated CODEX_HOME marking the PR worktree untrusted', async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-prep-'));
     const etcDir = path.join(tmpRoot, 'etc-codex');
@@ -92,7 +90,7 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
     }
   });
 
-  it('runs streamed Codex review, emits progress, passes outputSchema + AbortSignal, and cleans up CODEX_HOME', async () => {
+  it('injects structured thread memory and mention context without profile invariants', async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-run-'));
     const etcDir = path.join(tmpRoot, 'etc-codex');
     const repoRoot = path.join(tmpRoot, 'repo');
@@ -114,7 +112,7 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
       const output = await runCodexPrReview({
         repo: 'isac322/cc-lb',
         prNumber: 1390,
-        baseRef: 'main',
+        baseRef: 'master',
         baseSha: 'base123',
         headSha: 'head456',
         round: 2,
@@ -129,6 +127,33 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
         ghConfigDir: '/run/agent-platform/github',
         etcCodexDir: etcDir,
         signal: controller.signal,
+        mentions: [{ commentId: 77, author: 'isac322', body: '@haechibot check migration' }],
+        threads: [
+          {
+            threadId: 'PRRT_open',
+            isResolved: false,
+            resolvedByMaintainer: false,
+            isOutdated: false,
+            path: 'migrations/0185.sql',
+            line: 5,
+            side: 'RIGHT',
+            fingerprint: 'fp123',
+            severity: 'P1',
+            isBlocking: true,
+            maintainerParticipated: true,
+            hasUnansweredHumanReply: true,
+            comments: [
+              { author: 'haechibot[bot]', role: 'bot', body: '**[P1] Bad migration**', createdAt: 't1' },
+              { author: 'isac322', role: 'maintainer', body: 'Runbook specifies forward-only.', createdAt: 't2' },
+            ],
+          },
+        ],
+        incrementalScope: {
+          available: true,
+          changedFiles: ['migrations/0185.sql'],
+          rightLinesByFile: { 'migrations/0185.sql': [{ start: 1, end: 10 }] },
+          leftLinesByFile: {},
+        },
         onProgress: (ev) => progressEvents.push(ev),
         codexFactory: (env) => {
           capturedCodexHome = env.CODEX_HOME ?? '';
@@ -143,26 +168,21 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
                   capturedSignal = turnOpts?.signal;
                   async function* gen(): AsyncGenerator<ThreadEvent> {
                     yield { type: 'thread.started', thread_id: 'th-1' };
-                    yield { type: 'turn.started' };
                     yield {
                       type: 'item.completed',
                       item: {
                         id: 'msg-1',
                         type: 'agent_message',
                         text: JSON.stringify({
-                          summary: 'Found Node 22 build failure in site workspace.',
-                          reviewBody: 'Blocking regression found during local verification.',
-                          findings: [
+                          summary: 'Withdrawn per forward-only runbook.',
+                          reviewBody: 'Verified runbook; withdrawing previous comment.',
+                          findings: [],
+                          threadActions: [
                             {
-                              id: 'f-1',
-                              lens: 'correctness',
-                              severity: 'P1',
-                              path: 'site/package.json',
-                              line: 12,
-                              title: 'Astro 7.4.14 breaks build on Node 22.23.3',
-                              evidence: 'bun run build exited 1 under Node 22.23.3.',
-                              suggestion: 'Bump .node-version or keep compatible Astro release.',
-                              touchedInCurrentRound: true,
+                              threadId: 'PRRT_open',
+                              action: 'withdraw',
+                              replyBody: 'Confirmed forward-only policy; withdrawing.',
+                              resolve: true,
                             },
                           ],
                         }),
@@ -189,13 +209,17 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
 
       expect(capturedWorkingDir).toBe(repoRoot);
       expect(capturedEffort).toBe('medium');
-      expect(capturedPrompt).toContain('/etc/codex/pr-review.md');
-      expect(capturedPrompt).toContain('prev789..head456');
-      expect(capturedSchema).toBe(CODEX_PR_REVIEW_OUTPUT_SCHEMA);
       expect(capturedSignal).toBe(controller.signal);
-      expect(progressEvents).toEqual(['thread.started', 'turn.started', 'item.completed', 'turn.completed']);
-      expect(output.findings).toHaveLength(1);
-      expect(output.findings[0]?.severity).toBe('P1');
+      expect(capturedPrompt).not.toContain('Repository invariants');
+      expect(capturedPrompt).toContain('origin/master');
+      expect(capturedPrompt).toContain('prev789 -> current head head456');
+      expect(capturedPrompt).toContain('@haechibot check migration');
+      expect(capturedPrompt).toContain('PRRT_open');
+      expect(capturedPrompt).toContain('[maintainer] isac322');
+      expect(capturedSchema).toBe(CODEX_PR_REVIEW_OUTPUT_SCHEMA);
+      expect(output.threadActions).toHaveLength(1);
+      expect(output.threadActions[0]?.action).toBe('withdraw');
+      expect(progressEvents).toEqual(['thread.started', 'item.completed', 'turn.completed']);
 
       await expect(fs.access(capturedCodexHome)).rejects.toThrow();
     } finally {

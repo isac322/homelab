@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,6 +14,7 @@ import { runCodexPrReview } from '../harness/codex-runner.js';
 import {
   acquirePrWorktreeSlot,
   ensureRepoMirrorAndInspect,
+  fetchPullRequestReviewContext,
   getPullRequestMetadata,
   readTokenFromFile,
 } from './github.js';
@@ -57,7 +57,6 @@ export function createSandboxHaechiActivities(options: {
           baseRef: snapshot.baseRef,
           baseSha: snapshot.baseSha,
           headSha: snapshot.headSha,
-          changedFiles: [],
           currentPatchIds: [],
         };
       }
@@ -69,24 +68,40 @@ export function createSandboxHaechiActivities(options: {
           baseRef: snapshot.baseRef,
           baseSha: snapshot.baseSha,
           headSha: snapshot.headSha,
-          changedFiles: [],
           currentPatchIds: [],
         };
       }
 
-      const inspected = await ensureRepoMirrorAndInspect({
-        repo: input.repo,
-        prNumber: input.prNumber,
-        baseSha: snapshot.baseSha,
-        headSha: snapshot.headSha,
-        baseRef: snapshot.baseRef,
-        token,
-        workspaceBaseDir: options.workspaceBaseDir,
-      });
+      const [inspected, reviewCtx] = await Promise.all([
+        ensureRepoMirrorAndInspect({
+          repo: input.repo,
+          prNumber: input.prNumber,
+          baseSha: snapshot.baseSha,
+          headSha: snapshot.headSha,
+          baseRef: snapshot.baseRef,
+          lastReviewedSha: input.lastReviewedSha,
+          token,
+          workspaceBaseDir: options.workspaceBaseDir,
+        }),
+        fetchPullRequestReviewContext({
+          repo: input.repo,
+          prNumber: input.prNumber,
+          projectOwner: profile.projectOwner,
+          lastReviewedAt: input.lastReviewedAt,
+          token,
+        }),
+      ]);
       const currentPatchIds = inspected.patchIds;
 
+      const isExplicitMention = (input.mentions?.length ?? 0) > 0;
       const prevPatchIds = input.previousPatchIds ?? [];
-      if (isCleanMergeOrRebaseCarryover(prevPatchIds, currentPatchIds)) {
+      if (
+        !isExplicitMention &&
+        inspected.patchIdsComplete &&
+        reviewCtx.openBlockingThreads.length === 0 &&
+        reviewCtx.unansweredHumanComments === 0 &&
+        isCleanMergeOrRebaseCarryover(prevPatchIds, currentPatchIds)
+      ) {
         return {
           shouldReview: false,
           skipReason: 'clean_carryover',
@@ -95,17 +110,30 @@ export function createSandboxHaechiActivities(options: {
           baseRef: snapshot.baseRef,
           baseSha: snapshot.baseSha,
           headSha: snapshot.headSha,
-          changedFiles: inspected.changedFiles,
           currentPatchIds,
         };
       }
 
-      const tierDecision = classifyPrReviewTier({
-        changedFiles: inspected.changedFiles,
-        additions: inspected.additions,
-        deletions: inspected.deletions,
-        diffText: inspected.diffText,
-      });
+      const useIncrementalTier =
+        Boolean(input.lastReviewedSha) &&
+        input.lastReviewedSha !== snapshot.headSha &&
+        inspected.incrementalScope.available;
+
+      const tierDecision = classifyPrReviewTier(
+        useIncrementalTier
+          ? {
+              changedFiles: inspected.incrementalChangedFiles,
+              additions: inspected.incrementalAdditions,
+              deletions: inspected.incrementalDeletions,
+              diffText: inspected.incrementalDiffText,
+            }
+          : {
+              changedFiles: inspected.changedFiles,
+              additions: inspected.additions,
+              deletions: inspected.deletions,
+              diffText: inspected.diffText,
+            },
+      );
 
       return {
         shouldReview: true,
@@ -113,12 +141,17 @@ export function createSandboxHaechiActivities(options: {
         baseRef: snapshot.baseRef,
         baseSha: snapshot.baseSha,
         headSha: snapshot.headSha,
-        changedFiles: inspected.changedFiles,
         currentPatchIds,
         reviewTier: tierDecision.tier,
         reasoningEffort: tierDecision.reasoningEffort,
         enableCodeGraph: tierDecision.enableCodeGraph,
         tierTriggers: tierDecision.triggers,
+        threads: reviewCtx.threads,
+        openBlockingThreads: reviewCtx.openBlockingThreads,
+        waivedFingerprints: reviewCtx.waivedFingerprints,
+        threadlessFindings: reviewCtx.threadlessFindings,
+        recentIssueComments: reviewCtx.recentIssueComments,
+        incrementalScope: inspected.incrementalScope,
       };
     },
 
@@ -164,6 +197,11 @@ export function createSandboxHaechiActivities(options: {
           enableCodeGraph,
           tierTriggers: input.tierTriggers,
           lastReviewedSha: input.lastReviewedSha,
+          mentions: input.mentions,
+          threads: input.threads,
+          threadlessFindings: input.threadlessFindings,
+          recentIssueComments: input.recentIssueComments,
+          incrementalScope: input.incrementalScope,
           codexBaseDir: path.join(options.workspaceBaseDir, 'codex-homes'),
           homeDir: process.env.HOME ?? path.join(options.workspaceBaseDir, 'home'),
           ghConfigDir,
@@ -175,11 +213,20 @@ export function createSandboxHaechiActivities(options: {
           },
         });
 
+        const priorThreadlessBlockingFingerprints = (input.threadlessFindings ?? [])
+          .filter((f) => f.blocking && (f.severity === 'P0' || f.severity === 'P1'))
+          .map((f) => f.fingerprint);
+
         const verdict = evaluateReviewVerdict({
           round: input.round,
-          isBotAuthor: input.isBotAuthor,
           projectOwner: input.projectOwner,
           findings: codexOutput.findings,
+          threadActions: codexOutput.threadActions,
+          openBlockingThreads: input.openBlockingThreads,
+          priorThreadlessBlockingFingerprints,
+          waivedFingerprints: input.waivedFingerprints,
+          incrementalScope: input.incrementalScope,
+          ownerNotified: input.ownerNotified,
         });
 
         ctx.heartbeat({

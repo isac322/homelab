@@ -6,8 +6,6 @@ import { z } from 'zod';
 export const RepoProfileSchema = z.object({
   repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'Expected owner/repo slug'),
   projectOwner: z.string().min(1),
-  defaultBranch: z.string().min(1).default('main'),
-  reviewInvariants: z.array(z.string()).min(1),
 });
 
 export type RepoProfile = z.infer<typeof RepoProfileSchema>;

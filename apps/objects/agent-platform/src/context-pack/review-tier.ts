@@ -52,11 +52,19 @@ export function isDocOrLockfilePath(filePath: string): boolean {
 }
 
 export function classifyPrReviewTier(input: ReviewTierInput): ReviewTierDecision {
-  const nonLockFiles = input.changedFiles.filter((f) => !isLockfilePath(f));
   const codeFiles = input.changedFiles.filter((f) => !isDocOrLockfilePath(f));
+  if (codeFiles.length === 0) {
+    return {
+      tier: 'fast',
+      reasoningEffort: 'medium',
+      enableCodeGraph: false,
+      triggers: [],
+    };
+  }
+
   const triggers: string[] = [];
 
-  if (nonLockFiles.length >= 10 || input.additions + input.deletions >= 400) {
+  if (codeFiles.length >= 10 || input.additions + input.deletions >= 400) {
     triggers.push('large-diff');
   }
   if (codeFiles.some((f) => HIGH_RISK_PATH_RE.test(f))) {

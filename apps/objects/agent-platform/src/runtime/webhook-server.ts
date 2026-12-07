@@ -7,6 +7,7 @@ import { Client, Connection } from '@temporalio/client';
 import { loadAllRepoProfiles } from '../config/profiles.js';
 import {
   closedSignal,
+  draftSignal,
   mentionSignal,
   prReviewWorkflow,
   synchronizeSignal,
@@ -98,7 +99,6 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
           prNumber: params.prNumber,
           baseSha: params.baseSha ?? '',
           headSha: params.headSha ?? '',
-          isBotAuthor: isBotLogin(params.prAuthor),
           isDependabot: params.prAuthor.toLowerCase().includes('dependabot'),
           sandboxTaskQueue: deps.sandboxTaskQueue,
           shadowMode: deps.shadowMode,
@@ -116,6 +116,57 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
     });
   };
 
+  const dispatchPrSync = async (
+    name: string,
+    payload: {
+      repository: { full_name: string };
+      pull_request: {
+        number: number;
+        draft?: boolean;
+        state?: string;
+        user?: { login?: string; type?: string } | null;
+        base?: { sha?: string };
+        head?: { sha?: string };
+      };
+    },
+  ): Promise<void> => {
+    const repo = payload.repository.full_name;
+    if (!deps.projectOwnerMap.has(repo)) {
+      console.log(`[agent-webhook] ignored ${name}: unregistered repository ${repo}`);
+      return;
+    }
+
+    const pr = payload.pull_request;
+    if (pr.draft || pr.state !== 'open' || !pr.base?.sha || !pr.head?.sha) {
+      return;
+    }
+
+    if (!deps.temporalClient) return;
+    const authorLogin = pr.user?.login ?? 'unknown';
+    await deps.temporalClient.workflow.signalWithStart(prReviewWorkflow, {
+      taskQueue: deps.controlTaskQueue,
+      workflowId: `pr-review:${repo}#${pr.number}`,
+      args: [
+        {
+          repo,
+          prNumber: pr.number,
+          baseSha: pr.base.sha,
+          headSha: pr.head.sha,
+          isDependabot: authorLogin.toLowerCase().includes('dependabot'),
+          sandboxTaskQueue: deps.sandboxTaskQueue,
+          shadowMode: deps.shadowMode,
+        },
+      ],
+      signal: synchronizeSignal,
+      signalArgs: [
+        {
+          baseSha: pr.base.sha,
+          headSha: pr.head.sha,
+        },
+      ],
+    });
+  };
+
   webhooks.on(
     [
       'pull_request.opened',
@@ -124,44 +175,32 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
       'pull_request.synchronize',
     ],
     async ({ name, payload }) => {
-      const repo = payload.repository.full_name;
-      if (!deps.projectOwnerMap.has(repo)) {
-        console.log(`[agent-webhook] ignored ${name}: unregistered repository ${repo}`);
-        return;
-      }
-
-      const pr = payload.pull_request;
-      if (pr.draft || pr.state !== 'open' || !pr.base?.sha || !pr.head?.sha) {
-        return;
-      }
-
-      if (!deps.temporalClient) return;
-      const authorLogin = pr.user?.login ?? 'unknown';
-      await deps.temporalClient.workflow.signalWithStart(prReviewWorkflow, {
-        taskQueue: deps.controlTaskQueue,
-        workflowId: `pr-review:${repo}#${pr.number}`,
-        args: [
-          {
-            repo,
-            prNumber: pr.number,
-            baseSha: pr.base.sha,
-            headSha: pr.head.sha,
-            isBotAuthor: pr.user?.type === 'Bot' || isBotLogin(authorLogin),
-            isDependabot: authorLogin.toLowerCase().includes('dependabot'),
-            sandboxTaskQueue: deps.sandboxTaskQueue,
-            shadowMode: deps.shadowMode,
-          },
-        ],
-        signal: synchronizeSignal,
-        signalArgs: [
-          {
-            baseSha: pr.base.sha,
-            headSha: pr.head.sha,
-          },
-        ],
-      });
+      await dispatchPrSync(name, payload);
     },
   );
+
+  webhooks.on('pull_request.edited', async ({ name, payload }) => {
+    if (!payload.changes?.base) {
+      return;
+    }
+    await dispatchPrSync(name, payload);
+  });
+
+  webhooks.on('pull_request.converted_to_draft', async ({ payload }) => {
+    const repo = payload.repository.full_name;
+    if (!deps.projectOwnerMap.has(repo) || !deps.temporalClient) {
+      return;
+    }
+
+    const workflowId = `pr-review:${repo}#${payload.pull_request.number}`;
+    try {
+      await deps.temporalClient.workflow.getHandle(workflowId).signal(draftSignal);
+    } catch (err) {
+      console.warn(
+        `[agent-webhook] ignoring draft signal error for ${workflowId}: ${(err as Error).message}`,
+      );
+    }
+  });
 
   webhooks.on('pull_request.closed', async ({ payload }) => {
     const repo = payload.repository.full_name;
