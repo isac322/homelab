@@ -5,10 +5,6 @@ resources:
   - namespace.yaml
   - secret-store.yaml
   - external-secret-mirror.yaml
-  - external-secret-model-proxy.yaml
+  - external-secret-model-api.yaml
   - deployment-haechibot-worker.yaml
   - network-policy.yaml
-configMapGenerator:
-  - name: agent-model-proxy-config
-    files:
-      - model-proxy/Caddyfile

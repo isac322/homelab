@@ -143,7 +143,7 @@ Runner Pod의 `dockerd`는 privileged 컨테이너다. daemon에는 Secret과 ho
 신뢰하지 않는 코드의 실행 경계(2026-10-11):
 
 - 컨테이너 안에서만 PR 코드 실행(E1'): review 모드에서 PR이 제어하는 코드(추출한 함수, PR 모듈을 import하는 harness, PR의 script·test suite·build 도구)는 Runner 셸에서 실행하지 않고 에이전트가 구성한 컨테이너 안에서만 돌린다. 공식 base image 위의 가벼운 scratch Dockerfile(예: 최소 지원 Python 3.12 확인)만 `docker build`하고(`--allow` entitlement 없음, network는 build 때만), worktree 복사본이나 head의 `git archive`를 context로 쓴다. PR Dockerfile은 로컬 실행 범위(PRR-57)의 컨테이너 이미지 build라서 빌드하지 않는다. 실행은 항상 `docker run --rm --network none`이며 `--privileged`·`--cap-add`·socket·home mount를 쓰지 않고 `-e`는 literal 상수만 쓴다. 장치는 필요할 때 DRI node만 넘긴다. PR 자신의 docker wrapper script는 실행하지 않는다. 그렇게 probe할 수 없으면 challenger를 견딘 논증으로 대신한다. 이 규칙은 공통 지침·스킬의 문구이고, 강제는 아래 Docker 정책이 일부 맡는다.
-- 모델 키 proxy(E2): Runner Pod에 Caddy native sidecar `model-proxy`(uid 65532, `127.0.0.1:8317`, loopback 전용)를 둔다. sidecar에만 마운트한 파일에서 provider 키를 읽어 Authorization header를 붙이고 허용한 path만 upstream으로 넘긴다. Codex provider `base_url`은 `http://127.0.0.1:8317/v1`이고 `env_key`가 없으며, runner 컨테이너에서는 `OPENAI_API_KEY` env와 키 파일을 뺐다. sidecar는 startup probe(proxy 준비 뒤 runner 시작)와 liveness probe를 가지며, `reverse_proxy`는 `flush_interval -1`이고 Codex stream idle timeout보다 짧은 read/header timeout을 두지 않는다. 남는 위험: Pod 안의 로컬 프로세스는 proxy로 모델 API를 호출할 수 있지만 키 자체는 읽을 수 없다. Docker 컨테이너와 다른 Pod는 loopback proxy에 닿지 않는다.
+- 모델 API 직결(구 E2 `model-proxy` 제거): Runner Pod는 별도 Caddy sidecar 없이 `issue-agent-model-api` Secret(`/homelab/cluster/backbone/token/hermes/model-api` 동기화)의 `MODEL_API_KEY`와 렌더링된 `config.toml`로 IP 허용 목록 기반 내부 모델 API에 직접 연결하며, `managed_config.toml`의 `shell_environment_policy`(`*KEY*` 기본 제외 및 `include_only`)가 에이전트 하위 셸에서 `MODEL_API_KEY`를 제거한다. (이전에는 UID 65532 Caddy sidecar `model-proxy`를 두었으나 모델 API 접근이 네트워크/IP 허용 목록과 자체 프록시 키로 통제되어 제거했다.)
 - Docker 권한 정책(E3): `## Runner Docker와 DRM 장치`의 Docker 권한 정책.
 - 셸 환경 제외(E4): Codex `shell_environment_policy`의 `include_only`가 에이전트 셸 환경에서 비밀을 뺀다. 보조 장치다.
 - 남은 경계와 다음 단계: HAPI runner는 hub 제어 토큰 `CLI_API_TOKEN`(모든 세션 읽기·조작, terminal 열기)을 에이전트와 같은 컨테이너·같은 uid로 가지므로, Runner 셸에서 도는 프로세스는 `/proc/<pid>/environ`으로 이 토큰을 읽을 수 있다. HAPI와 에이전트를 별도 컨테이너로 나누는 hub 토큰 분리가 다음 단계다. GitHub 읽기 토큰의 `repositories` 범위 축소는 선택 사항으로 남는다.
@@ -377,7 +377,7 @@ print(urllib.request.urlopen(req).read().decode())
 
 Runner Pod는 저장소 테스트가 Docker 이미지를 build하고 컨테이너를 실행할 수 있도록 Pod 전용 Docker daemon을 둔다. daemon에 privileged 컨테이너가 필요하므로 runner·publisher·dockerd는 `issue-agent-runner` namespace에서 실행한다. 이 namespace만 Pod Security `privileged`를 enforce하고 audit·warn은 `restricted`로 두어, dockerd 외의 위반도 audit 기록과 경고로 남긴다. hub·n8n·bridge는 `restricted`를 enforce하는 `issue-agent`에 남는다.
 
-- Pod 구성: runner, publisher, native sidecar `dockerd`와 `model-proxy`(Caddy, `### 자동 머지와 실행 격리의 한계`의 E2)가 한 Pod에 있다. Deployment는 replica 1과 `Recreate`를 유지하며 replica를 늘리지 않는다. publisher Service는 `issue-agent-publisher.issue-agent-runner`이고, runner는 `issue-agent`의 Hub에 접속한다.
+- Pod 구성: runner, publisher, native sidecar `dockerd`가 한 Pod에 있다(구 `model-proxy` Caddy sidecar는 제거됨). Deployment는 replica 1과 `Recreate`를 유지하며 replica를 늘리지 않는다. publisher Service는 `issue-agent-publisher.issue-agent-runner`이고, runner는 `issue-agent`의 Hub에 접속한다.
 - 권한: `dockerd`만 root·privileged(seccomp `Unconfined`)로 실행한다. runner와 publisher는 UID 1000이며 모든 capability를 제거하고 권한 상승을 막는다. daemon은 TCP listener 없이 Unix socket만 열고, socket은 root:1000 0660이다.
 
 #### Runner 격리 평가
@@ -475,7 +475,7 @@ v2는 Runner Pod에 publisher 사이드카를 추가했다. manifest의 값은 C
 
 위 표의 Codex Runner·dockerd 행은 초기 예외 값이다. 14일 측정(Runner 메모리 p50 515Mi·최대 3.4Gi, CPU p95 0.04코어·최대 3.05코어; dockerd 메모리 p50 61Mi·최대 168Mi, CPU 약 0) 뒤 Tier 3으로 재산정해 manifest의 Runner는 CPU 요청 100m, 메모리 요청 640Mi, native sidecar `dockerd`는 CPU 요청 10m, 메모리 요청 80Mi다. CPU 요청은 진행 보장용 하한, 메모리 요청은 p50의 약 1.25배이며 메모리 제한(4Gi·8Gi)은 그대로 두고 CPU 제한은 없다. home 복사에 쓰는 임시 scratch Pod 두 개는 각각 Tier 4, CPU 요청 1, 메모리 요청 2Gi, 메모리 제한 8Gi이며 CPU 제한이 없고, `migrate` 실행 중에만 존재한다. 사용자는 scratch Pod 값을 14일 측정 없이 초기 예외로 승인했다. 이 요청을 포함한 클러스터 메모리 요청 비율은 배포 직전에 다시 계산한다.
 
-2026-10-11 재산정(U3): 14일 Runner 메모리는 P50 2.08 GiB, P99 3.59 GiB였고, 최대값은 제한 4Gi에 닿아 잘린 값(censored, ≥3.996 GiB)이라 실제 peak는 더 높을 수 있다. 그래서 manifest의 runner를 메모리 요청 2560Mi·제한 5Gi로, native sidecar `dockerd`를 메모리 요청 160Mi로 올린다(CPU 값과 dockerd 메모리 제한은 그대로). 산정 시 `macmini` node의 메모리 요청 비율은 0.46에서 0.59로, 클러스터 비율은 0.505가 된다. 같은 변경에서 리뷰 동시 실행을 `MAX_ACTIVE_REVIEWS`(2)와 Codex `max_threads`(3, 2026-10-13부터 2)로 제한한다. `model-proxy` sidecar 요청을 포함해 배포 직전에 비율을 다시 계산한다.
+2026-10-11 재산정(U3): 14일 Runner 메모리는 P50 2.08 GiB, P99 3.59 GiB였고, 최대값은 제한 4Gi에 닿아 잘린 값(censored, ≥3.996 GiB)이라 실제 peak는 더 높을 수 있다. 그래서 manifest의 runner를 메모리 요청 2560Mi·제한 5Gi로, native sidecar `dockerd`를 메모리 요청 160Mi로 올린다(CPU 값과 dockerd 메모리 제한은 그대로). 산정 시 `macmini` node의 메모리 요청 비율은 0.46에서 0.59로, 클러스터 비율은 0.505가 된다. 같은 변경에서 리뷰 동시 실행을 `MAX_ACTIVE_REVIEWS`(2)와 Codex `max_threads`(3, 2026-10-13부터 2)로 제한한다. 당시에는 `model-proxy` sidecar 요청을 포함해 비율을 다시 계산했으나, 이후 모델 API 직결 전환으로 해당 sidecar는 제거됐다.
 
 2026-10-13 재산정: 업그레이드 뒤 Codex thread마다 뜨는 MCP 서버가 커졌다(CodeGraph 1.6.2 idle 서버 ~373MiB). `max_threads`를 2로 줄이고 제한을 6Gi로 올린 뒤에도 runner가 10:10Z에 OOMKilled(working set 5.95GiB, 제한에서 잘린 값)됐으므로 제한을 1.25 × 6Gi = 7.5Gi(7680Mi)로 올린다. 14일 P50은 0.74GiB, P99는 3.37GiB이고 요청 2560Mi는 그대로라 node·클러스터 메모리 요청 비율은 바뀌지 않는다.
 
