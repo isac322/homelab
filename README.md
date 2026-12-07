@@ -70,9 +70,9 @@ nix run .#nvme-tcp-dkms -- install rpi5  # Nix로 deb/pkg.tar.zst를 빌드해 a
 
 같은 이유로 `rock5bp`는 mainline v6.19까지 `drivers/nvme/target/tcp.c`에 들어갔지만 6.1 stable에는 없는 fix 중, 6.1.186 코드에 버그가 실제로 있고 transport 파일만으로 적용되는 것도 backport한다: `44aef3b85075`/`6fe240bc0d97`(modparam 값 검증), `bbacf79201a1`(softirq에서도 잡히는 `state_lock`을 `spin_lock_bh`로), `07a29b134ce8`(`install_queue()`의 `flush_workqueue` 순환 lock 제거), `2fa8961d3a6a`(`listen_data_ready()` hang). 나머지 미backport commit은 새 core·network API가 필요하거나 TLS·secure concat처럼 6.1.186에 없는 코드를 고치는 것이라 적용하지 않는다.
 
-### Issue Agent Runner DRM 장치
+### Agent Builder DRM 장치
 
-Issue Agent Runner Pod의 Docker 작업(예: Krema E2E harness의 KWin)은 node에 이미 있는 native DRM 장치 한 쌍 `/dev/dri/card0`·`/dev/dri/renderD128`만 받는다(`macmini`는 `asahi`, `rock5bp`는 `rockchip-drm`). 렌더링은 지금처럼 Mesa CPU rasterizer(llvmpipe)가 맡는다. 따라서 이 그래픽 전환에는 host 커널 module, 배포판 패키지, Nix 선언이나 activation 변경이 필요 없다. 장치 전달 방식은 [Issue Agent 플랫폼 문서](docs/issue-agent-platform.md)의 `Runner Docker와 DRM 장치` 절에 있다.
+`agent-builder` 네임스페이스 `bulgasaribot-worker` Pod의 `dockerd` 작업(예: Krema E2E harness의 KWin)은 `rock5bp` node에 이미 있는 native DRM 장치 한 쌍 `/dev/dri/card0`·`/dev/dri/renderD128`(`rockchip-drm`)만 받는다. 렌더링은 Mesa CPU rasterizer(llvmpipe)가 맡는다. 따라서 이 그래픽 전달에는 host 커널 module, 배포판 패키지, Nix 선언이나 activation 변경이 필요 없다. 장치 전달 방식과 authz 정책은 [Agent Platform 문서](docs/issue-agent-platform.md)에 있다.
 
 dockerd 방화벽: Docker 29.4의 nftables firewall backend는 kernel FIB expression을 쓴다. `rock5bp`의 vendor 커널 `6.1.84-999-rk2410`은 `# CONFIG_NFT_FIB_IPV4 is not set`이라 `nft_fib_ipv4`·`nft_fib_inet` module이 없고, 이 backend로는 dockerd가 시작에 실패했다. 그래서 dockerd는 `--firewall-backend=iptables`로 실행하며, base 이미지의 iptables-nft(`nf_tables`)가 규칙을 적용한다. default bridge와 NAT, IPv4 forwarding은 Docker가 Pod network namespace 안에서만 관리하므로 host 커널 module, 커널 교체, host 방화벽, forwarding sysctl, Nix 선언은 바꾸지 않는다. 실제 entrypoint 검증 결과와 남은 배포 확인 항목은 같은 문서에 있다.
 
@@ -230,10 +230,10 @@ K3s version과 순차 rollout은 기존 Rancher `system-upgrade-controller`가 �
 - Hindsight는 chart와 API/UI image pin을 함께 갱신한다. image rollback은 forward migration을 되돌리지 않으므로 API version, 기존 기록 조회, migration head와 index 상태를 확인한다.
 - 내장 `barmanObjectStore` 백업은 CNPG 1.31.0에서 제거된다. 그 전에 Barman Cloud Plugin으로 전환해야 하며, 이번 1.30.1 업그레이드에서는 기존 백업 설정을 유지한다.
 - Hindsight 0.10.2는 corrective retry에서 parsed reply dict를 assistant text로 전달해 갱신이 실패할 수 있다([upstream PR #4903](https://github.com/vectorize-io/hindsight/pull/4903)). 데이터 보존 guard는 유지하고, 이 회귀의 source 수정은 별도 승인 범위로 다룬다. guard를 끄거나 provider를 바꾸지 않는다.
-- 현재 배포 기준 버전은 cloudflared 2026.10.7, Alloy 1.21.3/reloader 0.94.2, Argo Redis 8.10.3-alpine, Hermes v0.23.0과 Camofox 1.18.1(3개 인스턴스), n8n 2.46.7이다. Issue Agent는 Docker 29.9.3, Codex 0.167.0(Fast mode 상시, 컨텍스트 창 872k), Node 26.13.0, Go 1.27.3, GitHub CLI 2.103.3, GitHub REST API 2026-03-10, HAPI 0.34.4를 사용한다.
+- 현재 배포 기준 버전은 cloudflared 2026.10.7, Alloy 1.21.3/reloader 0.94.2, Argo Redis 8.10.3-alpine, Hermes v0.23.0과 Camofox 1.18.1(3개 인스턴스)이다. Temporal 기반 Agent Platform(`apps/objects/agent-platform/`)은 Docker 29.10.0, Go 1.27.4, rustup 1.29.3, sccache 0.19.0, Codex SDK + gpt-6.2-sol(service_tier `fast`)을 사용한다.
 - GHA source 업데이트와 실제 검증 범위는 구분한다. master에는 checkout 7.0.1, script 9.0.0, chart-releaser 1.8.1을 반영했다. master Terraform run 37031284951은 성공했다. 별도 비병합 QA PR #384는 머지 없이 close했고, Terraform run 37032502269에서 실제 plan·no-changes·github-script 9.0.0 실행과 GitHub Actions comment를 확인했으며 AMD64/ARM64 run 37032502295도 성공했다. Release Charts 실행은 `CHART_GITHUB_TOKEN` 누락으로 차단됐으며 다른 credential로 대체하지 않는다.
-- 최소 운영 주의사항: Alpine base 변경 시 `util-linux-misc=2.42.3-r1` pin과 `nf_tables`·`unshare`·native DRM guard를 유지한다. 이번 n8n 업그레이드는 5개 forward migration(261→266)을 실행했으므로 downgrade 전 검증된 pre-upgrade SQLite backup restore가 선행돼야 한다. Alloy는 `image.tag`와 `image.digest`를 따로 설정하며, Running 상태의 이전 실패 revision retry를 종료할 때 `status.operationState.phase`를 `Terminating`으로 전환한 후 새 revision으로 동기화한다.
-- Pod 배치는 노드별 수동 affinity 대신 자동 재배치로 맞춘다. descheduler(`values/descheduler/backbone.yaml`, 15분 주기, 주기당 최대 5개)는 `LowNodeUtilization`을 실사용량이 아니라 Pod requests 기준으로 계산하고, preferred node affinity도 다시 적용해 재부팅 뒤 밀려난 Pod를 원래 노드로 돌린다. PVC Pod는 노드에 묶인 storage class(`ssd-single*`, `ssd-ha-local`)만 보호하며, pillar-csi 네트워크 볼륨 Pod는 옮길 수 있다. `issue-agent-runner`는 실행 중 작업을 끊지 않도록 균형 대상에서 뺀다. 특정 노드에 있어야 하는 Pod는 required affinity로 고정하고(prometheus-shared·thanos-storegateway는 rock5bp가 제공하는 볼륨에 무거운 I/O를 하므로 rock5bp required), 그 밖에 옮기면 안 되는 Pod에는 `descheduler.alpha.kubernetes.io/prefer-no-eviction`을 단다(`noEvictionPolicy: Mandatory`). K3s server 노드는 `kube-reserved=memory=<GOMEMLIMIT>`(rpi4 1792Mi, 그 외 2Gi)와 `eviction-hard=memory.available<100Mi`로 K3s 몫을 Allocatable에서 뺀다(cgroup 제한은 걸지 않음). Flareway 데이터 경로는 WARP가 QUIC(UDP 7844)를 막는 macmini를 `values/flareway/backbone.yaml`의 required affinity로 제외한다.
+- 최소 운영 주의사항: `dockerd` Alpine base(`apps/objects/agent-platform/dockerd/Dockerfile`) 변경 시 `util-linux-misc=2.42.3-r1` pin과 `nf_tables`·`unshare`·native DRM guard를 유지한다. Alloy는 `image.tag`와 `image.digest`를 따로 설정하며, Running 상태의 이전 실패 revision retry를 종료할 때 `status.operationState.phase`를 `Terminating`으로 전환한 후 새 revision으로 동기화한다.
+- Pod 배치는 노드별 수동 affinity 대신 자동 재배치로 맞춘다. descheduler(`values/descheduler/backbone.yaml`, 15분 주기, 주기당 최대 5개)는 `LowNodeUtilization`을 실사용량이 아니라 Pod requests 기준으로 계산하고, preferred node affinity도 다시 적용해 재부팅 뒤 밀려난 Pod를 원래 노드로 돌린다. PVC Pod는 노드에 묶인 storage class(`ssd-single*`, `ssd-ha-local`)만 보호하며, pillar-csi 네트워크 볼륨 Pod는 옮길 수 있다. `agent-builder`는 실행 중 빌드/구현 세션을 끊지 않도록 균형 대상에서 뺀다. 특정 노드에 있어야 하는 Pod는 required affinity로 고정하고(prometheus-shared·thanos-storegateway는 rock5bp가 제공하는 볼륨에 무거운 I/O를 하므로 rock5bp required), 그 밖에 옮기면 안 되는 Pod에는 `descheduler.alpha.kubernetes.io/prefer-no-eviction`을 단다(`noEvictionPolicy: Mandatory`). K3s server 노드는 `kube-reserved=memory=<GOMEMLIMIT>`(rpi4 1792Mi, 그 외 2Gi)와 `eviction-hard=memory.available<100Mi`로 K3s 몫을 Allocatable에서 뺀다(cgroup 제한은 걸지 않음). Flareway 데이터 경로는 WARP가 QUIC(UDP 7844)를 막는 macmini를 `values/flareway/backbone.yaml`의 required affinity로 제외한다.
 
 ### GitHub Actions 시크릿 이전
 
@@ -258,122 +258,27 @@ K3s version과 순차 rollout은 기존 Rancher `system-upgrade-controller`가 �
 
 ### 공개 webhook ingress (Flareway)
 
-- `argocd/apps/flareway.yaml`은 chart `0.7.1`과 controller digest를 고정하며, `apps/objects/flareway/`는 전용 계정 권한·Tunnel·Gateway를 관리한다. 공개 listener는 `argocd-webhook.bhyoo.com/api/webhook`과 `issue-agent-webhook.bhyoo.com/webhooks/github`만 정확히 일치시킨다. 일반 앱과 NAS ingress는 계속 Cilium을 사용한다.
+- `argocd/apps/flareway.yaml`은 chart `0.7.1`과 controller digest를 고정하며, `apps/objects/flareway/`는 전용 계정 권한·Tunnel·Gateway를 관리한다. 공개 listener는 `argocd-webhook.bhyoo.com/api/webhook`과 `agent-webhook.bhyoo.com/webhooks/github`·`agent-webhook.bhyoo.com/webhooks/github/bulgasaribot`만 정확히 일치시킨다. 일반 앱과 NAS ingress는 계속 Cilium을 사용한다.
 - Gateway API Standard `v1.6.3` CRD의 GitOps 소유자는 별도 `argocd/apps/gateway-api-crds.yaml`이다. Flareway 제거 시에도 Cilium이 쓰는 공용 CRD를 삭제하지 않는다.
-- 전용 Cloudflare 토큰은 Terraform이 계정 하나와 `bhyoo.com` zone에 한정해 발급하고, ESO가 SSM의 `/homelab/cluster/backbone/token/cloudflare/flareway`에서 가져온다. webhook hostname만 로그인 없이 허용하며, n8n의 원본 본문 서명 검증을 유지한다. 새 Tunnel은 복구 시 원격 리소스를 보존하도록 `Orphan` 정책을 사용한다.
+- 전용 Cloudflare 토큰은 Terraform이 계정 하나와 `bhyoo.com` zone에 한정해 발급하고, ESO가 SSM의 `/homelab/cluster/backbone/token/cloudflare/flareway`에서 가져온다. webhook hostname만 로그인 없이 허용하며, 각 백엔드(`argocd`, `agent-webhook`)의 원본 본문 HMAC 서명 검증을 유지한다. 새 Tunnel은 복구 시 원격 리소스를 보존하도록 `Orphan` 정책을 사용한다.
 - Tier 1 초기 배정은 2026-11-03 사용자가 승인했다. controller `100m / 64Mi / 128Mi`, cloudflared 각 `100m / 24Mi / 48Mi`, Envoy 각 `100m / 128Mi / 256Mi`(CPU 요청 / 메모리 요청 / 메모리 상한)이며 데이터 경로는 2 replica다. CPU 상한은 없다. controller와 전용 Envoy의 14일 정상 이력이 쌓이면 다시 산정한다.
 - 검증: `python cluster-setup/verify-public-webhooks.py --context homelab-backbone`. Kubernetes `Secret`과 클러스터 범위 `GatewayClass` 읽기 권한이 필요하다. 실제 공개 경로로 부작용 없는 서명된 GitHub ping을 보내고 정상 응답, 잘못된 서명 거부, 정확한 경로 경계, Pod 자원·배치와 Cilium Gateway 상태를 확인한다.
 - Tunnel 교체 시 두 controller가 동일 DNS를 쓰지 않도록 기존 child Application의 자동 동기화까지 정지한다. 외부 DNS 소유권 충돌의 기본 재확인 간격은 300초다. 짧은 중단으로 이전할 때는 새 controller를 정지한 상태에서 DNS를 넘긴 뒤 시작하여 즉시 재관측하게 한다. 삭제 구간에 NXDOMAIN을 받은 클라이언트는 negative cache가 만료될 때까지 별도 지연이 생길 수 있다.
 - 비활성 controller 그룹(`access`, `privateNetwork`, `device`, `organization`)은 `0.4.0`부터 drift sweep에서도 제외되므로 최소 권한 토큰을 그대로 유지하고 DNS·Tunnel sweep만 실행한다.
 
-### Issue agent (n8n + HAPI)
+### Agent Platform (Temporal)
 
-`apps/objects/issue-agent/`는 GitHub App `bulgasaribot`이 설치된 저장소의 이슈·PR 자동화 중 hub·n8n·bridge를 `issue-agent` namespace에, `apps/objects/issue-agent-runner/`는 Runner Pod를 `issue-agent-runner` namespace에 배포한다. Runner 이미지는 계속 `apps/objects/issue-agent/`에서 빌드한다. 현재 운영 대상은 `isac322/cc-lb`다. 설계와 책임 경계는 `docs/issue-agent-platform.md`를 따른다. Argo CD 등록 파일은 `argocd/apps/issue-agent.yaml`, `argocd/apps/issue-agent-runner.yaml`, `argocd/appprojects/issue-agent.yaml`이다. 자동 merge는 하지 않는다.
+`apps/objects/agent-platform/` 소스를 기반으로 `agent-control`, `agent-sandbox`, `agent-builder` 세 네임스페이스(Argo CD `argocd/apps/agent-platform.yaml`, `argocd/appprojects/agent-platform.yaml`)가 GitHub App `bulgasaribot`(App ID `5063990`, 이슈/구현/PR)과 `haechibot`(App ID `5118831`, 독립 PR 리뷰)을 운영한다. 상세 설계는 [docs/issue-agent-platform.md](docs/issue-agent-platform.md)에 있다.
 
-- 구성: 각 Deployment는 단일 replica이며 `Recreate`로 교체한다.
-  - `issue-agent-bridge`: 서명 검증을 마친 GitHub delivery의 내부 수신(intake)·중복 방지·상태 SQLite와 n8n용 `/ops` API를 담당한다. GitHub 이슈·PR 쓰기는 모두 bridge op로만 일어난다.
-  - `issue-agent-n8n`: 수신 워크플로 `IssueAgentIntake01`이 GitHub webhook 서명을 검증해 bridge로 넘긴다. 워크플로 `IssueAgentMain01`이 triage·구현·후속 댓글·PR 리뷰 단계와 모든 GitHub 반영(라벨·댓글·push·PR·리뷰)을 소유하고, 모드별 HAPI 세션 루프는 하위 워크플로 `IssueAgentSession01`로 호출한다. 오류 워크플로는 `IssueAgentError01`이다.
-  - `issue-agent-hub`: HAPI Hub로, 세션·메시지 SQLite와 웹 UI를 제공한다.
-  - `issue-agent-runner`(`issue-agent-runner` namespace): HAPI Runner로, Codex를 실행하며 네이티브 `CODEX_HOME`, checkout, 주제별 worktree를 home PVC에 보존한다. 같은 Pod의 `publisher` 사이드카(Service `issue-agent-publisher.issue-agent-runner`, 포트 8090)가 checkout clone과 branch push만 담당하고, native sidecar `dockerd`가 Pod 전용 Docker daemon을 제공한다. Runner Pod는 replica 1과 `Recreate`를 유지하며 replica를 늘리지 않는다.
-
-  Hub, n8n, runner home(20Gi), bridge 상태는 각각 pillar-csi `ssd-ha`/`ssd-ha-retain` PVC에 저장하고, Docker 이미지와 build cache는 `issue-agent-runner-docker`(50Gi) PVC에 둔다. `issue-agent` namespace는 Pod Security `restricted`를 enforce하며 hub·n8n·bridge는 non-root다. `issue-agent-runner` namespace만 `privileged`를 enforce하고 audit·warn은 `restricted`로 둔다. 그 안에서 root·privileged로 실행하는 컨테이너는 `dockerd`뿐이고 runner와 publisher는 UID 1000 non-root다. 어느 Pod도 Kubernetes API 토큰을 마운트하지 않는다.
-- 흐름: 에이전트(Codex)는 GitHub에 아무것도 쓰지 않는다. 턴 끝에 `ISSUE_AGENT_RESULT <nonce> {json}` 한 줄로 구조화된 결과를 내고, bridge가 모드별 스키마로 검증한 뒤 n8n이 bridge op로 GitHub에 반영한다. 세션은 주제마다 하나다(이슈 `issue-<n>`, PR `review-pr-<n>`, HAPI branch는 `hapi-<worktree>`). bridge dispatcher는 저장소와 무관하게 전체에서 이벤트를 최대 10개(`MAX_ACTIVE_EVENTS`, 그중 `pr_review`는 최대 6개 `MAX_ACTIVE_REVIEWS`)까지 동시에 n8n에 넘기되, 같은 이슈·PR의 이벤트는 세션과 worktree를 공유하므로 한 번에 하나씩 들어온 순서대로 처리한다. `finish`는 `completed`를 먼저 커밋한 뒤 95초 archive를 시도하고, 실패 시 단일 `stages.archive_pending`을 남겨 Dispatcher가 유휴 시 회수한다. 비활성 세션을 재개할 때는 95초 archive 배리어 뒤 65초 resume을 호출하며, 형제 활성 이벤트가 있으면 archive하지 않는다.
-- HAPI `v0.34.4` 패치는 `stopSession`의 고아 `serverPid` 트리 정리, `/proc` starttime·`boot_id` 기반 runner/runtime 세대 marker, `hapi runner status --check [--max-age 180]`를 제공한다. HAPI 내장 30초 webhook 기본값을 사용하며 `HAPI_RUNNER_WEBHOOK_TIMEOUT_MS`는 없다. `_ensure_service_tier`와 `runner-healthcheck`는 삭제되었고 `runner/bootstrap.sh`와 `n8n-bootstrap.sh`는 유지되지만 구 state 삭제 및 단일 `workflow-import.json` 상태 처리 블록은 제거되었다. `issue-agent-runner-home-migrate`와 `.issue-agent-home-ready`는 삭제되었다. 구 `issue-agent/issue-agent-runner-home` Retain 백업 PVC는 보존한다.
-  - triage: 누구나 연 `issues.opened`(저장소 collaborator·owner가 아닌 사용자의 새 이슈는 전체 저장소 합산 1시간(rolling)에 10개까지, 넘으면 `rate_limited`), 또는 구현 단계가 아닌 이슈의 새 댓글. 에이전트가 `gh`로 이슈와 댓글을 직접 읽고(관련 이슈·PR은 `gh search`로 검색) `isac-issue-triage`로 분석해 TriageResult를 낸다. n8n이 카탈로그 라벨을 적용하고 분석 댓글을 게시한다. `next_action`이 `implement`면 같은 실행·같은 세션에서 구현으로 넘어가고, `await_info`/`await_decision`이면 질문 댓글에서 멈춘다.
-    - 신뢰와 기능 요청: 신뢰 사용자(collaborator 권한 `admin`/`write`)가 연 명확한 기능·문서 요청은 직접 지시로 보고 `enhancement`/`documentation` 라벨과 함께 바로 implement로 넘긴다(구조 변경이 필요하면 `triage:needs-structural-change`로 멈춘다). 비신뢰 사용자의 기능 요청은 바로 구현하지 않고 제안 트랙으로 간다: 현재 계약 확인, 실현 가능성 조사, 방향과 기각한 대안을 담은 제안 평가 댓글을 `enhancement` 라벨과 함께 게시하고 `await_decision`으로 멈춘다. 이후 신뢰 사용자가 댓글로 방향을 승인하면 다시 triage해 `triage:fix-direction-decided`와 `## Direction` 댓글을 남기고 implement로 넘어간다. 비신뢰 사용자의 댓글은 멘션이든 `agent:open-discussion` 경로든 추가 정보일 뿐 승인이 아니다. bridge는 actor의 신뢰 여부를 `begin` 응답의 `event.trusted`로 n8n에 넘기고, 에이전트는 그 밖의 사람을 `gh api repos/<owner>/<repo>/collaborators/<login>/permission`으로 확인한다. 버그와 기능 요청이 섞인 이슈는 따로 판정하고, 버그만 고치는 PR은 `Fixes` 대신 `Related to #<n>`을 쓴다.
-    - 보안 취약점: 확인되거나 의심되는 취약점은 공개 위치에 아무것도 남기지 않는다. 라벨·이슈 댓글·재현 페이로드 없이 TriageResult의 `security_advisory`로 write-up을 내면, n8n의 `github.security_advisory` op가 issue App으로 비공개 draft repository security advisory(GHSA)를 만들고 이벤트를 `triaged`로 끝낸다. advisory 생성은 이벤트마다 한 번이다(재시도 시 기존 draft를 찾아 재사용).
-  - 저장소 owner(`isac322/*`의 `isac322`)가 연 이슈는 자동 처리하지 않는다(`owner_issue_ignored`). 나중에 그 이슈에 `@bulgasaribot` 멘션 댓글을 달면 그 댓글로 triage부터 시작한다.
-  - implement: `isac-issue-to-pr`로 `hapi-issue-<n>` branch에 로컬 커밋만 하고 ImplementResult(`head_sha`, PR 제목·본문)를 낸다. n8n이 `git.push`(publisher 경유, force 없음)로 push하고 `github.pr_upsert`로 일반(비 Draft) PR을 열거나 제목·본문을 갱신한 뒤 이슈에 PR 링크를 남긴다. `no_change`는 이슈 댓글, `needs_info`는 질문 댓글과 `triage:needs-info` 라벨로 끝난다.
-  - 후속: 구현 단계 이슈의 새 댓글과 제목·본문 수정(`issues.edited`)은 `followup` 모드로 같은 세션에 전달되며(`receiving-code-review` 포함) 결과 처리는 implement와 같다. 에이전트는 `gh`로 이슈 제목·본문과 모든 댓글을 직접 읽고, 기록된 `pr_number`가 있으면 그 PR의 상태도 `gh`로 읽어 비교한 뒤 달라졌으면 커밋과 PR 제목·본문을 고친다. 진행 중인 PR의 요구사항은 신뢰 사용자의 댓글·수정만 바꿀 수 있고, 비신뢰 사용자의 입력은 지시가 아니라 판단할 정보다(질문이나 `needs_info`로 이어질 수 있다). PR이 merge·close됐으면 기본 브랜치를 branch에 merge한 뒤 새 PR을 연다.
-  - PR 리뷰: 설치된 저장소의 Draft가 아닌 모든 PR이 `pull_request` `opened`/`reopened`/`ready_for_review`로 자동 리뷰된다(작성자·sender 무관, dependabot·외부 기여자·bot PR 포함). 재요청은 PR 작성자 또는 저장소 collaborator·owner가 `User` sender로 남긴, 본문 어디든 `@haechibot` 멘션이 있는(대소문자 무시) PR 댓글뿐이다. 리뷰 세션은 구현 세션과 분리되어 있고(`review-pr-<n>`), PR head를 `git fetch origin pull/<n>/head`로 checkout해 base diff를 본다. 에이전트는 `gh`와 `gh api graphql`로 PR 제목·본문·파일·리뷰·댓글·리뷰 스레드와 연결 이슈(다른 저장소 포함)를 직접 읽는다. 에이전트가 `isac-pr-review`로 ReviewResult를 내면 n8n의 `github.review`가 리뷰 App(`haechibot[bot]`)으로 기존 스레드 답글·resolve를 먼저 게시하고 리뷰 하나를 제출한 뒤, 리뷰한 head에 commit status `issue-agent/review`를 남긴다(APPROVE → `success`, REQUEST_CHANGES·COMMENT → `failure`). 작성 App과 리뷰 App이 다르므로 bulgasaribot이 연 PR에도 실제 APPROVE/REQUEST_CHANGES가 달린다. 리뷰 본문과 리뷰 이벤트의 attention 댓글은 bridge가 단일 footer 블록(재리뷰 방법과 요청 자격 안내)을 덧붙여 게시하며 에이전트는 footer를 쓰지 않는다. PR 리뷰 이벤트의 attention 댓글과 `agent:needs-attention` 라벨도 리뷰 App이 게시한다. 리뷰 중 PR head가 바뀌면(결과의 `head_sha`와 다르면) 리뷰를 리뷰한 커밋(`commit_id=head_sha`)에 제출하고 본문 첫머리에 새 head가 리뷰되지 않았다는 안내와 재리뷰 명령을 넣으며, 새 head에는 `issue-agent/review` 상태를 남기지 않는다. force-push로 그 커밋이 PR에서 빠져 GitHub가 422로 거절하면 판정과 지적을 PR 댓글로 남긴다. 어느 경우든 attention으로 멈추지 않는다.
-- 정리: n8n `IssueAgentMain01`의 `Hourly cleanup` 트리거가 매시 정각 bridge `cleanup_closed` op를 부른다. GitHub에서 닫힌(merge 포함) 이슈·PR은 다음 정각에 에이전트 상태를 지운다. 대상은 HAPI 세션(superseded 포함, archive 후 삭제), publisher가 지우는 worktree·`hapi-*` branch ref·Codex rollout 파일, 그리고 bridge의 세션·단계 기록이다. GitHub의 이슈·PR·댓글·리뷰와 bridge 이벤트 기록은 남는다. 진행 중인 이벤트가 있거나 다시 열린 주제는 건드리지 않는다. 정리된 주제에 새 이벤트가 오면 새 세션과 worktree로 시작한다. 한 주제의 실패는 다른 주제를 막지 않고, 실패한 주제는 상태를 남겨 다음 정각에 다시 시도한다. 연속 3회 실패한 주제(`persistent_errors`)가 있을 때만 n8n 실행이 실패로 표시된다. 컨테이너가 root로 쓴 worktree 파일은 publisher가 `foreign_owner`로 남기고, dockerd 사이드카의 `dockerd-janitor`가 5분마다 Go helper `issue-agent-chown-sweep`으로 UID 1000에 되돌린다. helper는 checkout 루트를 연 fd에서 `openat`·`fstatat`·`fchownat`(모두 symlink를 따라가지 않음)으로 worktree 아래만 돌고 다른 파일시스템은 건너뛰므로, 에이전트가 경로를 symlink로 바꿔도 root의 chown이 worktree 밖으로 가지 않는다. Docker 데이터 정리는 maintenance lease로 한다. 정리 뒤 janitor status(publisher `GET /janitor/status`)가 900초 안에 쓰였고 Docker 데이터 PVC 사용률이 70%를 넘으며 idle(dispatch 중인 이벤트, `time_budget` park, thinking 중이거나 요청이 남은 HAPI 세션이 없음)이면 bridge가 `maintenance_until`(20분)을 DB에 기록하고 그 값을 `lease_until`로 prune을 요청한다. 그동안 새 이벤트는 dispatch되지 않는다. janitor는 유효한 lease가 있고 실행 중인 컨테이너가 없을 때만 24시간 넘은 이미지·build cache를 prune하고(85%를 넘으면 쓰지 않는 것 전부), 끝난 lease를 status에 남겨 bridge가 hold를 일찍 풀게 한다. 작업이 끊이지 않아 lease가 나오지 않아도, 사용률이 85%(`ISSUE_AGENT_JANITOR_PRESSURE_PCT`)를 넘으면 janitor가 lease 없이 컨테이너가 참조하지 않는 12시간 넘은 이미지와 12시간 넘은 build cache만 지운다(pressure prune). 볼륨과 컨테이너는 건드리지 않는다.
-- 이미지: HAPI Hub와 Runner는 공개 이미지 `ghcr.io/isac322/issue-agent-hapi`, `ghcr.io/isac322/issue-agent-runner`를 digest로 고정하며 pull Secret이 필요 없다. publisher는 Runner 이미지를 그대로 쓴다. 이미지에는 레포에 있는 지침(`profile/AGENTS.md`)·스킬(`profile/skills/` → `/etc/codex/skills`)·스크립트만 들어가고 자격증명은 넣지 않는다. n8n은 공식 이미지를 digest로 고정한다. dockerd 이미지(`Dockerfile.dockerd`)는 digest로 고정한 `docker:29.9.3-dind` 위에 `util-linux-misc=2.42.3-r1`만 빌드 때 설치하며, 실행 중에는 패키지를 설치하지 않는다. base 이미지의 `iptables`·`ip6tables`가 `nf_tables` backend인지는 빌드 때와 `dockerd-start` 실행 때 확인한다. Runner 이미지의 Docker CLI·buildx·compose도 digest로 고정한 `docker:29.9.3-cli`에서 복사한다.
-- Codex 도구: Runner 이미지에 CodeGraph를 `runner/tools/package-lock.json`(npm integrity 고정)으로 설치한다. MCP 서버는 Codex 시스템 설정(`runner/codex/config.toml` → `/etc/codex/config.toml`, `CODEGRAPH_MCP_TOOLS="search,callers,callees,impact,node,explore"`)에, hook은 `runner/codex/requirements.toml` → `/etc/codex/requirements.toml`의 managed hook으로 둔다. managed hook은 정책상 신뢰되므로 무인 Runner에서도 `/hooks` 승인 없이 실행되고 사용자 설정으로 끌 수 없다. SessionStart hook `codegraph-index`는 세션 worktree에 CodeGraph 색인을 만들거나 동기화한다. `.codegraph/`는 전역 git exclude(`runner/gitignore`)로 커밋되지 않는다.
-- 빌드 캐시: Runner 이미지에 sccache를 체크섬 고정으로 설치한다. Rust는 `RUSTC_WRAPPER=sccache`로, C/C++는 `PATH`에서 `/usr/bin`보다 앞선 `cc`·`gcc`·`c++`·`g++` wrapper(`runner/sccache-cc`)로 sccache를 거친다. CMake는 `CMAKE_C_COMPILER_LAUNCHER`·`CMAKE_CXX_COMPILER_LAUNCHER`도 sccache로 둔다. Rust `cc` crate나 CMake launcher처럼 sccache가 이미 감싼 호출에서는 wrapper가 부모 프로세스를 보고 실제 컴파일러를 바로 실행해 이중으로 감싸지 않는다. 캐시(`SCCACHE_DIR=/home/agent/.cache/sccache`, 최대 `5G`)는 기존 home PVC에 있어 worktree·세션·Pod 재시작을 넘어 공유된다. 의존성 crate와 C/C++ 오브젝트는 캐시되지만, incremental로 빌드되는 워크스페이스 자기 crate와 링크는 캐시되지 않는다.
-- 툴체인: Runner 이미지에는 Rust(rustup, toolchain은 home PVC에 lazy 설치), Go(`/usr/local/go`, 체크섬 고정), gcc/g++, CMake, Python 3, Node가 있다. Go의 `GOPATH`(모듈 캐시, `go install` 도구)와 `GOCACHE`는 기본값인 `$HOME` 아래라 home PVC에 남는다. `go.mod`가 더 새 toolchain을 요구하면 `GOTOOLCHAIN=auto`로 받아 `GOPATH`에 둔다.
-- Provider: `external-secret-model-api.yaml`이 모델 API SSM 항목(`/homelab/cluster/backbone/token/hermes/model-api`)에서 Runner 전용 Secret `issue-agent-model-api`(`MODEL_API_KEY`, `config.toml`)를 만든다. Runner는 모델 API에 직접 연결하며 `managed_config.toml`이 에이전트 하위 셸에서 `*KEY*` 환경변수를 제거한다. n8n은 모델을 호출하지 않는다. Secret 변경 후에는 Runner Pod를 재시작한다.
-- 저장소: `repo-registry.json`은 `defaults`(agent `codex`, model `gpt-6.1-sol`, permission `yolo`)와 저장소별 override만 가진다. model은 새 세션을 spawn할 때만 적용되고, 이미 만들어진 세션은 resume할 때 원래 모델을 유지한다. 사용자 목록은 없고, 신뢰 사용자는 collaborator 권한 API가 `admin`/`write`를 돌려주는 저장소 collaborator·owner다(SQLite 600초 캐시, 조회 실패면 HTTP 503 `permission_unavailable`). n8n 수신 워크플로가 검증한 App 서명이 설치를 증명하므로 설치된 모든 저장소의 이벤트를 받는다. 기본 브랜치는 webhook payload에서 읽고, checkout(`/home/agent/checkouts/<owner>/<name>`)은 첫 세션 생성 때 publisher가 clone한다. 대상 저장소를 늘리려면 App 설치 범위를 바꾼다.
-- GitHub 인증: 작성용 App `bulgasaribot`(App ID `5063990`, installation `164533066`, bot `bulgasaribot[bot]`, user ID `333478113`)과 리뷰 전용 App `haechibot`(App ID `5118831`, installation `166063086`, bot `haechibot[bot]`, user ID `335401592`)을 쓴다. 두 App 모두 `isac322/cc-lb`, `isac322/flareway`, `isac322/krema`, `isac322/pillar-csi`, `isac322/kwin-mcp`, `isac322/rkmon`에 설치돼 있다. 리뷰 App은 webhook이 없고 이벤트는 bulgasaribot webhook으로만 받는다.
-  - 개인키는 Terraform Cloud 민감 변수 `github_app_private_key_bulgasaribot`/`github_app_private_key_haechibot`와 SSM `/homelab/cluster/backbone/github-app/{bulgasaribot,haechibot}/private-key`가 소유한다. 원본은 TFC 변수에 있고, git-crypt로 잠긴 `0-configure-saas` state와 로컬 tfvars는 bootstrap apply할 때만 필요하다.
-  - ESO가 설치 토큰 네 개를 15분마다 갱신한다. 저장소 제한은 없고 App 설치 범위를 따른다. read·push 토큰은 `issue-agent-runner`에서 발급하므로, 이 namespace에도 같은 SSM 항목에서 만든 bulgasaribot App 개인키 Secret `issue-agent-github-app`이 있다.
-    - `issue-agent-github-read`(`issue-agent-runner` namespace): Runner 에이전트 컨테이너용 읽기 전용(contents/issues/pull_requests read). Git과 `gh`는 디렉터리로 마운트한 `hosts.yml`을 읽는다.
-    - `issue-agent-github-push`(`issue-agent-runner` namespace): contents write. publisher 컨테이너에만 마운트한다.
-    - `issue-agent-github-token`: bridge용 issues/pull_requests/contents write와 repository_advisories write. GraphQL `resolveReviewThread`가 GitHub App에 contents write를 요구해서 넣었고, repository_advisories write는 취약점 이슈의 draft security advisory 생성에 쓴다(App 등록에도 같은 권한이 있어야 한다). bridge는 push하지 않는다.
-    - `issue-agent-github-review`: 리뷰 App 토큰(pull_requests/statuses/contents write, issues read). bridge에만 마운트하며 리뷰 제출·스레드 답글·resolve·commit status에만 쓴다.
-  - bridge는 `issue-agent-publisher` Secret의 bearer 토큰으로 publisher를 호출한다. 이 Secret과 push 토큰은 에이전트 컨테이너에 마운트하지 않는다.
-  - `issue-agent`가 원본인 `issue-agent-hapi-auth`(`CLI_API_TOKEN`)와 `issue-agent-publisher`(`token`)는 `issue-agent-runner`의 ESO `SecretStore` `issue-agent`가 1시간마다 복제한다. 복제용 ServiceAccount는 `issue-agent`에서 이 두 Secret 이름에 대한 `get`만 가진다.
-  - `GH_TOKEN`·`GITHUB_TOKEN` 환경변수나 `subPath` 마운트를 추가하지 않는다. Git 작성자와 bridge의 `GITHUB_BOT_LOGIN`은 `bulgasaribot[bot]`, 리뷰용 `GITHUB_REVIEW_BOT_LOGIN`은 `haechibot[bot]`으로 설정하며 재리뷰 명령 `@haechibot review`도 이 값에서 온다.
-- 인터넷 공개 경로: `https://issue-agent-webhook.bhyoo.com/webhooks/github`만 Flareway Gateway의 Cloudflare Tunnel로 노출하며, 이 경로는 n8n(Service `issue-agent-n8n`, 포트 5678)으로 간다. n8n webhook 경로 접두사는 `N8N_ENDPOINT_WEBHOOK=webhooks`라 운영 URL이 `/webhooks/<path>`다.
-  - 수신 흐름: GitHub → n8n `IssueAgentIntake01`(Webhook `github`, Raw Body) → `Verify GitHub signature` 노드(`X-Hub-Signature-256` 검증) → bridge 내부 `POST /webhooks/github`. 서명이 틀리거나 없으면 n8n이 HTTP 401 `{"status":"bad_signature"}`로 답하고 bridge에는 아무것도 전달하지 않는다. 검증된 요청은 원본 바이트 그대로 `X-GitHub-Event`·`X-GitHub-Delivery`와 함께 bridge로 넘기고, bridge의 상태 코드와 JSON 본문을 GitHub에 그대로 돌려준다. bridge에 연결하지 못하면 503 `{"status":"bridge_unavailable"}`이다.
-  - 서명 secret은 `issue-agent-webhook` Secret의 `secret` 키이며 App webhook secret과 일치해야 한다. n8n이 `/run/issue-agent-n8n/webhook`에 마운트하고 bootstrap이 자격증명 `iaWebhookSign001`(`webhookSigningSecretApi`)로 갱신한다. bridge는 이 Secret을 마운트하지 않는다.
-  - bridge의 `/webhooks/github`와 `/ops`, n8n 내부 webhook(`/webhooks/issue-agent`)은 클러스터 내부 전용이다. bridge의 두 경로는 `issue-agent-bridge-ops` Secret의 `bridge-ops-token`(n8n 자격증명 `iaBridgeOps00001`)으로, n8n 내부 webhook은 같은 Secret의 `n8n-webhook-token`으로 bearer 인증한다. bridge는 토큰이 틀리거나 없으면 401 `{"status":"unauthorized"}`로 답하고 아무것도 저장하지 않는다.
-  - 서명 검증 노드는 커뮤니티 패키지 `n8n-nodes-webhook-signature@0.1.2`다. `deployment-n8n.yaml`의 `N8N_COMMUNITY_PACKAGES`가 버전과 npm integrity(`sha512-...`)로 고정하고(`N8N_COMMUNITY_PACKAGES_MANAGED_BY_ENV=true`, `N8N_UNVERIFIED_PACKAGES_ENABLED=false`), `n8n start`가 시작할 때 npm에서 설치·갱신하며 목록에 없는 패키지는 제거한다. 올리려면 새 버전의 `npm view n8n-nodes-webhook-signature@<version> dist.integrity` 값과 변경 내역(노드 이름·매개변수·자격증명 필드)을 확인한 뒤 `version`과 `checksum`을 함께 바꾸고 n8n을 재시작한다. 노드 type·version이나 매개변수가 바뀌었으면 `n8n-intake-workflow.json`도 같이 고친다.
-- 운영자 접근: WireGuard 연결 후 내부 `bhyoo-gateway`로 접속한다. 두 UI 모두 인증을 유지한다.
-  - HAPI: `https://hapi.bhyoo.com`에 `issue-agent-hapi-auth` Secret의 `CLI_API_TOKEN`으로 로그인한다.
-  - n8n: `https://n8n.bhyoo.com`에 `bhyoo@bhyoo.com`으로 로그인한다. 비밀번호는 `issue-agent-n8n-owner` Secret의 `password` 키에 있다. n8n에는 bcrypt 해시만 전달되며, 소유자 정보는 시작할 때마다 이 Secret으로 다시 적용된다.
-
-  비밀값은 채팅·로그·문서에 남기지 않는다. 생성된 인증 값(HAPI 토큰, webhook secret, n8n 암호화 키와 소유자 비밀번호, bridge·n8n·publisher 토큰)은 ESO Password generator가 한 번 만들고 다시 생성하지 않는다.
-
-```bash
-kubectl --context homelab-backbone -n issue-agent get secret issue-agent-n8n-owner -o jsonpath='{.data.password}' | base64 -d
-kubectl --context homelab-backbone -n issue-agent logs deployment/issue-agent-bridge
-kubectl --context homelab-backbone -n issue-agent logs deployment/issue-agent-n8n
-kubectl --context homelab-backbone -n issue-agent-runner logs deployment/issue-agent-runner -c publisher
-kubectl --context homelab-backbone -n issue-agent-runner logs deployment/issue-agent-runner -c dockerd
-```
-
-#### 라벨
-
-에이전트는 bridge의 라벨 카탈로그 이름만 요청할 수 있다. 저장소에 없는 라벨은 카탈로그의 설명·색으로 만들고, 있는 라벨은 그대로 쓴다. 같은 그룹의 라벨을 추가하면 그 그룹의 다른 라벨은 같은 op에서 제거된다.
-
-| 라벨 | 그룹 | 의미 |
-|---|---|---|
-| `repro:reproduced` / `repro:not-reproduced` / `repro:blocked` | repro | 로컬 재현됨 / 재현 안 됨 / 조건 부족으로 판단 불가 |
-| `triage:root-cause-identified` | — | 증거로 원인 확정 |
-| `triage:needs-info` | — | 제보자 답변 대기 |
-| `triage:fix-direction-decided` / `triage:needs-structural-change` | direction | 수정 방향 확정 / 구조 변경이라 메인테이너 결정 필요 |
-| `bug` / `enhancement` | kind | 결함 / 기능 요청 |
-| `documentation`, `duplicate` | — | 문서, 중복 |
-| `agent:needs-attention` | — | 자동화가 오류로 멈춤. bridge만 붙이고 뗀다 |
-
-#### 오류 알림과 재시도
-
-에이전트를 실행하는 모든 경로는 GitHub에 보이는 상태로 끝난다. 성공은 결과 댓글·리뷰, 실패는 해당 이슈/PR의 attention 댓글과 `agent:needs-attention` 라벨이다. attention 댓글에는 멈춘 n8n 노드 또는 단계, 이벤트 종류, delivery ID, n8n 실행 링크(`https://n8n.bhyoo.com/workflow/IssueAgentMain01/executions/<id>`), HAPI 세션 링크, 재시도 방법이 들어간다. 댓글과 라벨 중 하나라도 실패하면 bridge가 backoff 후 둘 다 적용될 때까지 다시 시도한다(숨은 marker로 중복 게시 없음).
-
-- 워크플로 노드 실패는 `Mark needs attention`(`bridge fail`)으로, 처리되지 않은 n8n 오류는 `IssueAgentError01`의 `fail_execution`으로 들어온다. HTTP 노드는 5회×5초 엔진 재시도만 수행한다. `Session status`·`Send status`의 성공 외 출력과 `Turn state`의 `lost`는 `Return failure`로 모이며, bridge가 앞단 `step_retries`를 최대 10회·120초 간격으로 조용히 재큐잉한다.
-- `finish`는 완료를 먼저 커밋하고 archive를 시도한다. 실패하면 `stages.archive_pending`을 남기며 Dispatcher가 같은 주제의 활성 슬롯이 없을 때 회수한다. 취소된 리뷰도 같은 단일 키를 사용한다. 시간 예산 유예가 끝나도 archive 성공 전에는 `time_budget_expired`로 확정하지 않는다.
-- `_resume`의 500 `resume_failed` ownership 충돌은 `park_class: null`로 operator park하고 자동 `pr_review` 재시도를 하지 않는다. 503만 `retryable: true, park_class: "hub_5xx"`이며, 409 `resume_unavailable`만 대체 spawn 후보이다. `session_turn`의 `lost`는 `retryable: true`를 반환하고 완료 시 `step_retries`를 초기화한다.
-- retryable `fail`/`fail_execution`은 댓글·라벨·`blocked=1` 없이 `state="accepted"`, `next_attempt_at=now+120`, 원래 `stages`·`localId`·`pr_repair` lease를 보존해 최대 10회 재큐잉한다. 11번째에만 `park_class: null` attention을 한 번 게시하고, accepted 상태의 늦은 중복 실패는 `already: true`다.
-
-```bash
-kubectl --context homelab-backbone -n issue-agent exec deploy/issue-agent-bridge -c bridge -- python -B -c '
-import json, sys, urllib.request
-token = open("/run/issue-agent/ops/bridge-ops-token").read().strip()
-req = urllib.request.Request("http://127.0.0.1:8080/ops", sys.argv[1].encode(),
-                             {"Content-Type": "application/json", "Authorization": "Bearer " + token})
-print(urllib.request.urlopen(req).read().decode())
-' '{"op":"retry_event","delivery_id":"<delivery-id>"}'
-```
-
-#### PR 리뷰 재요청과 merge 제한
-
-GitHub App은 PR reviewer로 지정할 수 없다. REST로 `ironeater[bot]`(현 `bulgasaribot[bot]`)을 reviewer로 요청하면 오류 없이 무시되는 것을 확인했다. 그래서 재리뷰는 PR 댓글 `@haechibot review`로 요청한다. 재리뷰 본문의 첫 절은 이전 지적의 Closed/Open 상태다. PR에 새 commit이 올라오면 새 head에는 상태가 없으므로 다시 리뷰를 요청해야 merge할 수 있다.
-
-merge 강제는 ruleset `issue-agent review`가 맡는다: `isac322/flareway`(`main`)와 `isac322/krema`(`master`)에서 리뷰 App(integration `5118831`)이 남긴 `issue-agent/review` 상태가 `success`여야 merge·push할 수 있다. bypass는 없으므로 기본 브랜치에 직접 push할 수 없고 모든 변경은 PR과 봇 승인을 거친다. `isac322/cc-lb`는 GitHub Free의 private 저장소라 ruleset API가 403을 반환하므로 강제하지 않는다.
-
-#### n8n UI 수정
-
-n8n은 시작 시 Git 원본 워크플로를 `IssueAgentError01`, `IssueAgentSession01`, `IssueAgentMain01`, `IssueAgentIntake01` 순서로 동기화한다. 내부 `workflow-import.json` 단일 파일은 삭제되었고, `/home/node/.n8n/issue-agent/workflow-import-<id>.json`처럼 워크플로별 상태 파일을 사용한다. UI 수정 충돌은 `issue-agent-records n8n-workflows`로 현재 `versionId`와 Git 원본을 비교해 해당 JSON 원본에 반영한 뒤 조정한다.
-
-n8n 실행 기록은 성공·실패 모두 저장하며 자동 정리하지 않는다. 단, 수신 워크플로 `IssueAgentIntake01`은 delivery마다 원본 본문을 담으므로 실패 실행만 저장한다(GitHub App의 Recent Deliveries에 모든 응답이 남는다).
-
-이슈 댓글은 이슈에 `agent:open-discussion` 라벨이 있으면 누구의 것이든 멘션 없이 처리한다. 이 경로에서도 bridge가 댓글 작성자의 신뢰 여부를 계산해 넘기며(권한 조회 실패면 비신뢰로 보고 경고 로그만 남긴다), 비신뢰 사용자의 댓글은 정보로만 쓰고 승인이나 지시로 받지 않는다. 라벨이 없으면 `@bulgasaribot` 멘션이 있는 collaborator·owner 댓글만 처리한다(멘션 없음 `issue_comment_ignored`, 비신뢰 멘션 `actor_not_allowed`). 이 라벨은 저장소마다 maintainer가 만든다. 배포 전 bridge 회귀 검증은 `python3 -B -m unittest apps/objects/issue-agent/test_bridge.py`로 실행한다.
-
-기록 조회·내보내기는 [`issue-agent-records`](apps/objects/issue-agent/operations/issue-agent-records), 온라인 SQLite 백업은 [`issue-agent-backup`](apps/objects/issue-agent/operations/issue-agent-backup)을 사용한다. 사용법·복원 전제조건은 [운영 절차](apps/objects/issue-agent/operations/README.md)에 있다. 네이티브 기록은 보관된 세션도 조회할 수 있다. 원본 DB 백업은 인증 자료가 포함될 수 있는 비공개 운영자 자료이며 외부 조회용 export와 구분한다.
-
-세 스크립트는 hub·bridge·n8n을 `--namespace`(기본 `issue-agent`)에서, Runner를 `--runner-namespace`(기본 `issue-agent-runner`)에서 읽는다. `issue-agent-runner-home-migrate`와 `.issue-agent-home-ready`는 더 이상 존재하지 않으며, 구 `issue-agent/issue-agent-runner-home` Retain 백업 PVC만 보존된다. Runner 안의 [`issue-agent-docker-smoke`](apps/objects/issue-agent/operations/issue-agent-docker-smoke)는 Pod 전용 Docker daemon의 build와 bind mount를 확인한다. 부작용과 실행 순서는 [운영 절차](apps/objects/issue-agent/operations/README.md)에 있다.
-
-기존 Archon은 새 시스템 webhook 전환 검증 후 완전히 제거했다. 전용 코드·Kubernetes/ArgoCD 정의 19개, `archon` namespace와 두 PVC(20Gi+1Gi), rock5bp의 backing zvol, `archon.bhyoo.com`·`archon-webhook.bhyoo.com` DNS가 제거됐다. 재사용하는 GitHub App과 인증 경로는 `ironeater`로 이름을 바꿨다. GitHub의 기존 이슈·PR은 삭제하지 않았다.
+- **네임스페이스와 책임 분리**:
+  - `agent-control`: `agent-webhook`(Flareway 공개 인테이크 `/webhooks/github`·`/webhooks/github/bulgasaribot`, `X-Hub-Signature-256` 검증 및 Temporal `workflow` 시그널링), `temporal` + `temporal-ui`(Tailscale/WireGuard 내부 노출) + `cnpg-temporal`(PostgreSQL 영속 상태), `control-worker`(유일한 GitHub 쓰기·push·PR·라벨·리뷰 게시 및 VersityGW presigned URL 중개자). `control-worker`는 `rock5bp` 외 노드에 배치해 I/O를 분리한다.
+  - `agent-sandbox` (`PodSecurity enforce: restricted`): `haechibot-worker`(`haechi-sandbox` 큐). Stateless 읽기 전용 PR 리뷰를 수행하며 Docker socket이나 영구 PVC 없이 실행한다.
+  - `agent-builder` (`PodSecurity enforce: privileged`, `audit/warn: restricted`): `bulgasaribot-worker`(`bulgasari-builder` 큐, `rock5bp` 고정). `bulgasaribot-worktrees`(`80Gi` PVC, `/home/agent`)·`bulgasaribot-docker`(`60Gi` PVC, `/var/lib/docker`)·`tmp`(`16Gi` emptyDir)와 native sidecar `dockerd`(Docker authz plugin·`/dev/dri/{card0,renderD128}`·`dockerd-janitor`)를 사용한다. 읽기 전용 GitHub 토큰만 보유하며 Cilium L7 정책으로 RFC1918 `:443`, 미허가 S3 경로, 비허용 Temporal RPC를 차단한다.
+- **GitHub 반영·리뷰 정책**:
+  - 코딩·리뷰 에이전트는 구조화된 JSON(`TriageResult` / `ImplementResult` / `ReviewResult`)만 반환하고, `control-worker`가 S3 `git bundle` 및 시각 증거를 검증한 뒤 베어 미러를 통해 push/PR/리뷰/라벨(`LABEL_CATALOG`)을 반영한다.
+  - `merge`는 사람이 소유한다(PR 댓글의 명시적 `@bulgasaribot` 머지 명령 또는 `ready` 알림 `@project_owner` 할당으로만 SHA-guarded squash merge).
+  - PR 리뷰 규칙: `isac322/flareway`(`main`), `isac322/krema`(`master`) 등 ruleset `issue-agent review`가 활성화되어 있으면 `haechibot`의 `issue-agent/review` status가 `success`여야 merge할 수 있다(아래 `res-cc-lb-ruleset.tf` 참고).
+  - 레거시 `n8n` + `HAPI`(`issue-agent` / `issue-agent-runner`) 스택은 Temporal `agent-platform` 전환 및 전 항목 Live QA 통과 후 완전히 폐기되었다.
 
 ## GitHub Pages custom domain
 
