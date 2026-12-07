@@ -16,7 +16,6 @@ clusterSecretStore:
         - immich
         - issue-agent
         - issue-agent-runner
-        - model-gateway
         - prometheus
   aws:
     region: ap-northeast-2

@@ -11,8 +11,6 @@ spec:
       name: backbone
     - namespace: issue-agent-runner
       name: backbone
-    - namespace: model-gateway
-      name: backbone
   clusterResourceWhitelist:
     - group: ''
       kind: Namespace
