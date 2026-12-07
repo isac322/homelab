@@ -184,6 +184,57 @@ CODEGRAPH_MCP_TOOLS = "search,callers,callees,impact,node,explore"
 `;
 
 /**
+ * Injects or updates `base_url` and `model_catalog_url` inside `[model_providers.cclb]`
+ * (never leaking into `[model_providers.cclb.*]` subtables) when `CODEX_BASE_URL` is provided.
+ */
+export function applyCodexBaseUrl(baseConfig: string, codexBaseUrl?: string): string {
+  const trimmed = codexBaseUrl?.trim();
+  if (!trimmed) {
+    return baseConfig;
+  }
+  const normalized = trimmed.replace(/\/+$/, '');
+  const baseUrlLine = `base_url = ${JSON.stringify(normalized)}`;
+  const catalogUrlLine = `model_catalog_url = ${JSON.stringify(`${normalized}/models`)}`;
+
+  const lines = baseConfig.split('\n');
+  const headerIdx = lines.findIndex((line) => /^\s*\[model_providers\.cclb\]\s*(?:#.*)?$/.test(line));
+  if (headerIdx === -1) {
+    const suffix = baseConfig.endsWith('\n') || baseConfig === '' ? '' : '\n';
+    return `${baseConfig}${suffix}\n[model_providers.cclb]\nname = "OpenAI"\n${baseUrlLine}\n${catalogUrlLine}\nenv_key = "CC_LB_PROXY_KEY"\nwire_api = "responses"\nsupports_websockets = true\n`;
+  }
+
+  let endIdx = lines.length;
+  for (let i = headerIdx + 1; i < lines.length; i += 1) {
+    if (/^\s*\[/.test(lines[i] ?? '')) {
+      endIdx = i;
+      break;
+    }
+  }
+
+  let hasBaseUrl = false;
+  let hasCatalogUrl = false;
+  for (let i = headerIdx + 1; i < endIdx; i += 1) {
+    const line = lines[i] ?? '';
+    if (/^\s*base_url\s*=/.test(line)) {
+      lines[i] = baseUrlLine;
+      hasBaseUrl = true;
+    } else if (/^\s*model_catalog_url\s*=/.test(line)) {
+      lines[i] = catalogUrlLine;
+      hasCatalogUrl = true;
+    }
+  }
+
+  const inserts: string[] = [];
+  if (!hasBaseUrl) inserts.push(baseUrlLine);
+  if (!hasCatalogUrl) inserts.push(catalogUrlLine);
+  if (inserts.length > 0) {
+    lines.splice(headerIdx + 1, 0, ...inserts);
+  }
+
+  return lines.join('\n');
+}
+
+/**
  * Prepares an ephemeral per-run CODEX_HOME containing system AGENTS.md and config.toml
  * with the checked-out PR worktree explicitly pinned as `trust_level = "untrusted"`.
  * Injects `[mcp_servers.codegraph]` only when requested (`deep` review tier or issue tasks).
@@ -193,6 +244,7 @@ export async function prepareIsolatedCodexHome(params: {
   repoRoot: string;
   etcCodexDir?: string;
   enableCodeGraph?: boolean;
+  codexBaseUrl?: string;
 }): Promise<string> {
   const etcDir = params.etcCodexDir ?? process.env.ETC_CODEX_DIR ?? '/etc/codex';
   await fs.mkdir(params.baseDir, { recursive: true });
@@ -210,11 +262,12 @@ export async function prepareIsolatedCodexHome(params: {
     }
   }
 
+  const configuredBase = applyCodexBaseUrl(baseConfig, params.codexBaseUrl);
   const codegraphBlock = params.enableCodeGraph ? CODEGRAPH_MCP_CONFIG_BLOCK : '';
   const trustBlock = `\n[projects.${JSON.stringify(params.repoRoot)}]\ntrust_level = "untrusted"\n`;
   await fs.writeFile(
     path.join(codexHome, 'config.toml'),
-    `${baseConfig}${codegraphBlock}${trustBlock}`,
+    `${configuredBase}${codegraphBlock}${trustBlock}`,
     { mode: 0o600 },
   );
 
@@ -229,6 +282,7 @@ export function buildCodexProcessEnv(params: {
   codexHome: string;
   homeDir: string;
   ghConfigDir?: string;
+  ccLbProxyKey?: string;
 }): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -245,6 +299,10 @@ export function buildCodexProcessEnv(params: {
   };
   if (params.ghConfigDir) {
     env.GH_CONFIG_DIR = params.ghConfigDir;
+  }
+  const trimmedKey = params.ccLbProxyKey?.trim();
+  if (trimmedKey) {
+    env.CC_LB_PROXY_KEY = trimmedKey;
   }
   return env;
 }
@@ -354,6 +412,8 @@ export interface RunCodexPrReviewOptions {
   homeDir?: string;
   ghConfigDir?: string;
   etcCodexDir?: string;
+  codexBaseUrl?: string;
+  ccLbProxyKey?: string;
   signal?: AbortSignal;
   onProgress?: (eventType: string) => void;
   codexFactory?: CodexFactory;
@@ -374,12 +434,14 @@ export async function runCodexPrReview(
     repoRoot: options.repoRoot,
     etcCodexDir: options.etcCodexDir,
     enableCodeGraph,
+    codexBaseUrl: options.codexBaseUrl ?? process.env.CODEX_BASE_URL,
   });
 
   const env = buildCodexProcessEnv({
     codexHome,
     homeDir,
     ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
+    ccLbProxyKey: options.ccLbProxyKey ?? process.env.CC_LB_PROXY_KEY,
   });
 
   try {
@@ -478,6 +540,8 @@ export interface RunCodexIssueTaskOptions {
   homeDir?: string;
   ghConfigDir?: string;
   etcCodexDir?: string;
+  codexBaseUrl?: string;
+  ccLbProxyKey?: string;
   signal?: AbortSignal;
   onProgress?: (eventType: string) => void;
   codexFactory?: CodexFactory;
@@ -493,12 +557,14 @@ export async function runCodexIssueTask(
     baseDir,
     repoRoot: options.repoRoot,
     etcCodexDir: options.etcCodexDir,
+    codexBaseUrl: options.codexBaseUrl ?? process.env.CODEX_BASE_URL,
   });
 
   const env = buildCodexProcessEnv({
     codexHome,
     homeDir,
     ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
+    ccLbProxyKey: options.ccLbProxyKey ?? process.env.CC_LB_PROXY_KEY,
   });
 
   try {
