@@ -14,7 +14,13 @@ import {
   isDependencyFile,
 } from '../context-pack/classifier.js';
 import { evaluateReviewVerdict } from '../context-pack/r2-policy.js';
-import { deduplicateFindings, runReviewLens, type LensOutput, type ReviewLensId } from '../harness/lens-runner.js';
+import {
+  deduplicateFindings,
+  resolveChallengerMaxTurns,
+  runReviewLens,
+  type LensOutput,
+  type ReviewLensId,
+} from '../harness/lens-runner.js';
 import type { HindsightClient } from '../harness/tools.js';
 import { checkoutPrWorktree, getPullRequestSnapshot, readTokenFromFile } from './github.js';
 import { createS3JsonStore, loadS3ConfigFromEnv, parseS3Uri, type JsonObjectStore } from './s3.js';
@@ -333,6 +339,11 @@ export function createSandboxHaechiActivities(options: {
             token,
             workspaceBaseDir: options.workspaceBaseDir,
           });
+          const hbTimer = setInterval(() => {
+            if (!ctx.cancellationSignal.aborted) {
+              ctx.heartbeat({ stage: 'challenging', repo: input.repo, prNumber: input.prNumber });
+            }
+          }, 25_000);
           try {
             const challengePack = await buildContextPack({
               repoRoot: worktree.repoRoot,
@@ -357,11 +368,12 @@ export function createSandboxHaechiActivities(options: {
                 hindsightCapabilityToken: options.hindsightBrokerToken,
               },
               round: input.round,
-              maxTurns: 6,
+              maxTurns: resolveChallengerMaxTurns(),
               signal: ctx.cancellationSignal,
             });
             vettedFindings = challengerRes.findings;
           } finally {
+            clearInterval(hbTimer);
             await worktree.cleanup();
           }
         } catch (err) {

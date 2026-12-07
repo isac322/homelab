@@ -85,6 +85,8 @@ export function parseDependabotTitle(title: string): DependencyUpdate[] {
   ];
 }
 
+export const OPEN_PULLS_PAGE_SIZE = 100;
+
 export async function listOpenPullRequests(
   repo: string,
   token: string,
@@ -96,7 +98,7 @@ export async function listOpenPullRequests(
   }
 
   const res = await fetch(
-    `${GITHUB_API_BASE}/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=20`,
+    `${GITHUB_API_BASE}/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=${OPEN_PULLS_PAGE_SIZE}`,
     { headers },
   );
 

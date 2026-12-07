@@ -5,9 +5,14 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client, Connection } from '@temporalio/client';
 import { loadAllRepoProfiles } from '../config/profiles.js';
-import { mentionSignal, prReviewWorkflow, synchronizeSignal } from '../workflows/pr-review.js';
+import { closedSignal, mentionSignal, prReviewWorkflow, synchronizeSignal } from '../workflows/pr-review.js';
 import type { ShadowReport } from './control-worker.js';
-import { isBotLogin, listOpenPullRequests, readTokenFromFile } from './github.js';
+import {
+  isBotLogin,
+  listOpenPullRequests,
+  OPEN_PULLS_PAGE_SIZE,
+  readTokenFromFile,
+} from './github.js';
 import { createS3JsonStore, loadS3ConfigFromEnv, type JsonObjectStore } from './s3.js';
 
 export interface WebhookSecurityCheckResult {
@@ -44,7 +49,7 @@ export interface ParsedWebhookDispatch {
   workflowId?: string;
   repo?: string;
   prNumber?: number;
-  signalType?: 'synchronize' | 'mention' | 'ignored';
+  signalType?: 'synchronize' | 'mention' | 'closed' | 'ignored';
   baseSha?: string;
   headSha?: string;
   isBotAuthor?: boolean;
@@ -86,7 +91,22 @@ export function evaluateGitHubWebhook(
         }
       | undefined;
 
-    if (!pr?.number || !pr.base?.sha || !pr.head?.sha) {
+    if (!pr?.number) {
+      return { accepted: false, reason: 'missing pull_request number' };
+    }
+    if (action === 'closed') {
+      return {
+        accepted: true,
+        reason: 'pull_request.closed',
+        workflowId: `pr-review:${repo}#${pr.number}`,
+        repo,
+        prNumber: pr.number,
+        signalType: 'closed',
+        baseSha: pr.base?.sha ?? '',
+        headSha: pr.head?.sha ?? '',
+      };
+    }
+    if (!pr.base?.sha || !pr.head?.sha) {
       return { accepted: false, reason: 'missing pull_request SHA fields' };
     }
     if (!['opened', 'reopened', 'ready_for_review', 'synchronize'].includes(action)) {
@@ -414,6 +434,16 @@ export function createAgentGatewayServer(deps: AgentGatewayDeps): http.Server {
               },
             ],
           });
+        } else if (deps.temporalClient && dispatch.signalType === 'closed') {
+          try {
+            await deps.temporalClient.workflow
+              .getHandle(dispatch.workflowId!)
+              .signal(closedSignal);
+          } catch (err) {
+            console.warn(
+              `[agent-gateway] ignoring closed signal error for ${dispatch.workflowId}: ${(err as Error).message}`,
+            );
+          }
         }
 
         res.writeHead(202, { 'Content-Type': 'application/json' });
@@ -428,6 +458,39 @@ export function createAgentGatewayServer(deps: AgentGatewayDeps): http.Server {
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'not found' }));
   });
+}
+
+export interface ClosedTrackedPr {
+  mapKey: string;
+  prNumber: number;
+  workflowId: string;
+}
+
+export function findClosedTrackedPrKeys(
+  repo: string,
+  seen: Readonly<Record<string, string>>,
+  openPullNumbers: ReadonlySet<number>,
+  pageTruncated = false,
+): ClosedTrackedPr[] {
+  if (pageTruncated) {
+    return [];
+  }
+  const prefix = `${repo}#`;
+  const closed: ClosedTrackedPr[] = [];
+  for (const mapKey of Object.keys(seen)) {
+    if (!mapKey.startsWith(prefix)) continue;
+    const numStr = mapKey.slice(prefix.length);
+    const prNumber = Number.parseInt(numStr, 10);
+    if (!Number.isInteger(prNumber) || String(prNumber) !== numStr) continue;
+    if (!openPullNumbers.has(prNumber)) {
+      closed.push({
+        mapKey,
+        prNumber,
+        workflowId: `pr-review:${repo}#${prNumber}`,
+      });
+    }
+  }
+  return closed;
 }
 
 async function connectTemporalClient(address: string, namespace: string): Promise<Client> {
@@ -550,6 +613,26 @@ export async function startAgentGatewayFromEnv(): Promise<void> {
           );
           if (etag) etagCache.set(repo, etag);
           if (notModified) continue;
+
+          const openPullNumbers = new Set(pulls.map((p) => p.number));
+          const closedEntries = findClosedTrackedPrKeys(
+            repo,
+            seen,
+            openPullNumbers,
+            pulls.length >= OPEN_PULLS_PAGE_SIZE,
+          );
+          for (const entry of closedEntries) {
+            try {
+              await temporalClient.workflow.getHandle(entry.workflowId).signal(closedSignal);
+            } catch (err) {
+              console.warn(
+                `[agent-gateway] shadow poller close signal skipped for ${entry.workflowId}: ${(err as Error).message}`,
+              );
+            }
+            delete seen[entry.mapKey];
+            seenDirty = true;
+            console.log(`[agent-gateway] shadow poller closed ${entry.mapKey} -> ${entry.workflowId}`);
+          }
 
           for (const pr of pulls) {
             if (pr.draft || pr.state !== 'open') continue;

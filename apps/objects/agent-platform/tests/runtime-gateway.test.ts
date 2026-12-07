@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createAgentGatewayServer,
   evaluateGitHubWebhook,
+  findClosedTrackedPrKeys,
   verifyGitHubSignature,
 } from '../src/runtime/agent-gateway.js';
 import { createHindsightBrokerServer } from '../src/runtime/hindsight-broker.js';
@@ -97,6 +98,45 @@ describe('agent-gateway security & D4 guard', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it('dispatches pull_request.closed events to close the PR workflow', () => {
+    const closed = evaluateGitHubWebhook(
+      'pull_request',
+      {
+        action: 'closed',
+        repository: { full_name: 'isac322/cc-lb' },
+        pull_request: {
+          number: 1458,
+          state: 'closed',
+        },
+      },
+      owners,
+    );
+    expect(closed.accepted).toBe(true);
+    expect(closed.signalType).toBe('closed');
+    expect(closed.workflowId).toBe('pr-review:isac322/cc-lb#1458');
+  });
+
+  it('detects closed PRs from Shadow poller seen map while respecting repo boundaries and page truncation', () => {
+    const seen = {
+      'isac322/cc-lb#992': 'sha-992',
+      'isac322/cc-lb#1458': 'sha-1458',
+      'isac322/cc-lb#1459': 'sha-1459',
+      'isac322/krema#10': 'sha-krema-10',
+    };
+    const openSet = new Set([992, 1459]);
+
+    const closed = findClosedTrackedPrKeys('isac322/cc-lb', seen, openSet, false);
+    expect(closed).toEqual([
+      {
+        mapKey: 'isac322/cc-lb#1458',
+        prNumber: 1458,
+        workflowId: 'pr-review:isac322/cc-lb#1458',
+      },
+    ]);
+
+    expect(findClosedTrackedPrKeys('isac322/cc-lb', seen, openSet, true)).toEqual([]);
   });
 });
 
