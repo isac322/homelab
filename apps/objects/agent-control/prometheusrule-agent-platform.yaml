@@ -19,7 +19,7 @@ spec:
               Prometheus cannot scrape Temporal metrics in agent-control (job="temporal").
               Verify ServiceMonitor/temporal, NetworkPolicy temporal-server-ingress, and pod/temporal health.
         - alert: AgentPlatformWorkloadUnavailable
-          expr: kube_deployment_status_replicas_available{namespace=~"agent-control|agent-sandbox", deployment=~"temporal|agent-webhook|control-worker|haechibot-worker"} == 0
+          expr: kube_deployment_status_replicas_available{namespace=~"agent-control|agent-sandbox|agent-builder", deployment=~"temporal|agent-webhook|control-worker|haechibot-worker|bulgasaribot-worker"} == 0
           for: 5m
           labels:
             severity: critical

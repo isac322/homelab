@@ -5,6 +5,7 @@ clusterSecretStore:
   # allowed from namespace ...".
   conditions:
     - namespaces:
+        - agent-builder
         - agent-control
         - agent-sandbox
         - argocd

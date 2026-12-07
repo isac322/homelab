@@ -97,7 +97,7 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
         - matchLabels:
-            k8s:io.kubernetes.pod.namespace: agent-sandbox
+            k8s:io.kubernetes.pod.namespace: agent-builder
       toPorts:
         - ports:
             - port: "7070"
@@ -192,7 +192,7 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
         - matchLabels:
-            k8s:io.kubernetes.pod.namespace: agent-sandbox
+            k8s:io.kubernetes.pod.namespace: agent-builder
       toPorts:
         - ports:
             - port: "7070"

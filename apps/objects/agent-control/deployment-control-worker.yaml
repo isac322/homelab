@@ -28,9 +28,18 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - rock5bp
       containers:
         - name: worker
-          image: ghcr.io/isac322/agent-platform:sha-449b565c2a63@sha256:40e4170055d114898d3d9bd00305dc37ffd1a037680b655163a382683e21bc75
+          image: ghcr.io/isac322/agent-platform:sha-61ffe2998518@sha256:43f011e415af6a9537f59e6871b56123f3205831aa04c2d2bd5ffa9bc75ad502
           ports:
             - name: health
               containerPort: 8084
@@ -62,6 +71,10 @@ spec:
               value: /run/agent-platform/s3/ACCESS_SECRET_KEY
             - name: GITHUB_WRITE_TOKEN_FILE
               value: /run/agent-platform/github-write/token
+            - name: BULGASARI_GITHUB_WRITE_TOKEN_FILE
+              value: /run/agent-platform/bulgasari-github-write/token
+            - name: CONTROL_MIRRORS_DIR
+              value: /tmp/control-mirrors
           readinessProbe:
             httpGet:
               path: /healthz
@@ -76,10 +89,11 @@ spec:
             periodSeconds: 30
           resources:
             requests:
-              cpu: 50m
-              memory: 192Mi
+              cpu: 100m
+              memory: 256Mi
             limits:
-              memory: 512Mi
+              # Tier 3 rule: never set limits.cpu.
+              memory: 1Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -92,6 +106,9 @@ spec:
             - name: github-write
               mountPath: /run/agent-platform/github-write
               readOnly: true
+            - name: bulgasari-github-write
+              mountPath: /run/agent-platform/bulgasari-github-write
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -103,6 +120,10 @@ spec:
           secret:
             secretName: agent-github-write
             defaultMode: 0440
+        - name: bulgasari-github-write
+          secret:
+            secretName: bulgasari-github-write
+            defaultMode: 0440
         - name: tmp
           emptyDir:
-            sizeLimit: 128Mi
+            sizeLimit: 4Gi

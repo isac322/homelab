@@ -14,6 +14,9 @@ spec:
         - path:
             type: Exact
             value: /webhooks/github
+        - path:
+            type: Exact
+            value: /webhooks/github/bulgasaribot
       backendRefs:
         - name: agent-webhook
           port: 8080

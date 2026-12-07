@@ -33,7 +33,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: webhook
-          image: ghcr.io/isac322/agent-platform:sha-449b565c2a63@sha256:40e4170055d114898d3d9bd00305dc37ffd1a037680b655163a382683e21bc75
+          image: ghcr.io/isac322/agent-platform:sha-61ffe2998518@sha256:43f011e415af6a9537f59e6871b56123f3205831aa04c2d2bd5ffa9bc75ad502
           ports:
             - name: http
               containerPort: 8080
@@ -52,8 +52,14 @@ spec:
               value: agent-control
             - name: SANDBOX_TASK_QUEUE
               value: haechi-sandbox
+            - name: BUILDER_TASK_QUEUE
+              value: bulgasari-builder
             - name: GITHUB_WEBHOOK_SECRET_FILE
               value: /run/agent-platform/webhook/secret
+            - name: BULGASARI_WEBHOOK_SECRET_FILE
+              value: /run/agent-platform/bulgasari-webhook/secret
+            - name: BULGASARI_GITHUB_READ_TOKEN_FILE
+              value: /run/agent-platform/bulgasari-github-read/token
           readinessProbe:
             httpGet:
               path: /healthz
@@ -82,12 +88,26 @@ spec:
             - name: webhook-secret
               mountPath: /run/agent-platform/webhook
               readOnly: true
+            - name: bulgasari-webhook-secret
+              mountPath: /run/agent-platform/bulgasari-webhook
+              readOnly: true
+            - name: bulgasari-github-read
+              mountPath: /run/agent-platform/bulgasari-github-read
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: webhook-secret
           secret:
             secretName: agent-webhook-secret
+            defaultMode: 0440
+        - name: bulgasari-webhook-secret
+          secret:
+            secretName: bulgasari-webhook-secret
+            defaultMode: 0440
+        - name: bulgasari-github-read
+          secret:
+            secretName: bulgasari-github-read
             defaultMode: 0440
         - name: tmp
           emptyDir:

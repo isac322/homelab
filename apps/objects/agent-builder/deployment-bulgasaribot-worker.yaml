@@ -1,0 +1,217 @@
+# Direct bulgasaribot-worker (codex + Rust/Go/C++/Docker CLI) pinned to rock5bp
+# with pod-local privileged dockerd sidecar and hardened host-isolation.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bulgasaribot-worker
+  labels:
+    app.kubernetes.io/name: bulgasaribot-worker
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bulgasaribot-worker
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bulgasaribot-worker
+        app.kubernetes.io/component: worker
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        pillar-csi.bhyoo.com/nvmeof: "true"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - rock5bp
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: dockerd
+          restartPolicy: Always
+          image: ghcr.io/isac322/agent-platform-dockerd:sha-61ffe2998518@sha256:acac07806eec361e41d061e1d92010101121a1ed208ce0b48ee90eadd9db491e
+          command:
+            - /opt/issue-agent/bin/dockerd-start
+          env:
+            - name: ISSUE_AGENT_DOCKER_SOCKDIR
+              value: /run/issue-agent-docker
+            - name: ISSUE_AGENT_CHECKOUTS
+              value: /home/agent/checkouts
+          startupProbe:
+            exec:
+              command:
+                - /opt/issue-agent/bin/dockerd-probe
+            periodSeconds: 5
+            timeoutSeconds: 10
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command:
+                - /opt/issue-agent/bin/dockerd-probe
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 50m
+              memory: 640Mi
+            limits:
+              # Tier 3/sidecar rule: never set limits.cpu.
+              memory: 8Gi
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            privileged: true
+            seccompProfile:
+              type: Unconfined
+          volumeMounts:
+            - name: docker-sock
+              mountPath: /run/issue-agent-docker
+            - name: docker-data
+              mountPath: /var/lib/docker
+            - name: home
+              mountPath: /home/agent/checkouts
+              subPath: checkouts
+            - name: tmp
+              mountPath: /tmp
+            - name: dri
+              mountPath: /run/issue-agent-dri
+            - name: dri-card0
+              mountPath: /run/issue-agent-dri/card0
+            - name: dri-render128
+              mountPath: /run/issue-agent-dri/renderD128
+      containers:
+        - name: bulgasaribot-worker
+          image: ghcr.io/isac322/agent-platform-builder:sha-61ffe2998518@sha256:922647752355157790c13355d61fe8c6ac9d28673e2bc0b3919444d482faa805
+          ports:
+            - name: health
+              containerPort: 8082
+          env:
+            - name: AGENT_ROLE
+              value: bulgasari-worker
+            - name: HEALTH_PORT
+              value: "8082"
+            - name: TEMPORAL_ADDRESS
+              value: temporal.agent-control.svc:7233
+            - name: TEMPORAL_NAMESPACE
+              value: default
+            - name: BUILDER_TASK_QUEUE
+              value: bulgasari-builder
+            - name: MAX_CONCURRENT_ACTIVITIES
+              value: "2"
+            - name: ISSUE_AGENT_CHECKOUTS
+              value: /home/agent/checkouts
+            - name: GITHUB_TOKEN_FILE
+              value: /run/agent-platform/github/token
+            - name: GH_CONFIG_DIR
+              value: /run/agent-platform/github
+            - name: GH_PROMPT_DISABLED
+              value: "1"
+            - name: GH_NO_UPDATE_NOTIFIER
+              value: "1"
+            - name: GIT_TERMINAL_PROMPT
+              value: "0"
+            - name: DOCKER_HOST
+              value: unix:///run/issue-agent-docker/docker.sock
+            - name: GIT_AUTHOR_NAME
+              value: "bulgasaribot[bot]"
+            - name: GIT_AUTHOR_EMAIL
+              value: "333478113+bulgasaribot[bot]@users.noreply.github.com"
+            - name: GIT_COMMITTER_NAME
+              value: "bulgasaribot[bot]"
+            - name: GIT_COMMITTER_EMAIL
+              value: "333478113+bulgasaribot[bot]@users.noreply.github.com"
+            - name: CODEX_MODEL
+              value: gpt-6.2-sol
+            - name: CODEX_SERVICE_TIER
+              value: fast
+            - name: MODEL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-model-api
+                  key: MODEL_API_KEY
+            - name: MODEL_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agent-model-api
+                  key: MODEL_BASE_URL
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 250m
+              memory: 2Gi
+            limits:
+              # Tier 3 rule: never set limits.cpu.
+              memory: 12Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: home
+              mountPath: /home/agent
+            - name: github
+              mountPath: /run/agent-platform/github
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: docker-sock
+              mountPath: /run/issue-agent-docker
+            - name: dri
+              mountPath: /dev/dri
+              readOnly: true
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: bulgasaribot-worktrees
+        - name: docker-data
+          persistentVolumeClaim:
+            claimName: bulgasaribot-docker
+        - name: tmp
+          emptyDir:
+            sizeLimit: 8Gi
+        - name: github
+          secret:
+            secretName: bulgasari-github-read
+            defaultMode: 0440
+        - name: docker-sock
+          emptyDir: {}
+        - name: dri
+          emptyDir: {}
+        - name: dri-card0
+          hostPath:
+            path: /dev/dri/card0
+            type: CharDevice
+        - name: dri-render128
+          hostPath:
+            path: /dev/dri/renderD128
+            type: CharDevice

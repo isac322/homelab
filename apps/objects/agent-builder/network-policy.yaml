@@ -1,0 +1,100 @@
+# Builder boundary policy:
+# - Ingress: only host-local kubelet probes on :8082.
+# - Egress: kube-dns :53, Temporal :7233 (13 Activity-only RPCs),
+#   VersityGW :7070 strictly PUT /<bucket>/staging/*, and public HTTPS :443 excluding RFC1918/local CIDRs.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-builder-ingress
+spec:
+  endpointSelector: {}
+  ingress:
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8082"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-builder-egress
+spec:
+  endpointSelector: {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
+      toPorts:
+        - ports:
+            - port: "7233"
+              protocol: TCP
+          rules:
+            http:
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/GetSystemInfo$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/DescribeNamespace$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/PollActivityTaskQueue$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCompleted$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCompletedById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskFailed$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskFailedById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCanceled$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCanceledById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RecordActivityTaskHeartbeat$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RecordActivityTaskHeartbeatById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RecordWorkerHeartbeat$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/ShutdownWorker$"
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+            app.kubernetes.io/name: versitygw
+            app.kubernetes.io/instance: versitygw
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+          rules:
+            http:
+              - method: "^PUT$"
+                path: "^/bucket-e6408066-0279-41f3-85c5-2b2dd0f35a1d/staging/.*$"
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except:
+            - 10.0.0.0/8
+            - 100.64.0.0/10
+            - 127.0.0.0/8
+            - 169.254.0.0/16
+            - 172.16.0.0/12
+            - 192.168.0.0/16
+            - 224.0.0.0/4
+            - 240.0.0.0/4
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
