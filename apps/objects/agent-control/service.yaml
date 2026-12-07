@@ -27,19 +27,18 @@ spec:
       port: 8080
       targetPort: http
 ---
-# Activity-only gRPC allowlist proxy consumed by agent-sandbox workers (never expose :7233 directly).
 apiVersion: v1
 kind: Service
 metadata:
-  name: temporal-sandbox-proxy
+  name: agent-webhook
 spec:
   selector:
-    app.kubernetes.io/name: temporal-sandbox-proxy
-    app.kubernetes.io/component: proxy
+    app.kubernetes.io/name: agent-webhook
+    app.kubernetes.io/component: webhook
   ports:
-    - name: grpc
-      port: 7234
-      targetPort: grpc
+    - name: http
+      port: 8080
+      targetPort: http
 ---
 apiVersion: v1
 kind: Service

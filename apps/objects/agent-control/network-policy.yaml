@@ -1,5 +1,5 @@
-# Restrict raw Temporal server :7233 to agent-control pods only;
-# agent-sandbox workers connect solely through temporal-sandbox-proxy (:7234).
+# Restrict Temporal server :7233 to agent-control pods (unrestricted) and agent-sandbox pods
+# (L7 gRPC Activity-only allowlist enforced by agent-sandbox-egress CiliumNetworkPolicy).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -13,6 +13,8 @@ spec:
     - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-sandbox
       toPorts:
         - ports:
             - port: "7233"
@@ -28,19 +30,20 @@ spec:
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: temporal-sandbox-proxy-ingress
+  name: agent-webhook-ingress
 spec:
   endpointSelector:
     matchLabels:
-      app.kubernetes.io/name: temporal-sandbox-proxy
-      app.kubernetes.io/component: proxy
+      app.kubernetes.io/name: agent-webhook
   ingress:
     - fromEndpoints:
         - matchLabels:
-            k8s:io.kubernetes.pod.namespace: agent-sandbox
+            k8s:io.kubernetes.pod.namespace: flareway-system
+            app.kubernetes.io/name: flareway-gateway
+            gateway.networking.k8s.io/gateway-name: public-webhooks
       toPorts:
         - ports:
-            - port: "7234"
+            - port: "8080"
               protocol: TCP
 ---
 apiVersion: cilium.io/v2

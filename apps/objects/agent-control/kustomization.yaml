@@ -14,11 +14,12 @@ resources:
   - configmap-temporal.yaml
   - deployment-temporal.yaml
   - deployment-temporal-ui.yaml
-  - deployment-temporal-sandbox-proxy.yaml
   - deployment-control-worker.yaml
   - deployment-agent-gateway.yaml
+  - deployment-agent-webhook.yaml
   - httproute-temporal-ui.yaml
   - httproute-agent-shadow.yaml
+  - httproute-agent-webhook.yaml
   - cronjob-temporal-reindex.yaml
   - service.yaml
   - network-policy.yaml

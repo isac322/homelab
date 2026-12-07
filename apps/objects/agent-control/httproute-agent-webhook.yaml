@@ -1,0 +1,19 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: agent-webhook
+spec:
+  parentRefs:
+    - name: public-webhooks
+      namespace: flareway-system
+      sectionName: agent-webhook
+  hostnames:
+    - agent-webhook.bhyoo.com
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /webhooks/github
+      backendRefs:
+        - name: agent-webhook
+          port: 8080

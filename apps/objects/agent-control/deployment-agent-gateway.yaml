@@ -70,8 +70,6 @@ spec:
               value: /run/agent-platform/s3/ACCESS_SECRET_KEY
             - name: GITHUB_TOKEN_FILE
               value: /run/agent-platform/github/token
-            - name: GITHUB_WEBHOOK_SECRET_FILE
-              value: /run/agent-platform/webhook/secret
           readinessProbe:
             httpGet:
               path: /healthz
@@ -102,9 +100,6 @@ spec:
             - name: github-read
               mountPath: /run/agent-platform/github
               readOnly: true
-            - name: webhook-secret
-              mountPath: /run/agent-platform/webhook
-              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -115,10 +110,6 @@ spec:
         - name: github-read
           secret:
             secretName: agent-github-read
-            defaultMode: 0440
-        - name: webhook-secret
-          secret:
-            secretName: agent-gateway-webhook
             defaultMode: 0440
         - name: tmp
           emptyDir:

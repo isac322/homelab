@@ -1,6 +1,7 @@
 # Strict sandbox egress policy:
-# - Denies direct access to Temporal :7233, Hindsight :8888 / broker :8081, and VersityGW :7070.
-# - Permits temporal-sandbox-proxy :7234, kube-dns :53, and external HTTPS :443.
+# - Denies Hindsight :8888 / VersityGW :7070 and all non-allowlisted Temporal gRPC methods.
+# - Permits Temporal :7233 with Cilium L7 HTTP/2 allowlist (13 Activity-only WorkflowService RPCs),
+#   kube-dns :53, and external HTTPS :443.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -21,11 +22,40 @@ spec:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
-            app.kubernetes.io/name: temporal-sandbox-proxy
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
       toPorts:
         - ports:
-            - port: "7234"
+            - port: "7233"
               protocol: TCP
+          rules:
+            http:
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/GetSystemInfo$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/DescribeNamespace$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/PollActivityTaskQueue$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCompleted$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCompletedById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskFailed$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskFailedById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCanceled$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RespondActivityTaskCanceledById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RecordActivityTaskHeartbeat$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RecordActivityTaskHeartbeatById$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RecordWorkerHeartbeat$"
+              - method: "^POST$"
+                path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/ShutdownWorker$"
     - toEntities:
         - world
       toPorts:

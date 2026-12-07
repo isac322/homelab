@@ -23,7 +23,7 @@ async function connectWithRetry(address: string): Promise<NativeConnection> {
       if (attempt >= 30) throw err;
       const delayMs = Math.min(5000, attempt * 1000);
       console.warn(
-        `[haechi-worker] waiting for Temporal proxy at ${address} (attempt ${attempt}): ${(err as Error).message}`,
+        `[haechi-worker] waiting for Temporal server at ${address} (attempt ${attempt}): ${(err as Error).message}`,
       );
       await new Promise((r) => setTimeout(r, delayMs));
     }
@@ -173,8 +173,7 @@ export function createSandboxHaechiActivities(options: {
 export async function startHaechiWorkerFromEnv(): Promise<void> {
   const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const profilesDir = process.env.PROFILES_DIR ?? path.join(pkgRoot, 'profiles');
-  const temporalAddress =
-    process.env.TEMPORAL_ADDRESS ?? 'temporal-sandbox-proxy.agent-control.svc:7234';
+  const temporalAddress = process.env.TEMPORAL_ADDRESS ?? 'temporal.agent-control.svc:7233';
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
   const taskQueue = process.env.SANDBOX_TASK_QUEUE ?? 'haechi-sandbox';
   const workspaceBaseDir = process.env.AGENT_WORKSPACE_DIR ?? '/workspace';

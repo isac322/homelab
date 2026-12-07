@@ -1,6 +1,6 @@
 # Phase 1 Shadow Mode haechibot-worker pinned to macmini with node-local emptyDir (43Gi)
 # per homelab#385, colocated with loopback-only model-proxy Caddy sidecar.
-# Runs native Codex CLI via temporal-sandbox-proxy (:7234) only.
+# Runs native Codex CLI and connects to Temporal :7233 under Cilium L7 gRPC allowlist.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -118,7 +118,7 @@ spec:
             - name: HEALTH_PORT
               value: "8083"
             - name: TEMPORAL_ADDRESS
-              value: temporal-sandbox-proxy.agent-control.svc:7234
+              value: temporal.agent-control.svc:7233
             - name: TEMPORAL_NAMESPACE
               value: default
             - name: SANDBOX_TASK_QUEUE

@@ -1,0 +1,94 @@
+# Tier 3 Webhook Receiver — stateless @octokit/webhooks handler for GitHub events.
+# Holds only the HMAC webhook secret (`agent-gateway-webhook`) and Temporal client access
+# (zero GitHub tokens, zero S3 credentials).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-webhook
+  labels:
+    app.kubernetes.io/name: agent-webhook
+    app.kubernetes.io/component: webhook
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-webhook
+      app.kubernetes.io/component: webhook
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-webhook
+        app.kubernetes.io/component: webhook
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: webhook
+          image: ghcr.io/isac322/agent-platform:sha-8e7ac545fd86@sha256:d02ba92bc27fead95d4bc5555530d72504be27ad4f7bb2afa740780b95cee562
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: AGENT_ROLE
+              value: agent-webhook
+            - name: WEBHOOK_PORT
+              value: "8080"
+            - name: SHADOW_MODE
+              value: "true"
+            - name: TEMPORAL_ADDRESS
+              value: temporal.agent-control.svc:7233
+            - name: TEMPORAL_NAMESPACE
+              value: default
+            - name: CONTROL_TASK_QUEUE
+              value: agent-control
+            - name: SANDBOX_TASK_QUEUE
+              value: haechi-sandbox
+            - name: GITHUB_WEBHOOK_SECRET_FILE
+              value: /run/agent-platform/webhook/secret
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              # Tier 3 rule: never set limits.cpu.
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: webhook-secret
+              mountPath: /run/agent-platform/webhook
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: webhook-secret
+          secret:
+            secretName: agent-gateway-webhook
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
