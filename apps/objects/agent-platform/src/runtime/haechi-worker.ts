@@ -250,6 +250,13 @@ export function createSandboxHaechiActivities(options: {
 }
 
 export async function startHaechiWorkerFromEnv(): Promise<void> {
+  if (!process.env.MODEL_BASE_URL?.trim()) {
+    throw new Error('MODEL_BASE_URL is required for haechi-worker');
+  }
+  if (!process.env.MODEL_API_KEY?.trim()) {
+    throw new Error('MODEL_API_KEY is required for haechi-worker');
+  }
+
   const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const profilesDir = process.env.PROFILES_DIR ?? path.join(pkgRoot, 'profiles');
   const temporalAddress = process.env.TEMPORAL_ADDRESS ?? 'temporal.agent-control.svc:7233';
