@@ -32,7 +32,6 @@ async function connectWithRetry(address: string): Promise<NativeConnection> {
 
 export function createSandboxHaechiActivities(options: {
   profilesDir: string;
-  contractsDir: string;
   workspaceBaseDir: string;
   githubTokenFile?: string;
 }): Pick<HaechiActivities, 'preflightPrActivity' | 'runCodexReviewActivity'> {
@@ -103,9 +102,6 @@ export function createSandboxHaechiActivities(options: {
       ctx.heartbeat({ stage: 'initializing', repo: input.repo, prNumber: input.prNumber });
 
       const profile = await loadRepoProfile(input.repo, options.profilesDir);
-      const coreContract = await fs
-        .readFile(path.join(options.contractsDir, 'haechibot-core.md'), 'utf8')
-        .catch(() => '');
 
       const token = await readTokenFromFile(options.githubTokenFile);
       const worktree = await checkoutPrWorktree({
@@ -137,7 +133,6 @@ export function createSandboxHaechiActivities(options: {
           round: input.round,
           profile,
           repoRoot: worktree.repoRoot,
-          coreContract,
           codexBaseDir: path.dirname(worktree.repoRoot),
           homeDir: process.env.HOME ?? path.join(options.workspaceBaseDir, 'home'),
           ghConfigDir,
@@ -178,7 +173,6 @@ export function createSandboxHaechiActivities(options: {
 export async function startHaechiWorkerFromEnv(): Promise<void> {
   const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const profilesDir = process.env.PROFILES_DIR ?? path.join(pkgRoot, 'profiles');
-  const contractsDir = process.env.CONTRACTS_DIR ?? path.join(pkgRoot, 'contracts');
   const temporalAddress =
     process.env.TEMPORAL_ADDRESS ?? 'temporal-sandbox-proxy.agent-control.svc:7234';
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
@@ -189,7 +183,6 @@ export async function startHaechiWorkerFromEnv(): Promise<void> {
   const connection = await connectWithRetry(temporalAddress);
   const activities = createSandboxHaechiActivities({
     profilesDir,
-    contractsDir,
     workspaceBaseDir,
     githubTokenFile: process.env.GITHUB_TOKEN_FILE,
   });

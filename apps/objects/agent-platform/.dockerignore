@@ -1,6 +1,0 @@
-node_modules
-dist
-.benchmark-out
-*.log
-tests
-fixtures

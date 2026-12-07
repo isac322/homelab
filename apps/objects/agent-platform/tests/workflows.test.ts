@@ -103,9 +103,6 @@ describe('Temporal Entity Workflows', () => {
         }
         return { reviewId: input.idempotencyKey, status: 'published' };
       },
-      async retainHindsightActivity() {
-        return { retained: true, model: 'gpt-6-luna' };
-      },
     };
 
     const taskQueue = 'test-haechi-queue';
@@ -174,7 +171,7 @@ describe('Temporal Entity Workflows', () => {
 
   it('issueLifecycleWorkflow halts on security_advisory and enforces MAX_PR_REPAIR_STREAK=3', async () => {
     const notifications: string[] = [];
-    const mockActivities: BulgasariActivities & Pick<HaechiActivities, 'retainHindsightActivity'> = {
+    const mockActivities: BulgasariActivities = {
       async runCodingTaskActivity(input) {
         if (input.issueNumber === 101) {
           return {
@@ -212,9 +209,6 @@ describe('Temporal Entity Workflows', () => {
       },
       async notifyOwnerActivity(input) {
         notifications.push(`${input.issueNumber}:${input.privateSecurityHold ? 'SECURITY' : 'ESCALATE'}:${input.reason}`);
-      },
-      async retainHindsightActivity() {
-        return { retained: true, model: 'gpt-6-luna' };
       },
     };
 

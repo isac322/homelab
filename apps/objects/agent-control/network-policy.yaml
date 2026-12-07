@@ -1,5 +1,5 @@
 # Restrict raw Temporal server :7233 to agent-control pods only;
-# agent-sandbox workers connect solely through temporal-sandbox-proxy (:7234) and hindsight-broker (:8081).
+# agent-sandbox workers connect solely through temporal-sandbox-proxy (:7234).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -41,26 +41,6 @@ spec:
       toPorts:
         - ports:
             - port: "7234"
-              protocol: TCP
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: hindsight-broker-ingress
-spec:
-  endpointSelector:
-    matchLabels:
-      app.kubernetes.io/name: hindsight-broker
-      app.kubernetes.io/component: broker
-  ingress:
-    - fromEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: agent-sandbox
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: agent-control
-      toPorts:
-        - ports:
-            - port: "8081"
               protocol: TCP
 ---
 apiVersion: cilium.io/v2

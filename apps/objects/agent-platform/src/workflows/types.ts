@@ -135,14 +135,6 @@ export interface PublishReviewInput {
   modelSummary?: string;
 }
 
-export interface HindsightRetainInput {
-  repo: string;
-  botTag: 'bot:haechi' | 'bot:bulgasari';
-  entityKey: string;
-  summary: string;
-  referencedPaths: string[];
-}
-
 export interface BundleHandoffResult {
   bundleRef: {
     uri: string;

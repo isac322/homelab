@@ -15,13 +15,7 @@ const testProfile: RepoProfile = {
   repo: 'isac322/cc-lb',
   projectOwner: 'isac322',
   defaultBranch: 'main',
-  language: 'rust',
-  visualPaths: [],
-  testCommands: ['cargo test --workspace'],
-  lintCommands: ['cargo clippy'],
-  highRiskDependencies: ['sqlx'],
   reviewInvariants: ['No blocking I/O across .await points.'],
-  hindsightBank: 'repo--isac322--cc-lb',
 };
 
 describe('codex-runner isolation, env filtering, and streamed execution', () => {

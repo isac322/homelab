@@ -3,9 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { createDefaultHaechiActivities, type BulgasariActivities, type HaechiActivities } from '../activities/index.js';
-import { resolveModelPolicy } from '../config/models.js';
-import { loadRepoProfile } from '../config/profiles.js';
+import type { BulgasariActivities, HaechiActivities } from '../activities/index.js';
 import { listLegacyHaechiReviews, readTokenFromFile } from './github.js';
 import { createS3JsonStore, loadS3ConfigFromEnv, type JsonObjectStore } from './s3.js';
 
@@ -90,20 +88,11 @@ async function connectWithRetry(address: string): Promise<NativeConnection> {
 }
 
 export function createControlActivities(options: {
-  profilesDir: string;
-  contractsDir: string;
   store: JsonObjectStore | null;
   shadowMode: boolean;
-  hindsightBrokerUrl: string;
-  hindsightBrokerToken: string;
   githubTokenFile?: string;
-}): Pick<HaechiActivities, 'publishReviewActivity' | 'retainHindsightActivity'> &
+}): Pick<HaechiActivities, 'publishReviewActivity'> &
   Pick<BulgasariActivities, 'publishPullRequestActivity' | 'notifyOwnerActivity'> {
-  const baseHaechi = createDefaultHaechiActivities({
-    profilesDir: options.profilesDir,
-    contractsDir: options.contractsDir,
-  });
-
   return {
     async publishReviewActivity(input) {
       const effectiveShadow = input.shadowMode ?? options.shadowMode;
@@ -172,27 +161,6 @@ export function createControlActivities(options: {
       };
     },
 
-    async retainHindsightActivity(input) {
-      const policy = resolveModelPolicy('post_retain');
-      if (options.shadowMode || !options.hindsightBrokerToken) {
-        return baseHaechi.retainHindsightActivity(input);
-      }
-      const profile = await loadRepoProfile(input.repo, options.profilesDir);
-      const res = await fetch(`${options.hindsightBrokerUrl.replace(/\/+$/, '')}/retain`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${options.hindsightBrokerToken}`,
-        },
-        body: JSON.stringify({
-          bank: profile.hindsightBank,
-          summary: input.summary,
-          tags: [input.botTag, 'bot:shared'],
-        }),
-      });
-      return { retained: res.ok, model: policy.model };
-    },
-
     async publishPullRequestActivity(input) {
       if (options.store) {
         await options.store.putJson(
@@ -219,8 +187,6 @@ export function createControlActivities(options: {
 
 export async function startControlWorkerFromEnv(): Promise<void> {
   const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  const profilesDir = process.env.PROFILES_DIR ?? path.join(pkgRoot, 'profiles');
-  const contractsDir = process.env.CONTRACTS_DIR ?? path.join(pkgRoot, 'contracts');
   const temporalAddress = process.env.TEMPORAL_ADDRESS ?? 'temporal.agent-control.svc:7233';
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
   const taskQueue = process.env.CONTROL_TASK_QUEUE ?? 'agent-control';
@@ -232,11 +198,6 @@ export async function startControlWorkerFromEnv(): Promise<void> {
     store = createS3JsonStore(await loadS3ConfigFromEnv());
   } catch (err) {
     console.warn(`[control-worker] S3 store disabled: ${(err as Error).message}`);
-  }
-
-  let brokerToken = process.env.HINDSIGHT_BROKER_AUTH_TOKEN ?? '';
-  if (!brokerToken && process.env.HINDSIGHT_BROKER_AUTH_FILE) {
-    brokerToken = await fs.readFile(process.env.HINDSIGHT_BROKER_AUTH_FILE, 'utf8').then((s) => s.trim()).catch(() => '');
   }
 
   const connection = await connectWithRetry(temporalAddress);
@@ -256,13 +217,8 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   }
 
   const activities = createControlActivities({
-    profilesDir,
-    contractsDir,
     store,
     shadowMode,
-    hindsightBrokerUrl:
-      process.env.HINDSIGHT_BROKER_URL ?? 'http://hindsight-broker.agent-control.svc:8081',
-    hindsightBrokerToken: brokerToken,
     githubTokenFile: process.env.GITHUB_TOKEN_FILE,
   });
 

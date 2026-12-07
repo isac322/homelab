@@ -7,21 +7,10 @@ export const RepoProfileSchema = z.object({
   repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'Expected owner/repo slug'),
   projectOwner: z.string().min(1),
   defaultBranch: z.string().min(1).default('main'),
-  language: z.string().min(1),
-  visualPaths: z.array(z.string()).default([]),
-  testCommands: z.array(z.string()).min(1),
-  lintCommands: z.array(z.string()).default([]),
-  highRiskDependencies: z.array(z.string()).default([]),
   reviewInvariants: z.array(z.string()).min(1),
-  hindsightBank: z.string().regex(/^repo--[a-z0-9-]+--[a-z0-9-]+$/i, 'Expected repo--<owner>--<repo>'),
 });
 
 export type RepoProfile = z.infer<typeof RepoProfileSchema>;
-
-export function defaultHindsightBankForRepo(repoSlug: string): string {
-  const [owner, name] = repoSlug.split('/');
-  return `repo--${owner}--${name}`;
-}
 
 export async function loadRepoProfile(repoSlug: string, profilesDir: string): Promise<RepoProfile> {
   const profiles = await loadAllRepoProfiles(profilesDir);

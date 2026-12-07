@@ -13,7 +13,6 @@ COPY agent-platform/tsconfig.json ./
 COPY agent-platform/scripts ./scripts
 COPY agent-platform/src ./src
 COPY agent-platform/profiles ./profiles
-COPY agent-platform/contracts ./contracts
 
 RUN pnpm build && pnpm build:bundle && pnpm prune --prod
 
@@ -63,7 +62,6 @@ COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/profiles ./profiles
-COPY --from=builder /app/contracts ./contracts
 
 RUN mkdir -p /workspace && chown -R 1000:1000 /app /workspace
 

@@ -34,15 +34,6 @@ const publishActivities = proxyActivities<Pick<HaechiActivities, 'publishReviewA
   },
 });
 
-const retainActivities = proxyActivities<Pick<HaechiActivities, 'retainHindsightActivity'>>({
-  startToCloseTimeout: '1 minute',
-  retry: {
-    maximumAttempts: 3,
-    initialInterval: '2s',
-    backoffCoefficient: 2,
-  },
-});
-
 /**
  * Durable per-PR review entity workflow (`pr-review:<repo>#<num>`):
  * - Debounces push bursts before running work
@@ -223,18 +214,6 @@ export async function prReviewWorkflow(
         lastPatchIds = preflight.currentPatchIds;
         state.status = verdict.escalateToOwner ? 'escalated' : 'idle';
         state.round += 1;
-
-        try {
-          await retainActivities.retainHindsightActivity({
-            repo: state.repo,
-            botTag: 'bot:haechi',
-            entityKey: `pr-${state.prNumber}`,
-            summary: `PR #${state.prNumber} round ${state.round - 1}: ${verdict.event} (${verdict.blockingFindings.length} blocking).`,
-            referencedPaths: preflight.changedFiles,
-          });
-        } catch {
-          // Swallow non-critical retain error
-        }
         break;
       }
     }

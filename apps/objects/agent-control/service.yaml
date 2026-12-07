@@ -44,19 +44,6 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: hindsight-broker
-spec:
-  selector:
-    app.kubernetes.io/name: hindsight-broker
-    app.kubernetes.io/component: broker
-  ports:
-    - name: http
-      port: 8081
-      targetPort: http
----
-apiVersion: v1
-kind: Service
-metadata:
   name: agent-gateway
 spec:
   selector:

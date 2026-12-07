@@ -62,10 +62,6 @@ spec:
               value: /run/agent-platform/s3/ACCESS_SECRET_KEY
             - name: GITHUB_TOKEN_FILE
               value: /run/agent-platform/github/token
-            - name: HINDSIGHT_BROKER_URL
-              value: http://hindsight-broker.agent-control.svc:8081
-            - name: HINDSIGHT_BROKER_AUTH_FILE
-              value: /run/agent-platform/hindsight/broker-token
           readinessProbe:
             httpGet:
               path: /healthz
@@ -96,10 +92,6 @@ spec:
             - name: github-read
               mountPath: /run/agent-platform/github
               readOnly: true
-            - name: broker-auth
-              mountPath: /run/agent-platform/hindsight/broker-token
-              subPath: token
-              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -110,10 +102,6 @@ spec:
         - name: github-read
           secret:
             secretName: agent-github-read
-            defaultMode: 0440
-        - name: broker-auth
-          secret:
-            secretName: hindsight-broker-auth
             defaultMode: 0440
         - name: tmp
           emptyDir:

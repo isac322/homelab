@@ -5,7 +5,6 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { Codex, type SandboxMode, type ThreadEvent } from '@openai/codex-sdk';
 import { z } from 'zod';
-import { resolveModelPolicy } from '../config/models.js';
 import type { RepoProfile } from '../config/profiles.js';
 import { ReviewFindingSchema } from '../context-pack/r2-policy.js';
 
@@ -232,7 +231,6 @@ export interface RunCodexPrReviewOptions {
   round: number;
   profile: RepoProfile;
   repoRoot: string;
-  coreContract?: string;
   codexBaseDir?: string;
   homeDir?: string;
   ghConfigDir?: string;
@@ -261,7 +259,7 @@ export async function runCodexPrReview(
   });
 
   try {
-    const policy = resolveModelPolicy('core_review');
+    const model = process.env.CODEX_MODEL ?? 'gpt-6.2-sol';
     const codex = options.codexFactory
       ? options.codexFactory(env)
       : new Codex({ env });
@@ -270,8 +268,8 @@ export async function runCodexPrReview(
       (process.env.CODEX_SANDBOX_MODE as SandboxMode | undefined) ?? 'danger-full-access';
 
     const thread = codex.startThread({
-      model: policy.model,
-      modelReasoningEffort: policy.reasoningEffort,
+      model,
+      modelReasoningEffort: 'high',
       workingDirectory: options.repoRoot,
       sandboxMode,
       approvalPolicy: 'never',
@@ -285,9 +283,8 @@ export async function runCodexPrReview(
       `Follow the PR review methodology in /etc/codex/skills/isac-pr-review/SKILL.md, reading PR metadata via \`gh\` (read-only) and repository conventions strictly from \`origin/${options.baseRef}\`.`,
       `Verify every finding directly against checked-out code or isolated execution; return JSON matching the outputSchema (ignore ISSUE_AGENT_RESULT markers).`,
       '',
-      `Repository invariants (${options.profile.repo}, ${options.profile.language}):`,
+      `Repository invariants (${options.profile.repo}):`,
       ...options.profile.reviewInvariants.map((inv) => `- ${inv}`),
-      ...(options.coreContract ? ['', options.coreContract] : []),
     ].join('\n');
 
     const { events } = await thread.runStreamed(prompt, {
@@ -310,7 +307,6 @@ export interface RunCodexIssueTaskOptions {
   mode: IssueTaskMode;
   profile: RepoProfile;
   repoRoot: string;
-  coreContract?: string;
   codexBaseDir?: string;
   homeDir?: string;
   ghConfigDir?: string;
@@ -339,7 +335,7 @@ export async function runCodexIssueTask(
   });
 
   try {
-    const policy = resolveModelPolicy('bulgasari');
+    const model = process.env.CODEX_MODEL ?? 'gpt-6.2-sol';
     const codex = options.codexFactory
       ? options.codexFactory(env)
       : new Codex({ env });
@@ -348,8 +344,8 @@ export async function runCodexIssueTask(
       (process.env.CODEX_SANDBOX_MODE as SandboxMode | undefined) ?? 'danger-full-access';
 
     const thread = codex.startThread({
-      model: policy.model,
-      modelReasoningEffort: policy.reasoningEffort,
+      model,
+      modelReasoningEffort: 'high',
       workingDirectory: options.repoRoot,
       sandboxMode,
       approvalPolicy: 'never',
@@ -363,9 +359,8 @@ export async function runCodexIssueTask(
       '',
       options.body,
       '',
-      `Test commands: ${options.profile.testCommands.join(' ; ')}`,
-      `Lint commands: ${options.profile.lintCommands.join(' ; ')}`,
-      ...(options.coreContract ? ['', options.coreContract] : []),
+      `Repository invariants (${options.profile.repo}):`,
+      ...options.profile.reviewInvariants.map((inv) => `- ${inv}`),
     ].join('\n');
 
     const { events } = await thread.runStreamed(prompt, {

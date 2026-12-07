@@ -1,13 +1,11 @@
 import crypto from 'node:crypto';
-import http from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   createAgentGatewayServer,
   evaluateGitHubWebhook,
   findClosedTrackedPrKeys,
   verifyGitHubSignature,
 } from '../src/runtime/agent-gateway.js';
-import { createHindsightBrokerServer } from '../src/runtime/hindsight-broker.js';
 
 describe('agent-gateway security & D4 guard', () => {
   const secret = 'test-webhook-secret';
@@ -137,70 +135,5 @@ describe('agent-gateway security & D4 guard', () => {
     ]);
 
     expect(findClosedTrackedPrKeys('isac322/cc-lb', seen, openSet, true)).toEqual([]);
-  });
-});
-
-describe('hindsight-broker bank allowlist & shadow retain dry-run', () => {
-  let mockHindsight: http.Server;
-  let broker: http.Server;
-  let brokerPort = 0;
-
-  beforeAll(async () => {
-    mockHindsight = http.createServer((req, res) => {
-      if (req.url?.includes('/memories/recall')) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ results: [{ id: 'm1', text: 'Use sqlx-prepare', tags: ['bot:haechi'] }] }));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-    await new Promise<void>((resolve) => mockHindsight.listen(0, '127.0.0.1', resolve));
-    const upPort = (mockHindsight.address() as { port: number }).port;
-
-    broker = createHindsightBrokerServer({
-      port: 0,
-      hindsightApiUrl: `http://127.0.0.1:${upPort}`,
-      hindsightApiKey: 'hs-secret',
-      brokerAuthToken: 'broker-secret',
-      shadowMode: true,
-    });
-    await new Promise<void>((resolve) => broker.listen(0, '127.0.0.1', resolve));
-    brokerPort = (broker.address() as { port: number }).port;
-  });
-
-  afterAll(async () => {
-    await new Promise<void>((resolve) => broker?.close(() => resolve()));
-    await new Promise<void>((resolve) => mockHindsight?.close(() => resolve()));
-  });
-
-  it('rejects unauthenticated or non-repo bank recall, allows valid bank, and dry-runs retain in shadowMode', async () => {
-    const unauth = await fetch(`http://127.0.0.1:${brokerPort}/recall`, { method: 'POST', body: '{}' });
-    expect(unauth.status).toBe(401);
-
-    const badBank = await fetch(`http://127.0.0.1:${brokerPort}/recall`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer broker-secret', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'personal-private-bank', query: 'secrets' }),
-    });
-    expect(badBank.status).toBe(403);
-
-    const okRecall = await fetch(`http://127.0.0.1:${brokerPort}/recall`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer broker-secret', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'repo--isac322--cc-lb', query: 'sqlx check' }),
-    });
-    expect(okRecall.status).toBe(200);
-    const data = (await okRecall.json()) as { items: Array<{ content: string }> };
-    expect(data.items[0]?.content).toContain('sqlx');
-
-    const shadowRetain = await fetch(`http://127.0.0.1:${brokerPort}/retain`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer broker-secret', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'repo--isac322--cc-lb', summary: 'test note' }),
-    });
-    expect(shadowRetain.status).toBe(200);
-    const retainJson = (await shadowRetain.json()) as { shadowDryRun: boolean };
-    expect(retainJson.shadowDryRun).toBe(true);
   });
 });

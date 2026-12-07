@@ -1,21 +1,6 @@
 repo: isac322/pillar-csi
 projectOwner: isac322
 defaultBranch: main
-language: go
-hindsightBank: repo--isac322--pillar-csi
-
-visualPaths: []
-
-testCommands:
-  - go test -race ./...
-
-lintCommands:
-  - golangci-lint run
-
-highRiskDependencies:
-  - k8s.io/client-go
-  - google.golang.org/grpc
-  - github.com/container-storage-interface/spec
 
 reviewInvariants:
   - Every CSI Controller and Node RPC must be strictly idempotent and safe under concurrent retries for the same volume ID or staging target.

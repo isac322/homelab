@@ -1,7 +1,6 @@
 import { startAgentGatewayFromEnv } from './agent-gateway.js';
 import { startControlWorkerFromEnv } from './control-worker.js';
 import { startHaechiWorkerFromEnv } from './haechi-worker.js';
-import { startHindsightBrokerFromEnv } from './hindsight-broker.js';
 import { startTemporalSandboxProxyFromEnv } from './temporal-sandbox-proxy.js';
 
 async function main(): Promise<void> {
@@ -16,15 +15,12 @@ async function main(): Promise<void> {
     case 'haechi-worker':
       await startHaechiWorkerFromEnv();
       break;
-    case 'hindsight-broker':
-      await startHindsightBrokerFromEnv();
-      break;
     case 'temporal-sandbox-proxy':
       await startTemporalSandboxProxyFromEnv();
       break;
     default:
       throw new Error(
-        `Unknown or unset AGENT_ROLE="${role ?? ''}". Expected one of: agent-gateway, control-worker, haechi-worker, hindsight-broker, temporal-sandbox-proxy.`,
+        `Unknown or unset AGENT_ROLE="${role ?? ''}". Expected one of: agent-gateway, control-worker, haechi-worker, temporal-sandbox-proxy.`,
       );
   }
 }

@@ -1,31 +1,9 @@
 repo: isac322/krema
 projectOwner: isac322
 defaultBranch: main
-language: cpp+qml
-hindsightBank: repo--isac322--krema
-
-visualPaths:
-  - src/qml/**
-  - src/shell/**
-  - src/utils/**
-  - src/config/**
-  - tests/qml/**
-
-testCommands:
-  - ctest --test-dir build --output-on-failure
-
-lintCommands:
-  - clang-format --dry-run --Werror
-
-highRiskDependencies:
-  - qt6
-  - kirigami
-  - plasma
-  - wayland
-  - layershellqt
 
 reviewInvariants:
   - QML bindings and C++ QObject properties must preserve thread affinity and avoid dangling pointers when windows or monitors detach.
   - Wayland/LayerShell surface lifecycle changes must handle zero-output and fractional DPI scaling without clipping or focus traps.
   - Configuration schema or default keybinding changes require migration safety for existing user configs.
-  - Changes under visualPaths must verify visual layout bounds and keyboard navigation via QML tests or screenshot checks.
+  - Changes under QML/UI paths must verify visual layout bounds and keyboard navigation via QML tests or screenshot checks.

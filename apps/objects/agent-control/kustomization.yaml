@@ -8,7 +8,6 @@ resources:
   - bucket-agent-artifacts.yaml
   - external-secret-s3-creds.yaml
   - external-secret-github.yaml
-  - external-secret-hindsight.yaml
   - external-secret-webhook.yaml
   - secret-mirror-rbac.yaml
   - database-temporal-visibility.yaml
@@ -16,7 +15,6 @@ resources:
   - deployment-temporal.yaml
   - deployment-temporal-ui.yaml
   - deployment-temporal-sandbox-proxy.yaml
-  - deployment-hindsight-broker.yaml
   - deployment-control-worker.yaml
   - deployment-agent-gateway.yaml
   - httproute-temporal-ui.yaml

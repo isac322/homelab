@@ -7,7 +7,7 @@ import {
   setHandler,
   workflowInfo,
 } from '@temporalio/workflow';
-import type { BulgasariActivities, HaechiActivities } from '../activities/index.js';
+import type { BulgasariActivities } from '../activities/index.js';
 import {
   CONTINUE_AS_NEW_HISTORY_THRESHOLD,
   MAX_PR_REPAIR_STREAK,
@@ -28,15 +28,6 @@ const codingActivities = proxyActivities<BulgasariActivities>({
   retry: {
     maximumAttempts: 3,
     initialInterval: '5s',
-    backoffCoefficient: 2,
-  },
-});
-
-const memoryActivities = proxyActivities<Pick<HaechiActivities, 'retainHindsightActivity'>>({
-  startToCloseTimeout: '1 minute',
-  retry: {
-    maximumAttempts: 3,
-    initialInterval: '2s',
     backoffCoefficient: 2,
   },
 });
@@ -222,18 +213,6 @@ export async function issueLifecycleWorkflow(
         });
         state.lastSummary = followup.summary;
       }
-    }
-
-    try {
-      await memoryActivities.retainHindsightActivity({
-        repo: input.repo,
-        botTag: 'bot:bulgasari',
-        entityKey: `issue-${input.issueNumber}`,
-        summary: state.lastSummary ?? `Issue #${input.issueNumber} phase=${state.phase}`,
-        referencedPaths: [],
-      });
-    } catch {
-      // Best-effort retain
     }
 
     if (workflowInfo().historyLength >= CONTINUE_AS_NEW_HISTORY_THRESHOLD && !signals.closed) {

@@ -1,10 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  defaultHindsightBankForRepo,
-  loadAllRepoProfiles,
-  loadRepoProfile,
-} from '../src/config/profiles.js';
+import { loadAllRepoProfiles, loadRepoProfile } from '../src/config/profiles.js';
 
 const PROFILES_DIR = path.resolve(process.cwd(), 'profiles');
 
@@ -18,23 +14,13 @@ describe('Repository Profiles', () => {
       'isac322/pillar-csi',
     ]);
 
-    for (const [slug, profile] of all) {
+    for (const profile of all.values()) {
       expect(profile.projectOwner).toBe('isac322');
-      expect(profile.hindsightBank).toBe(defaultHindsightBankForRepo(slug));
+      expect(profile.defaultBranch).toBe('main');
       expect(profile.reviewInvariants.length).toBeGreaterThan(0);
-      expect(profile.testCommands.length).toBeGreaterThan(0);
     }
-  });
 
-  it('includes sqlx in isac322/cc-lb highRiskDependencies and QML paths in krema', async () => {
     const ccLb = await loadRepoProfile('isac322/cc-lb', PROFILES_DIR);
-    expect(ccLb.highRiskDependencies).toContain('sqlx');
-    expect(ccLb.visualPaths.length).toBeGreaterThan(0);
-
-    const krema = await loadRepoProfile('isac322/krema', PROFILES_DIR);
-    expect(krema.visualPaths).toContain('src/qml/**');
-
-    const pillar = await loadRepoProfile('isac322/pillar-csi', PROFILES_DIR);
-    expect(pillar.visualPaths).toEqual([]);
+    expect(ccLb.reviewInvariants.some((inv) => inv.includes('SQLx'))).toBe(true);
   });
 });
