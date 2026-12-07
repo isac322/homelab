@@ -36,8 +36,8 @@ RUN curl -fsSLo /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${
   && tar -xzf /tmp/gh.tar.gz --strip-components=2 -C /usr/local/bin "gh_${GH_VERSION}_linux_arm64/bin/gh" \
   && rm /tmp/gh.tar.gz
 
-COPY issue-agent/runner/tools/package.json issue-agent/runner/tools/package-lock.json /opt/agent-platform/tools/
-COPY issue-agent/patches/codegraph-1.6.3-cold-proxy.patch /tmp/codegraph-1.6.3-cold-proxy.patch
+COPY agent-platform/tools/package.json agent-platform/tools/package-lock.json /opt/agent-platform/tools/
+COPY agent-platform/patches/codegraph-1.6.3-cold-proxy.patch /tmp/codegraph-1.6.3-cold-proxy.patch
 RUN cd /opt/agent-platform/tools \
   && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
   && git -C node_modules/@colbymchenry/codegraph-linux-arm64 apply --check /tmp/codegraph-1.6.3-cold-proxy.patch \
@@ -51,7 +51,7 @@ RUN cd /opt/agent-platform/tools \
 
 RUN install -d -m 0755 /etc/codex /etc/codex/skills /etc/codex/hooks
 COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md agent-platform/codex/pr-review.md /etc/codex/
-COPY issue-agent/profile/skills/ /etc/codex/skills/
+COPY agent-platform/skills/ /etc/codex/skills/
 RUN rm -rf /etc/codex/skills/isac-pr-review \
   && find /etc/codex/skills -type d -exec chmod 0755 {} + && find /etc/codex/skills -type f -exec chmod 0644 {} +
 

@@ -64,6 +64,7 @@ describe('agent-webhook (@octokit/webhooks)', () => {
         role: 'agent-webhook',
         shadowMode: true,
         repos: ['isac322/cc-lb'],
+        bulgasariEnabled: false,
       });
 
       const missing = await fetch(`${baseUrl}/unknown`);
@@ -383,5 +384,134 @@ describe('agent-webhook (@octokit/webhooks)', () => {
       },
       { handleError: new Error('workflow execution not found') },
     );
+  });
+
+  it('serves /webhooks/github/bulgasaribot with HMAC verification, 503 trust gate, issue_comment issueBody, and fork PR guard', async () => {
+    const start = vi.fn().mockResolvedValue(undefined);
+    const signalWithStart = vi.fn().mockResolvedValue(undefined);
+    const getHandle = vi.fn().mockReturnValue({ signal: vi.fn().mockResolvedValue(undefined) });
+    const temporalClient = {
+      workflow: { start, signalWithStart, getHandle },
+    } as unknown as Pick<Client, 'workflow'>;
+
+    let throwTrust = false;
+    const server = createWebhookServer({
+      port: 0,
+      shadowMode: false,
+      webhookSecret: 'haechi-secret',
+      bulgasariWebhookSecret: 'bulgasari-secret',
+      controlTaskQueue: 'agent-control',
+      sandboxTaskQueue: 'haechi-sandbox',
+      builderTaskQueue: 'bulgasari-builder',
+      projectOwnerMap: new Map([['isac322/cc-lb', 'isac322']]),
+      temporalClient,
+      trustedLookup: async (_repo, login) => {
+        if (throwTrust) {
+          const { TrustUnavailableError } = await import('../src/bulgasari/intake.js');
+          throw new TrustUnavailableError('GitHub 503');
+        }
+        return login === 'isac322';
+      },
+      pullRequestLookup: async () => ({
+        number: 88,
+        headRef: 'bulgasaribot/issue-12',
+        headSha: 'a'.repeat(40),
+        headRepoFullName: 'forker/cc-lb', // fork repo must be ignored!
+      }),
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+      // 1. Bad signature -> 401
+      const badRes = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'x-github-event': 'ping',
+          'x-github-delivery': 'd-bad',
+          'x-hub-signature-256': 'sha256=0000',
+        },
+        body: '{}',
+      });
+      expect(badRes.status).toBe(401);
+
+      // 2. Signed ping -> 200
+      const pingRes = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'x-github-event': 'ping',
+          'x-github-delivery': 'd-ping',
+          'x-hub-signature-256': signPayload('bulgasari-secret', '{}'),
+        },
+        body: '{}',
+      });
+      expect(pingRes.status).toBe(200);
+
+      // 3. Trust unavailable -> 503
+      throwTrust = true;
+      const mentionBody = JSON.stringify({
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'isac322', type: 'User' },
+        issue: { number: 12, title: 'T', body: 'orig issue body', user: { login: 'isac322' }, labels: [] },
+        comment: { id: 91, body: '@bulgasaribot check this', user: { login: 'isac322', type: 'User' } },
+      });
+      const err503 = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'x-github-event': 'issue_comment',
+          'x-github-delivery': 'd-503',
+          'x-hub-signature-256': signPayload('bulgasari-secret', mentionBody),
+        },
+        body: mentionBody,
+      });
+      expect(err503.status).toBe(503);
+
+      // 4. Valid issue_comment mention -> preserves issueBody in workflow start arg & comment in signal
+      throwTrust = false;
+      const okComment = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'x-github-event': 'issue_comment',
+          'x-github-delivery': 'd-comment-ok',
+          'x-hub-signature-256': signPayload('bulgasari-secret', mentionBody),
+        },
+        body: mentionBody,
+      });
+      expect(okComment.status).toBe(202);
+      expect(signalWithStart).toHaveBeenCalledTimes(1);
+      const swsCall = signalWithStart.mock.calls[0]![1];
+      expect(swsCall.args[0].body).toBe('orig issue body');
+      expect(swsCall.signalArgs[0].body).toBe('@bulgasaribot check this');
+
+      // 5. Fork PR comment is rejected as pull_request_not_managed
+      const forkPrComment = JSON.stringify({
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'isac322', type: 'User' },
+        issue: {
+          number: 88,
+          title: 'Fork PR',
+          pull_request: { url: 'https://api.github.com/repos/isac322/cc-lb/pulls/88' },
+          user: { login: 'forker' },
+        },
+        comment: { id: 92, body: '@bulgasaribot fix', user: { login: 'isac322', type: 'User' } },
+      });
+      const forkRes = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'x-github-event': 'issue_comment',
+          'x-github-delivery': 'd-fork-pr',
+          'x-hub-signature-256': signPayload('bulgasari-secret', forkPrComment),
+        },
+        body: forkPrComment,
+      });
+      expect(forkRes.status).toBe(202);
+      expect(await forkRes.json()).toEqual({ ok: true, status: 'pull_request_not_managed' });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

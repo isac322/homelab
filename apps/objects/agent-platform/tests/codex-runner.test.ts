@@ -8,13 +8,16 @@ import {
   applyModelBaseUrl,
   buildCodexProcessEnv,
   CODEX_PR_REVIEW_OUTPUT_SCHEMA,
+  CODEX_TRIAGE_OUTPUT_SCHEMA,
   prepareIsolatedCodexHome,
+  runBulgasariCodexTask,
   runCodexPrReview,
 } from '../src/harness/codex-runner.js';
 
 const testProfile: RepoProfile = {
   repo: 'isac322/cc-lb',
   projectOwner: 'isac322',
+  visualPaths: [],
 };
 
 const sampleModelApiConfig = [
@@ -291,6 +294,136 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       expect(progressEvents).toEqual(['thread.started', 'item.completed', 'turn.completed']);
 
       await expect(fs.access(capturedCodexHome)).rejects.toThrow();
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs runBulgasariCodexTask with persistent CODEX_HOME, CodeGraph enabled, resume fallback, and schema correction turn', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-bulgasari-test-'));
+    try {
+      const repoRoot = path.join(tmpRoot, 'wt');
+      const etcDir = path.join(tmpRoot, 'etc-codex');
+      const persistentCodexHome = path.join(tmpRoot, '.codex-issues', 'issue-10');
+      await fs.mkdir(repoRoot, { recursive: true });
+      await fs.mkdir(etcDir, { recursive: true });
+      await fs.writeFile(
+        path.join(etcDir, 'config.toml'),
+        'model_provider = "model-api"\n[model_providers.model-api]\nwire_api = "responses"\n',
+      );
+      await fs.writeFile(path.join(etcDir, 'AGENTS.md'), '# sys');
+
+      let resumeAttempted = false;
+      let startCalled = false;
+      let turnCalls = 0;
+      const origDockerHost = process.env.DOCKER_HOST;
+      process.env.DOCKER_HOST = 'unix:///run/issue-agent-docker/docker.sock';
+
+      try {
+        const result = await runBulgasariCodexTask({
+          runId: 'deliv-10',
+          repo: 'isac322/cc-lb',
+          issueNumber: 10,
+          defaultBranch: 'master',
+          mode: 'triage',
+          title: 'Secret leak',
+          body: 'Token appears in log',
+          actor: 'isac322',
+          actorTrusted: true,
+          profile: { repo: 'isac322/cc-lb', projectOwner: 'isac322', visualPaths: [] },
+          repoRoot,
+          persistentCodexHome,
+          resumeThreadId: 'stale-thread-id',
+          priorTurnCount: 1,
+          etcCodexDir: etcDir,
+          modelBaseUrl: 'https://api.example.invalid/openai/backend-api/codex',
+          modelApiKey: 'test-key',
+          codexFactory: (env) => {
+            expect(env.DOCKER_HOST).toBe('unix:///run/issue-agent-docker/docker.sock');
+            return {
+              resumeThread() {
+                resumeAttempted = true;
+                throw new Error('session expired');
+              },
+              startThread() {
+                startCalled = true;
+                return {
+                  async runStreamed(_prompt, turnOpts) {
+                    expect(turnOpts?.outputSchema).toBe(CODEX_TRIAGE_OUTPUT_SCHEMA);
+                    turnCalls += 1;
+                    async function* gen(): AsyncGenerator<ThreadEvent> {
+                      yield { type: 'thread.started', thread_id: 'fresh-th-10' };
+                      yield {
+                        type: 'item.completed',
+                        item: {
+                          id: `m-${turnCalls}`,
+                          type: 'agent_message',
+                          text:
+                            turnCalls === 1
+                              ? // 1st turn intentionally fails cross-field validation (`implement` without brief)
+                                JSON.stringify({
+                                  status: 'triaged',
+                                  verdict: 'CONFIRMED_CURRENT',
+                                  fault_domain: 'product',
+                                  duplicate_of: null,
+                                  labels: { add: ['repro:reproduced', 'bug'], remove: [] },
+                                  comment: 'Confirmed root cause.',
+                                  next_action: 'implement',
+                                  implementation_brief: null,
+                                  questions: [],
+                                  summary: 'Confirmed',
+                                  blockers: [],
+                                  security_advisory: null,
+                                })
+                              : JSON.stringify({
+                                  status: 'triaged',
+                                  verdict: 'CONFIRMED_CURRENT',
+                                  fault_domain: 'product',
+                                  duplicate_of: null,
+                                  labels: { add: ['repro:reproduced', 'bug'], remove: [] },
+                                  comment: 'Confirmed root cause.',
+                                  next_action: 'implement',
+                                  implementation_brief: 'Redact token before logging.',
+                                  questions: [],
+                                  summary: 'Confirmed',
+                                  blockers: [],
+                                  security_advisory: null,
+                                }),
+                        },
+                      };
+                      yield {
+                        type: 'turn.completed',
+                        usage: {
+                          input_tokens: 150,
+                          cached_input_tokens: 100,
+                          cache_write_input_tokens: 0,
+                          output_tokens: 50,
+                          reasoning_output_tokens: 10,
+                        },
+                      };
+                    }
+                    return { events: gen() };
+                  },
+                } as never;
+              },
+            };
+          },
+        });
+
+        expect(resumeAttempted).toBe(true);
+        expect(startCalled).toBe(true);
+        expect(turnCalls).toBe(2);
+        expect(result.codexThreadId).toBe('fresh-th-10');
+        expect(result.resumed).toBe(false);
+        expect(result.triageResult?.implementation_brief).toBe('Redact token before logging.');
+
+        const persistedCfg = await fs.readFile(path.join(persistentCodexHome, 'config.toml'), 'utf8');
+        expect(persistedCfg).toContain('[mcp_servers.codegraph]');
+        expect(persistedCfg).toContain('service_tier = "fast"');
+      } finally {
+        if (origDockerHost === undefined) delete process.env.DOCKER_HOST;
+        else process.env.DOCKER_HOST = origDockerHost;
+      }
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }

@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1185.0",
+    "@aws-sdk/s3-request-presigner": "^3.1185.0",
     "@octokit/webhooks": "14.3.0",
     "@openai/codex-sdk": "^0.174.0",
     "@temporalio/activity": "^1.27.0",

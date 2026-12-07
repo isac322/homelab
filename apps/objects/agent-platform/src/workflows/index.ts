@@ -2,15 +2,20 @@ export {
   prReviewWorkflow,
   synchronizeSignal,
   mentionSignal,
+  draftSignal,
   closedSignal as prClosedSignal,
   getReviewStateQuery,
 } from './pr-review.js';
 
 export {
   issueLifecycleWorkflow,
-  commentSignal,
-  ciResultSignal,
+  bulgasariMaintenanceWorkflow,
+  issueCommentSignal,
+  issueEditedSignal,
+  prSignal,
   closedSignal as issueClosedSignal,
+  operatorRetrySignal,
+  operatorDismissSignal,
   getIssueStateQuery,
 } from './issue-lifecycle.js';
 

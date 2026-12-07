@@ -1,16 +1,33 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Client } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import type { BulgasariActivities, HaechiActivities } from '../activities/index.js';
+import type { BulgasariControlActivities, HaechiActivities } from '../activities/index.js';
+import { MAX_VISUAL_ARTIFACT_BYTES } from '../bulgasari/contracts.js';
 import { formatFindingMarker, type EvaluatedReviewVerdict } from '../context-pack/r2-policy.js';
+import { mentionSignal } from '../workflows/pr-review.js';
 import {
   readTokenFromFile,
   setReviewCommitStatus,
   submitPullRequestReview,
   type PullRequestInlineCommentInput,
 } from './github.js';
+import {
+  type StagedVisualArtifactInput,
+  assignAndNotifyPrReady,
+  createIdempotentSecurityAdvisory,
+  ensureAndApplyLabels,
+  getFullPrReconciliationState,
+  postCommentReaction,
+  postIdempotentIssueComment,
+  publishVisualEvidenceBranchAndPatchPr,
+  pushBundleAndUpsertPullRequest,
+  squashMergePullRequest,
+} from './github-bulgasari.js';
 import { createS3JsonStore, loadS3ConfigFromEnv, type JsonObjectStore } from './s3.js';
 
 export interface ShadowReport {
@@ -65,6 +82,36 @@ async function ensureTemporalNamespace(
       return;
     }
     console.warn(`[control-worker] registerNamespace("${namespace}") warning: ${msg}`);
+  }
+}
+
+async function ensureMaintenanceSchedule(client: Client, taskQueue: string): Promise<void> {
+  try {
+    const handle = client.schedule.getHandle('bulgasari-maintenance-periodic');
+    try {
+      await handle.describe();
+      return;
+    } catch {
+      // Create schedule if absent
+    }
+    await client.schedule.create({
+      scheduleId: 'bulgasari-maintenance-periodic',
+      spec: {
+        intervals: [{ every: '30 minutes' }],
+      },
+      action: {
+        type: 'startWorkflow',
+        workflowType: 'bulgasariMaintenanceWorkflow',
+        taskQueue,
+        args: [],
+      },
+      policies: {
+        overlap: 'SKIP',
+      },
+    });
+    console.log('[control-worker] registered schedule "bulgasari-maintenance-periodic"');
+  } catch (err) {
+    console.warn(`[control-worker] schedule setup warning: ${(err as Error).message}`);
   }
 }
 
@@ -138,8 +185,6 @@ function formatLiveReviewPayload(input: {
     parts.push(`### Blocking Findings\n\n${bodyBlockingLines.join('\n\n')}`);
   }
 
-  // Non-blocking P2/P3 and demoted R2+ advisory findings stay out of inline review threads
-  // so conversation-resolution branch protection never blocks on advisory notes.
   if (input.verdict.nonBlockingFindings.length > 0) {
     const advisoryLines = input.verdict.nonBlockingFindings.map((item) => {
       const marker = formatFindingMarker({
@@ -166,8 +211,15 @@ export function createControlActivities(options: {
   store: JsonObjectStore | null;
   shadowMode: boolean;
   githubTokenFile?: string;
+  bulgasariTokenFile?: string;
+  mirrorsRoot?: string;
+  temporalClient?: Pick<Client, 'workflow'> | null;
 }): Pick<HaechiActivities, 'publishReviewActivity' | 'setReviewStatusActivity'> &
-  Pick<BulgasariActivities, 'publishPullRequestActivity' | 'notifyOwnerActivity'> {
+  BulgasariControlActivities {
+  const resolveBulgasariToken = () =>
+    readTokenFromFile(options.bulgasariTokenFile ?? options.githubTokenFile);
+  const mirrorsRoot = options.mirrorsRoot ?? path.join(os.tmpdir(), 'control-mirrors');
+
   return {
     async setReviewStatusActivity(input) {
       const effectiveShadow = input.shadowMode ?? options.shadowMode;
@@ -256,8 +308,6 @@ export function createControlActivities(options: {
         token,
       });
 
-      // Evaluate commit status from effective logical verdict (`input.verdict.event`), not the
-      // GitHub-downgraded self-PR `COMMENT` event, and skip status updates when stale/closed.
       if (!submitted.stale && submitted.status !== 'skipped:closed' && submitted.status !== 'skipped:stale') {
         const statusState = input.verdict.event === 'APPROVE' ? 'success' : 'failure';
         const statusDesc =
@@ -306,26 +356,214 @@ export function createControlActivities(options: {
       };
     },
 
-    async publishPullRequestActivity(input) {
-      if (options.store) {
-        await options.store.putJson(
-          `shadow-issues/${input.repo}/issue-${input.issueNumber}/pr-draft.json`,
-          input,
-        );
+    // --- Bulgasaribot Control Activities ---
+
+    async postCommentReactionActivity(input) {
+      const token = await resolveBulgasariToken();
+      await postCommentReaction({
+        repo: input.repo,
+        targetType: input.targetType,
+        commentId: input.commentId,
+        content: input.content,
+        token,
+      });
+    },
+
+    async applyIssueLabelsActivity(input) {
+      const token = await resolveBulgasariToken();
+      return ensureAndApplyLabels({
+        repo: input.repo,
+        issueNumber: input.issueNumber,
+        add: input.add,
+        remove: input.remove,
+        managed: input.managed,
+        token,
+      });
+    },
+
+    async postIdempotentCommentActivity(input) {
+      const token = await resolveBulgasariToken();
+      return postIdempotentIssueComment({
+        repo: input.repo,
+        issueNumber: input.issueNumber,
+        markerKey: input.markerKey,
+        body: input.body,
+        token,
+      });
+    },
+
+    async createSecurityAdvisoryActivity(input) {
+      const token = await resolveBulgasariToken();
+      return createIdempotentSecurityAdvisory({
+        repo: input.repo,
+        issueNumber: input.issueNumber,
+        idempotencyKey: input.idempotencyKey,
+        advisory: input.advisory,
+        token,
+      });
+    },
+
+    async mintStagingUploadTicketsActivity(input) {
+      if (!options.store) {
+        throw new Error('S3 store is required on control-worker to mint staging upload tickets');
+      }
+      const prefix = `staging/${input.repo}/issue-${input.issueNumber}/${input.runId}`;
+      const bundleS3Key = `${prefix}/changes.bundle`;
+      const logS3Key = `${prefix}/turn.jsonl`;
+      const bundleTicket = await options.store.createPresignedPutUrl(
+        bundleS3Key,
+        'application/octet-stream',
+        900,
+      );
+      const logTicket = await options.store.createPresignedPutUrl(
+        logS3Key,
+        'application/x-ndjson',
+        900,
+      );
+      const visualPutTickets: Array<{ s3Key: string; putUrl: string }> = [];
+      for (let i = 0; i < input.maxVisualCount; i += 1) {
+        const s3Key = `${prefix}/visual-${i}`;
+        const t = await options.store.createPresignedPutUrl(s3Key, 'application/octet-stream', 900);
+        visualPutTickets.push({ s3Key, putUrl: t.url });
       }
       return {
-        prNumber: input.existingPrNumber ?? input.issueNumber,
-        url: `https://github.com/${input.repo}/issues/${input.issueNumber}`,
+        bundleS3Key,
+        bundlePutUrl: bundleTicket.url,
+        logS3Key,
+        logPutUrl: logTicket.url,
+        visualPutTickets,
       };
     },
 
-    async notifyOwnerActivity(input) {
-      if (options.store) {
-        await options.store.putJson(
-          `shadow-notifications/${input.repo}/issue-${input.issueNumber}-${Date.now()}.json`,
-          input,
-        );
+    async publishBundleAndPrActivity(input) {
+      if (!options.store) {
+        throw new Error('S3 store is required on control-worker to unbundle PR changes');
       }
+      const token = await resolveBulgasariToken();
+      const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bulgasari-bundle-'));
+      const bundlePath = path.join(workDir, 'changes.bundle');
+      try {
+        const dl = await options.store.downloadToFile(
+          input.bundleS3Key,
+          bundlePath,
+          64 * 1024 * 1024,
+        );
+        if (dl.bytes !== input.bundleBytes || dl.sha256 !== input.bundleSha256) {
+          throw new Error(
+            `Bundle integrity mismatch for ${input.bundleS3Key}: expected ${input.bundleSha256} (${input.bundleBytes}B), got ${dl.sha256} (${dl.bytes}B)`,
+          );
+        }
+        return await pushBundleAndUpsertPullRequest({
+          repo: input.repo,
+          issueNumber: input.issueNumber,
+          branchName: input.branchName,
+          defaultBranch: input.defaultBranch,
+          baseSha: input.baseSha,
+          expectedHeadSha: input.headSha,
+          expectedRemoteOldSha: input.remoteHeadSha,
+          bundleFilePath: bundlePath,
+          title: input.title,
+          body: input.body,
+          existingPrNumber: input.existingPrNumber,
+          mirrorsRoot,
+          token,
+        });
+      } finally {
+        await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+        await options.store.deleteObject(input.bundleS3Key).catch(() => undefined);
+      }
+    },
+
+    async publishVisualEvidenceActivity(input) {
+      if (!options.store) {
+        throw new Error('S3 store is required on control-worker to publish visual evidence');
+      }
+      const token = await resolveBulgasariToken();
+      const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bulgasari-visual-'));
+      try {
+        const staged: StagedVisualArtifactInput[] = [];
+        for (const item of input.artifacts) {
+          const localFilePath = path.join(workDir, `${crypto.randomUUID()}-${item.id}`);
+          const dl = await options.store.downloadToFile(
+            item.s3Key,
+            localFilePath,
+            MAX_VISUAL_ARTIFACT_BYTES,
+          );
+          if (dl.bytes !== item.bytes || dl.sha256 !== item.sha256) {
+            throw new Error(`Visual artifact S3 digest mismatch for ${item.id}`);
+          }
+          staged.push({ ...item, localFilePath });
+        }
+        return await publishVisualEvidenceBranchAndPatchPr({
+          repo: input.repo,
+          prNumber: input.prNumber,
+          headSha: input.headSha,
+          defaultBranch: input.defaultBranch,
+          bodyIntro: input.bodyIntro,
+          artifacts: staged,
+          reuseExisting: input.reuseExisting,
+          mirrorsRoot,
+          tempDir: workDir,
+          token,
+        });
+      } finally {
+        await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+        for (const item of input.artifacts) {
+          await options.store.deleteObject(item.s3Key).catch(() => undefined);
+        }
+      }
+    },
+
+    async reconcilePrStateActivity(input) {
+      const token = await resolveBulgasariToken();
+      return getFullPrReconciliationState({
+        repo: input.repo,
+        prNumber: input.prNumber,
+        token,
+      });
+    },
+
+    async assignAndNotifyPrReadyActivity(input) {
+      const token = await resolveBulgasariToken();
+      return assignAndNotifyPrReady({
+        repo: input.repo,
+        prNumber: input.prNumber,
+        projectOwner: input.projectOwner,
+        expectedHeadSha: input.expectedHeadSha,
+        token,
+      });
+    },
+
+    async squashMergePrActivity(input) {
+      const token = await resolveBulgasariToken();
+      return squashMergePullRequest({
+        repo: input.repo,
+        prNumber: input.prNumber,
+        expectedHeadSha: input.expectedHeadSha,
+        token,
+      });
+    },
+
+    async signalHaechiRereviewActivity(input) {
+      if (!options.temporalClient) return;
+      const wfId = `pr-review:${input.repo}#${input.prNumber}`;
+      try {
+        const handle = options.temporalClient.workflow.getHandle(wfId);
+        await handle.signal(mentionSignal, {
+          commentId: 0,
+          author: input.repo.split('/', 1)[0] ?? 'owner',
+          body: `@haechibot review — ${input.reason}`,
+          targetHeadSha: input.headSha,
+        });
+      } catch (err) {
+        console.warn(`[control-worker] signalHaechiRereview(${wfId}) warning: ${(err as Error).message}`);
+      }
+    },
+
+    async sweepStaleStagingObjectsActivity() {
+      if (!options.store) return { deletedCount: 0 };
+      const deletedCount = await options.store.sweepPrefixOlderThan('staging/', 24 * 3600_000);
+      return { deletedCount };
     },
   };
 }
@@ -348,6 +586,12 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   const connection = await connectWithRetry(temporalAddress);
   await ensureTemporalNamespace(connection, namespace);
 
+  const { Connection } = await import('@temporalio/client');
+  const temporalConnection = await Connection.connect({ address: temporalAddress });
+  const temporalClient = new Client({ connection: temporalConnection, namespace });
+
+  await ensureMaintenanceSchedule(temporalClient, taskQueue);
+
   const prebuiltBundlePath = path.join(pkgRoot, 'dist', 'workflow-bundle.js');
   let workerWorkflowOption:
     | { workflowBundle: { codePath: string } }
@@ -365,6 +609,9 @@ export async function startControlWorkerFromEnv(): Promise<void> {
     store,
     shadowMode,
     githubTokenFile: process.env.GITHUB_WRITE_TOKEN_FILE ?? process.env.GITHUB_TOKEN_FILE,
+    bulgasariTokenFile: process.env.BULGASARI_GITHUB_WRITE_TOKEN_FILE,
+    mirrorsRoot: process.env.CONTROL_MIRRORS_DIR ?? '/tmp/control-mirrors',
+    temporalClient,
   });
 
   const worker = await Worker.create({

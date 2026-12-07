@@ -2,12 +2,18 @@ name: Agent platform image
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - apps/objects/agent-platform/**
+      - apps/objects/.dockerignore
+      - '!apps/objects/agent-platform/tests/**'
+      - '!apps/objects/agent-platform/README.md'
+      - .github/workflows/agent-platform.yaml
   push:
     branches:
       - master
     paths:
       - apps/objects/agent-platform/**
-      - apps/objects/issue-agent/profile/skills/**
       - apps/objects/.dockerignore
       - '!apps/objects/agent-platform/tests/**'
       - '!apps/objects/agent-platform/README.md'
@@ -19,10 +25,12 @@ permissions:
 
 env:
   IMAGE: ghcr.io/isac322/agent-platform
+  BUILDER_IMAGE: ghcr.io/isac322/agent-platform-builder
+  DOCKERD_IMAGE: ghcr.io/isac322/agent-platform-dockerd
 
 jobs:
   build:
-    name: Build, test, and publish ARM64 image
+    name: Build, test, and publish ARM64 images
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -33,13 +41,14 @@ jobs:
         run: echo "TAG=sha-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build ARM64 image
+      - name: Build ARM64 images
         run: |
           set -euo pipefail
           docker build \
@@ -49,20 +58,42 @@ jobs:
             --tag "${IMAGE}:${TAG}" \
             -f apps/objects/agent-platform/Dockerfile \
             apps/objects
+          docker build \
+            --platform linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "${BUILDER_IMAGE}:${TAG}" \
+            -f apps/objects/agent-platform/Dockerfile.builder \
+            apps/objects
+          docker build \
+            --platform linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "${DOCKERD_IMAGE}:${TAG}" \
+            -f apps/objects/agent-platform/dockerd/Dockerfile \
+            apps/objects/agent-platform/dockerd
 
       - name: Smoke test
         run: |
           set -euo pipefail
           docker run --rm --user 1000:1000 --entrypoint node "${IMAGE}:${TAG}" -e "import('@openai/codex-sdk').then(m => { new m.Codex(); console.log('codex-sdk ok'); })"
           docker run --rm --user 1000:1000 --entrypoint sh "${IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && test ! -e /etc/codex/skills/isac-pr-review && test -f /etc/codex/skills/isac-issue-triage/SKILL.md && test -f /app/dist/workflow-bundle.js"
+          docker run --rm --user 1000:1000 --entrypoint node "${BUILDER_IMAGE}:${TAG}" -e "import('@openai/codex-sdk').then(m => { new m.Codex(); console.log('codex-sdk ok'); })"
+          docker run --rm --user 1000:1000 --entrypoint sh "${BUILDER_IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && rustup --version && go version && sccache --version && docker --version && test -f /etc/codex/skills/isac-issue-to-pr/SKILL.md && test -f /app/dist/workflow-bundle.js"
+          docker run --rm --entrypoint dockerd "${DOCKERD_IMAGE}:${TAG}" --validate --config-file=/etc/docker/daemon.json
 
-      - name: Publish image
+      - name: Publish images
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          docker push "${IMAGE}:${TAG}"
-          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${TAG}")
+          for img in "${IMAGE}" "${BUILDER_IMAGE}" "${DOCKERD_IMAGE}"; do
+            docker push "${img}:${TAG}"
+          done
           {
-            echo "### Agent platform image"
+            echo "### Agent platform images"
             echo
-            echo "Pin in apps/objects/agent-control and agent-sandbox: \`${IMAGE}:${TAG}@${digest#*@}\`"
+            for img in "${IMAGE}" "${BUILDER_IMAGE}" "${DOCKERD_IMAGE}"; do
+              digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${img}:${TAG}")
+              echo "- \`${img}:${TAG}@${digest#*@}\`"
+            done
           } >> "$GITHUB_STEP_SUMMARY"

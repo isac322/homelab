@@ -1,3 +1,4 @@
+import { startBulgasariWorkerFromEnv } from './bulgasari-worker.js';
 import { startControlWorkerFromEnv } from './control-worker.js';
 import { startHaechiWorkerFromEnv } from './haechi-worker.js';
 import { startWebhookServerFromEnv } from './webhook-server.js';
@@ -14,9 +15,12 @@ async function main(): Promise<void> {
     case 'haechi-worker':
       await startHaechiWorkerFromEnv();
       break;
+    case 'bulgasari-worker':
+      await startBulgasariWorkerFromEnv();
+      break;
     default:
       throw new Error(
-        `Unknown or unset AGENT_ROLE="${role ?? ''}". Expected one of: agent-webhook, control-worker, haechi-worker.`,
+        `Unknown or unset AGENT_ROLE="${role ?? ''}". Expected one of: agent-webhook, control-worker, haechi-worker, bulgasari-worker.`,
       );
   }
 }

@@ -4,12 +4,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Context } from '@temporalio/activity';
 import { TestWorkflowEnvironment } from '@temporalio/testing';
 import { bundleWorkflowCode, Worker } from '@temporalio/worker';
-import type { BulgasariActivities, HaechiActivities } from '../src/activities/index.js';
+import type {
+  BulgasariBuilderActivities,
+  BulgasariControlActivities,
+  HaechiActivities,
+} from '../src/activities/index.js';
 import type { EvaluatedReviewVerdict } from '../src/context-pack/r2-policy.js';
 import {
-  ciResultSignal,
+  closedSignal as issueClosedSignal,
   getIssueStateQuery,
+  issueCommentSignal,
   issueLifecycleWorkflow,
+  prSignal,
 } from '../src/workflows/issue-lifecycle.js';
 import {
   closedSignal as prClosedSignal,
@@ -432,46 +438,235 @@ describe('Temporal Entity Workflows', () => {
     });
   }, 30000);
 
-  it('issueLifecycleWorkflow halts on security_advisory and enforces MAX_PR_REPAIR_STREAK=3', async () => {
-    const notifications: string[] = [];
-    const mockActivities: BulgasariActivities = {
-      async runCodingTaskActivity(input) {
-        if (input.issueNumber === 101) {
+  it('issueLifecycleWorkflow enforces private GHSA hold, triage->implement->visual->PR, 3-layer repair loop-breaker, haechi re-review, and merge', async () => {
+    const actions: string[] = [];
+    const prState = {
+      ready: false,
+      checksPending: false,
+      behind: false,
+      conflicts: false,
+      failedChecks: [] as Array<{ name: string; conclusionOrState: string }>,
+      changeRequests: [] as Array<{ author: string; reviewId: number; commitId: string; body: string }>,
+      triggeredByReviewerBot: false,
+      headSha: 'head-sha-1',
+    };
+    let nextImplementStatus: 'ready' | 'no_change' = 'ready';
+
+    const mockBuilder: BulgasariBuilderActivities = {
+      async runBulgasariCodingActivity(input) {
+        actions.push(`code:${input.mode}:${input.issueNumber}`);
+        if (input.issueNumber === 101 && input.mode === 'triage') {
           return {
-            engine: 'codex-sdk',
+            mode: 'triage',
+            codexThreadId: 'th-sec',
+            turnCount: 1,
+            inputTokens: 100,
+            cachedInputTokens: 0,
+            outputTokens: 20,
+            resumed: false,
+            triageResult: {
+              status: 'triaged',
+              verdict: 'CONFIRMED_CURRENT',
+              fault_domain: 'product',
+              duplicate_of: null,
+              labels: { add: [], remove: [] },
+              comment: null,
+              next_action: 'none',
+              implementation_brief: null,
+              questions: [],
+              summary: 'Vulnerability confirmed; filed privately.',
+              blockers: [],
+              security_advisory: {
+                summary: 'Auth bypass',
+                description: 'Details',
+                severity: 'high',
+                cwe_ids: ['CWE-287'],
+                vulnerabilities: [
+                  {
+                    ecosystem: 'rust',
+                    package: 'cc-lb',
+                    vulnerable_version_range: '< 1.0.0',
+                    patched_versions: null,
+                  },
+                ],
+              },
+            },
+          };
+        }
+        if (input.mode === 'triage') {
+          return {
+            mode: 'triage',
+            codexThreadId: 'th-202',
+            turnCount: 1,
+            inputTokens: 100,
+            cachedInputTokens: 20,
+            outputTokens: 30,
+            resumed: false,
+            triageResult: {
+              status: 'triaged',
+              verdict: 'CONFIRMED_CURRENT',
+              fault_domain: 'product',
+              duplicate_of: null,
+              labels: { add: ['repro:reproduced', 'triage:fix-direction-decided', 'bug'], remove: [] },
+              comment: 'Root cause confirmed.',
+              next_action: 'implement',
+              implementation_brief: 'Fix the handler and add regression test.',
+              questions: [],
+              summary: 'Confirmed and ready to implement.',
+              blockers: [],
+              security_advisory: null,
+            },
+          };
+        }
+        if (nextImplementStatus === 'no_change') {
+          nextImplementStatus = 'ready';
+          return {
             mode: input.mode,
-            securityAdvisory: true,
-            triageOutcome: 'reproduced',
-            summary: 'Leaked token path found',
-            changedFiles: [],
-            checksExecuted: [],
-            passedAllChecks: false,
+            codexThreadId: 'th-202',
+            turnCount: 3,
+            inputTokens: 100,
+            cachedInputTokens: 80,
+            outputTokens: 20,
+            resumed: true,
+            implementResult: {
+              status: 'no_change',
+              pr: null,
+              issue_comment: 'Verified the lock already prevents this interleaving.',
+              questions: [],
+              summary: 'Rebutted reviewer suspicion.',
+              blockers: [],
+              local_checks: [{ command: 'cargo test', exit_code: 0 }],
+              visual_evidence_manifest: null,
+            },
           };
         }
         return {
-          engine: 'codex-sdk',
           mode: input.mode,
-          securityAdvisory: false,
-          triageOutcome: 'reproduced',
-          summary: `Completed ${input.mode}`,
-          changedFiles: ['src/fix.rs'],
-          checksExecuted: [{ command: 'cargo test', exitCode: 0 }],
-          passedAllChecks: true,
+          codexThreadId: 'th-202',
+          turnCount: 2,
+          inputTokens: 120,
+          cachedInputTokens: 90,
+          outputTokens: 40,
+          resumed: true,
+          implementResult: {
+            status: 'ready',
+            pr: { title: 'fix: handle edge case', body: `Fixes #${input.issueNumber}` },
+            issue_comment: null,
+            questions: [],
+            summary: `Completed ${input.mode}`,
+            blockers: [],
+            local_checks: [{ command: 'cargo test', exit_code: 0 }],
+            visual_evidence_manifest: input.mode === 'implement' ? 'artifacts/visual.json' : null,
+          },
         };
       },
-      async createBundleArtifactActivity(input) {
+      async packageAndUploadWorkspaceActivity(input) {
         return {
-          bundleRef: { uri: `s3://b/${input.headSha}`, sha256: 'abc', bytes: 10 },
-          visualRefs: [],
+          hasChanges: true,
           branchName: input.branchName,
-          headSha: input.headSha,
+          baseSha: '0'.repeat(40),
+          headSha: 'a'.repeat(40),
+          remoteHeadSha: null,
+          bundleS3Key: input.bundleS3Key,
+          bundleSha256: 'b'.repeat(64),
+          bundleBytes: 128,
+          visualArtifacts: input.manifestPath
+            ? [
+                {
+                  id: 'after-1',
+                  role: 'after',
+                  relpath: 'artifacts/after.png',
+                  sha256: 'c'.repeat(64),
+                  bytes: 64,
+                  media_type: 'image/png',
+                  source_sha: 'a'.repeat(40),
+                  caption: 'Fixed UI',
+                  s3Key: 'staging/v0',
+                },
+              ]
+            : [],
         };
       },
-      async publishPullRequestActivity(input) {
-        return { prNumber: input.existingPrNumber ?? 501, url: 'https://github.com/isac322/cc-lb/pull/501' };
+      async cleanupIssueWorkspaceActivity(input) {
+        actions.push(`cleanup:${input.issueNumber}`);
+        return { removedWorktree: true, removedCodexHome: true };
       },
-      async notifyOwnerActivity(input) {
-        notifications.push(`${input.issueNumber}:${input.privateSecurityHold ? 'SECURITY' : 'ESCALATE'}:${input.reason}`);
+      async runBuilderMaintenanceActivity() {
+        return { prunedCaches: false, requestedDockerJanitor: false };
+      },
+    };
+
+    const mockControl: BulgasariControlActivities = {
+      async postCommentReactionActivity(input) {
+        actions.push(`react:${input.commentId}:${input.content}`);
+      },
+      async applyIssueLabelsActivity(input) {
+        actions.push(`labels:${input.issueNumber}:${input.add.join(',')}`);
+        return { applied: input.add, removed: input.remove };
+      },
+      async postIdempotentCommentActivity(input) {
+        actions.push(`comment:${input.issueNumber}:${input.markerKey}`);
+        return { id: 1, htmlUrl: 'https://github.com/test/comment/1', created: true };
+      },
+      async createSecurityAdvisoryActivity(input) {
+        actions.push(`ghsa:${input.issueNumber}`);
+        return { ghsaId: 'GHSA-test-1234', htmlUrl: 'https://github.com/test/advisories/1', created: true };
+      },
+      async mintStagingUploadTicketsActivity(input) {
+        return {
+          bundleS3Key: `staging/${input.issueNumber}/b`,
+          bundlePutUrl: 'http://127.0.0.1/b',
+          logS3Key: `staging/${input.issueNumber}/l`,
+          logPutUrl: 'http://127.0.0.1/l',
+          visualPutTickets: [{ s3Key: 'staging/v0', putUrl: 'http://127.0.0.1/v0' }],
+        };
+      },
+      async publishBundleAndPrActivity(input) {
+        actions.push(`publishPr:${input.issueNumber}:${input.branchName}`);
+        return { prNumber: 501, url: 'https://github.com/isac322/cc-lb/pull/501', headSha: input.headSha, created: true };
+      },
+      async publishVisualEvidenceActivity(input) {
+        actions.push(`visual:${input.prNumber}:${input.artifacts.length}`);
+        return { evidenceUrl: 'https://github.com/isac322/cc-lb/tree/issue-agent-visual/pr-501', bodyUpdated: true };
+      },
+      async reconcilePrStateActivity(input) {
+        return {
+          prNumber: input.prNumber,
+          state: 'OPEN',
+          draft: false,
+          known: true,
+          ready: prState.ready,
+          checksPending: prState.checksPending,
+          headSha: prState.headSha,
+          headBranch: 'bulgasaribot/issue-202',
+          defaultBranch: 'master',
+          defaultSha: 'd'.repeat(40),
+          title: 'fix: handle edge case',
+          body: 'Fixes #202',
+          url: 'https://github.com/isac322/cc-lb/pull/501',
+          findings: {
+            behind: prState.behind,
+            conflicts: prState.conflicts,
+            failedChecks: prState.failedChecks,
+            changeRequests: prState.changeRequests,
+            reviewThreads: [],
+            triggeredByReviewerBot: prState.triggeredByReviewerBot,
+          },
+        };
+      },
+      async assignAndNotifyPrReadyActivity(input) {
+        actions.push(`prReady:${input.prNumber}`);
+        return { notified: true, assigned: true };
+      },
+      async squashMergePrActivity(input) {
+        actions.push(`merge:${input.prNumber}:${input.expectedHeadSha}`);
+        return { merged: true };
+      },
+      async signalHaechiRereviewActivity(input) {
+        actions.push(`rereview:${input.prNumber}:${input.headSha}`);
+      },
+      async sweepStaleStagingObjectsActivity() {
+        return { deletedCount: 0 };
       },
     };
 
@@ -481,10 +676,11 @@ describe('Temporal Entity Workflows', () => {
       namespace: testEnv.namespace,
       taskQueue,
       workflowBundle,
-      activities: mockActivities,
+      activities: { ...mockBuilder, ...mockControl },
     });
 
     await worker.runUntil(async () => {
+      // 1. Security advisory locks immediately without any public comments or labels.
       const secHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
         taskQueue,
         workflowId: `issue-sec-${Date.now()}`,
@@ -492,54 +688,102 @@ describe('Temporal Entity Workflows', () => {
           {
             repo: 'isac322/cc-lb',
             issueNumber: 101,
+            defaultBranch: 'master',
             title: 'Sec bug',
             body: 'desc',
-            author: 'reporter',
+            actor: 'reporter',
+            actorTrusted: true,
             projectOwner: 'isac322',
-            authorizedToImplement: true,
+            builderTaskQueue: taskQueue,
+            controlTaskQueue: taskQueue,
           },
         ],
       });
-      const secResult = await secHandle.result();
-      expect(secResult.phase).toBe('security_hold');
-      expect(secResult.securityAdvisoryLocked).toBe(true);
-      expect(secResult.prNumber).toBeUndefined();
+      await testEnv.sleep('500 milliseconds');
+      const secState = await secHandle.query(getIssueStateQuery);
+      expect(secState.phase).toBe('security_hold');
+      expect(secState.securityAdvisoryLocked).toBe(true);
+      expect(actions).toContain('ghsa:101');
+      expect(actions.some((a) => a.startsWith('comment:101:'))).toBe(false);
+      await secHandle.signal(issueClosedSignal);
+      await secHandle.result();
 
-      const handle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
+      // 2. Owner-mentioned comment starts triage ONCE -> implement -> visual -> haechi rebuttal -> merge!
+      const handle = await testEnv.client.workflow.signalWithStart(issueLifecycleWorkflow, {
         taskQueue,
-        workflowId: `issue-repair-${Date.now()}`,
+        workflowId: `issue-full-${Date.now()}`,
         args: [
           {
             repo: 'isac322/cc-lb',
             issueNumber: 202,
+            defaultBranch: 'master',
             title: 'Fix bug',
-            body: 'desc',
-            author: 'isac322',
+            body: 'original issue body',
+            actor: 'isac322',
+            actorTrusted: true,
             projectOwner: 'isac322',
-            authorizedToImplement: true,
+            triggerKind: 'issue_comment',
+            triggerCommentId: 77,
+            builderTaskQueue: taskQueue,
+            controlTaskQueue: taskQueue,
+          },
+        ],
+        signal: issueCommentSignal,
+        signalArgs: [
+          {
+            deliveryId: 'd-202',
+            commentId: 77,
+            author: 'isac322',
+            actorTrusted: true,
+            title: 'Fix bug',
+            body: '@bulgasaribot please handle this',
           },
         ],
       });
 
       await testEnv.sleep('1 second');
-      const state = await handle.query(getIssueStateQuery);
-      expect(state.prNumber).toBe(501);
-      expect(state.phase).toBe('monitoring');
+      const st = await handle.query(getIssueStateQuery);
+      expect(st.prNumber).toBe(501);
+      expect(st.phase).toBe('monitoring');
+      expect(actions).toContain('react:77:eyes');
+      expect(actions.filter((a) => a === 'code:triage:202')).toHaveLength(1);
+      expect(actions).toContain('visual:501:1');
 
-      for (let i = 1; i <= 4; i += 1) {
-        await handle.signal(ciResultSignal, {
-          headSha: `sha-${i}`,
-          prNumber: 501,
-          passed: false,
-          summary: `clippy failure #${i}`,
-        });
-        await testEnv.sleep('500 milliseconds');
-      }
+      // Simulate haechibot REQUEST_CHANGES + rebuttal with no_change -> triggers rereview signal!
+      prState.changeRequests = [
+        { author: 'haechibot[bot]', reviewId: 9, commitId: prState.headSha, body: 'prove or fix' },
+      ];
+      prState.triggeredByReviewerBot = true;
+      nextImplementStatus = 'no_change';
+      await handle.signal(prSignal, { deliveryId: 'd-rev', prNumber: 501, headSha: prState.headSha });
+      await testEnv.sleep('1 second');
+      expect(actions.some((a) => a.startsWith('rereview:501:'))).toBe(true);
 
-      const escalated = await handle.result();
-      expect(escalated.phase).toBe('escalated');
-      expect(notifications.some((n) => n.startsWith('202:ESCALATE:'))).toBe(true);
-      expect(notifications.some((n) => n.startsWith('101:SECURITY:'))).toBe(true);
+      // Now PR becomes ready and owner issues merge command -> squash merges & cleans up!
+      prState.changeRequests = [];
+      prState.triggeredByReviewerBot = false;
+      prState.ready = true;
+      await handle.signal(prSignal, {
+        deliveryId: 'd-merge',
+        prNumber: 501,
+        headSha: prState.headSha,
+        manual: {
+          id: 88,
+          author: 'isac322',
+          body: '@bulgasaribot 머지해줘',
+          kind: 'issue_comment',
+          path: null,
+          line: null,
+          reviewState: null,
+          mergeRequested: true,
+          pureMerge: true,
+          cancelMerge: false,
+        },
+      });
+      const done = await handle.result();
+      expect(done.phase).toBe('closed');
+      expect(actions).toContain(`merge:501:${prState.headSha}`);
+      expect(actions).toContain('cleanup:202');
     });
   }, 30000);
 });

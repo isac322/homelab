@@ -1,2 +1,7 @@
 repo: isac322/kwin-mcp
 projectOwner: isac322
+visualPaths:
+  - src/kwin_mcp/accessibility.py
+  - src/kwin_mcp/geometry.py
+  - src/kwin_mcp/input.py
+  - src/kwin_mcp/screenshot.py
