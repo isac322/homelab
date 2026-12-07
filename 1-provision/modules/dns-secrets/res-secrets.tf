@@ -36,6 +36,7 @@ locals {
     hermes_yjyou_telegram_token                 = "Telegram bot token for the Yjyou Hermes instance"
     github_app_private_key_bulgasaribot         = "Private key of the bulgasaribot GitHub App (issue-agent)"
     github_app_private_key_haechibot            = "Private key of the haechibot GitHub App (issue-agent PR reviews)"
+    haechibot_webhook_secret                    = "Webhook HMAC secret for the haechibot GitHub App (agent-platform)"
   }
 }
 
@@ -171,6 +172,19 @@ resource "aws_ssm_parameter" "github_app_private_key_haechibot" {
   value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.github_app_private_key_haechibot}\n${var.github_app_private_key_haechibot}"), 0, 12), 16) + 1
 }
 
+resource "random_password" "haechibot_webhook_secret" {
+  length  = 64
+  special = false
+}
+
+resource "aws_ssm_parameter" "haechibot_webhook_secret" {
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/github-app/haechibot/webhook-secret"
+  description      = local.secure_parameter_descriptions.haechibot_webhook_secret
+  type             = "SecureString"
+  value_wo         = random_password.haechibot_webhook_secret.result
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.haechibot_webhook_secret}\n${random_password.haechibot_webhook_secret.result}"), 0, 12), 16) + 1
+}
+
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
@@ -197,6 +211,7 @@ data "aws_iam_policy_document" "secret_read" {
       var.grafana_telegram_chat_id == null ? [] : [aws_ssm_parameter.grafana_telegram_chat_id[0].arn],
       nonsensitive(var.github_app_private_key_bulgasaribot != null) ? [aws_ssm_parameter.github_app_private_key_bulgasaribot[0].arn] : [],
       nonsensitive(var.github_app_private_key_haechibot != null) ? [aws_ssm_parameter.github_app_private_key_haechibot[0].arn] : [],
+      [aws_ssm_parameter.haechibot_webhook_secret.arn],
     )
   }
 }
