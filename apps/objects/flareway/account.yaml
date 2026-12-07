@@ -17,6 +17,7 @@ spec:
       hostnames:
         - argocd-webhook.bhyoo.com
         - issue-agent-webhook.bhyoo.com
+        - agent-webhook.bhyoo.com
       zones: [bhyoo.com]
       exposures: [Public]
       accessCustomPageRefs: Denied
@@ -29,6 +30,7 @@ spec:
       unprotectedHostnames:
         - argocd-webhook.bhyoo.com
         - issue-agent-webhook.bhyoo.com
+        - agent-webhook.bhyoo.com
     - namespaceSelector:
         matchExpressions:
           - key: kubernetes.io/metadata.name
@@ -37,6 +39,21 @@ spec:
       hostnames:
         - argocd-webhook.bhyoo.com
         - issue-agent-webhook.bhyoo.com
+      zones: [bhyoo.com]
+      exposures: [Public]
+      accessCustomPageRefs: Denied
+      accessPolicyRefs: Denied
+      accessStandaloneApplicationRefs: Denied
+      devicePostureIntegrationRefs: Denied
+      platformObjects: Denied
+      backends:
+        namespaces: Same
+        kinds: [Service]
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agent-control
+      hostnames:
+        - agent-webhook.bhyoo.com
       zones: [bhyoo.com]
       exposures: [Public]
       accessCustomPageRefs: Denied
