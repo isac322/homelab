@@ -30,6 +30,40 @@ import {
 } from './github-bulgasari.js';
 import { createS3JsonStore, loadS3ConfigFromEnv, type JsonObjectStore } from './s3.js';
 
+const SAFE_VISUAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const LOG_PUT_TTL_SECONDS = 28_800;
+const STAGING_ARTIFACT_PUT_TTL_SECONDS = 1_800;
+
+export function assertScopedStagingKey(
+  s3Key: string,
+  repo: string,
+  issueNumber: number,
+  requiredSuffix?: string,
+): void {
+  const expectedPrefix = `staging/${repo}/issue-${issueNumber}/`;
+  if (
+    !s3Key.startsWith(expectedPrefix) ||
+    s3Key.includes('..') ||
+    s3Key.includes('\\') ||
+    /[\0-\x1f\x7f\s]/.test(s3Key) ||
+    (requiredSuffix && !s3Key.endsWith(requiredSuffix))
+  ) {
+    throw new Error(`Invalid or out-of-scope staging S3 key "${s3Key}" for ${repo}#${issueNumber}`);
+  }
+}
+
+export function sanitizeVisualArtifactPath(workDir: string, rawId: string): string {
+  if (!SAFE_VISUAL_ID_RE.test(rawId) || rawId === '.' || rawId === '..') {
+    throw new Error(`Invalid visual artifact id "${rawId}"`);
+  }
+  const resolvedRoot = path.resolve(workDir);
+  const candidate = path.resolve(resolvedRoot, `${crypto.randomUUID()}-${rawId}`);
+  if (!candidate.startsWith(`${resolvedRoot}${path.sep}`)) {
+    throw new Error(`Resolved visual artifact path escaped workDir for "${rawId}"`);
+  }
+  return candidate;
+}
+
 export interface ShadowReport {
   id: string;
   recordedAt: string;
@@ -413,17 +447,21 @@ export function createControlActivities(options: {
       const bundleTicket = await options.store.createPresignedPutUrl(
         bundleS3Key,
         'application/octet-stream',
-        900,
+        STAGING_ARTIFACT_PUT_TTL_SECONDS,
       );
       const logTicket = await options.store.createPresignedPutUrl(
         logS3Key,
         'application/x-ndjson',
-        900,
+        LOG_PUT_TTL_SECONDS,
       );
       const visualPutTickets: Array<{ s3Key: string; putUrl: string }> = [];
       for (let i = 0; i < input.maxVisualCount; i += 1) {
         const s3Key = `${prefix}/visual-${i}`;
-        const t = await options.store.createPresignedPutUrl(s3Key, 'application/octet-stream', 900);
+        const t = await options.store.createPresignedPutUrl(
+          s3Key,
+          'application/octet-stream',
+          STAGING_ARTIFACT_PUT_TTL_SECONDS,
+        );
         visualPutTickets.push({ s3Key, putUrl: t.url });
       }
       return {
@@ -439,6 +477,7 @@ export function createControlActivities(options: {
       if (!options.store) {
         throw new Error('S3 store is required on control-worker to unbundle PR changes');
       }
+      assertScopedStagingKey(input.bundleS3Key, input.repo, input.issueNumber, '/changes.bundle');
       const token = await resolveBulgasariToken();
       const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bulgasari-bundle-'));
       const bundlePath = path.join(workDir, 'changes.bundle');
@@ -453,7 +492,7 @@ export function createControlActivities(options: {
             `Bundle integrity mismatch for ${input.bundleS3Key}: expected ${input.bundleSha256} (${input.bundleBytes}B), got ${dl.sha256} (${dl.bytes}B)`,
           );
         }
-        return await pushBundleAndUpsertPullRequest({
+        const result = await pushBundleAndUpsertPullRequest({
           repo: input.repo,
           issueNumber: input.issueNumber,
           branchName: input.branchName,
@@ -468,9 +507,10 @@ export function createControlActivities(options: {
           mirrorsRoot,
           token,
         });
+        await options.store.deleteObject(input.bundleS3Key).catch(() => undefined);
+        return result;
       } finally {
         await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
-        await options.store.deleteObject(input.bundleS3Key).catch(() => undefined);
       }
     },
 
@@ -483,7 +523,8 @@ export function createControlActivities(options: {
       try {
         const staged: StagedVisualArtifactInput[] = [];
         for (const item of input.artifacts) {
-          const localFilePath = path.join(workDir, `${crypto.randomUUID()}-${item.id}`);
+          assertScopedStagingKey(item.s3Key, input.repo, input.issueNumber);
+          const localFilePath = sanitizeVisualArtifactPath(workDir, item.id);
           const dl = await options.store.downloadToFile(
             item.s3Key,
             localFilePath,
@@ -494,7 +535,7 @@ export function createControlActivities(options: {
           }
           staged.push({ ...item, localFilePath });
         }
-        return await publishVisualEvidenceBranchAndPatchPr({
+        const result = await publishVisualEvidenceBranchAndPatchPr({
           repo: input.repo,
           prNumber: input.prNumber,
           headSha: input.headSha,
@@ -506,11 +547,12 @@ export function createControlActivities(options: {
           tempDir: workDir,
           token,
         });
-      } finally {
-        await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
         for (const item of input.artifacts) {
           await options.store.deleteObject(item.s3Key).catch(() => undefined);
         }
+        return result;
+      } finally {
+        await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
       }
     },
 

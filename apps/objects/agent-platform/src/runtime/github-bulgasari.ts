@@ -601,9 +601,29 @@ export async function pushBundleAndUpsertPullRequest(params: {
         );
       }
 
+      const defaultTipRes = await runHardenedGit({
+        args: ['--git-dir', mirrorDir, 'rev-parse', '--verify', `refs/heads/${params.defaultBranch}`],
+      });
+      const authoritativeDefaultSha = defaultTipRes.stdout.trim();
+      if (!SHA_RE.test(authoritativeDefaultSha)) {
+        throw new Error(`Unable to resolve authoritative defaultBranch HEAD for ${params.defaultBranch}`);
+      }
+      if (params.expectedHeadSha === authoritativeDefaultSha || params.baseSha === params.expectedHeadSha) {
+        throw new Error(`Refusing empty or zero-diff push at head ${params.expectedHeadSha}`);
+      }
+      const mergeBaseRes = await runHardenedGit({
+        args: ['--git-dir', mirrorDir, 'merge-base', authoritativeDefaultSha, params.expectedHeadSha],
+      });
+      const authoritativeBaseSha = mergeBaseRes.stdout.trim();
+      if (mergeBaseRes.code !== 0 || !SHA_RE.test(authoritativeBaseSha) || authoritativeBaseSha === params.expectedHeadSha) {
+        throw new Error(
+          `Unable to verify merge-base between ${params.defaultBranch} (${authoritativeDefaultSha}) and ${params.expectedHeadSha}`,
+        );
+      }
+
       await scanAddedBlobsForSecrets({
         mirrorDir,
-        baseSha: params.baseSha,
+        baseSha: authoritativeBaseSha,
         headSha: params.expectedHeadSha,
         extraForbiddenPrefixes: params.extraForbiddenSecretValues,
       });

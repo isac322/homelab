@@ -19,6 +19,8 @@ import {
   planAutoRepair,
   type PrFindingsSnapshot,
 } from '../src/bulgasari/workflow-utils.js';
+import { buildJanitorPruneRequest } from '../src/runtime/bulgasari-worker.js';
+import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
 
 describe('Bulgasaribot Contracts & Decision Logic', () => {
   it('enforces LABEL_CATALOG allowlist, exclusive groups, and bridge-only needs-attention', () => {
@@ -169,6 +171,7 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
       buildManualPrSignal({
         id: 1,
         author: 'isac322',
+        actorTrusted: true,
         body: '@bulgasaribot 머지 하지 마',
         kind: 'issue_comment',
         allowMergeControl: true,
@@ -230,5 +233,29 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
         'Codex stream error: stream disconnected before completion: Incomplete response returned, reason: content_filter',
       ),
     ).toBe(false);
+  });
+
+  it('enforces staging S3 scope, visual artifact path confinement, and strict janitor prune-request schema', () => {
+    expect(() =>
+      assertScopedStagingKey('staging/isac322/cc-lb/issue-12/run-1/changes.bundle', 'isac322/cc-lb', 12, '/changes.bundle'),
+    ).not.toThrow();
+    expect(() =>
+      assertScopedStagingKey('staging/isac322/cc-lb/issue-99/run-1/changes.bundle', 'isac322/cc-lb', 12, '/changes.bundle'),
+    ).toThrow();
+    expect(() =>
+      assertScopedStagingKey('staging/isac322/cc-lb/issue-12/../issue-99/changes.bundle', 'isac322/cc-lb', 12, '/changes.bundle'),
+    ).toThrow();
+
+    expect(sanitizeVisualArtifactPath('/tmp/work', 'after-1.png')).toMatch(/^\/tmp\/work\/[0-9a-f-]+-after-1\.png$/);
+    expect(() => sanitizeVisualArtifactPath('/tmp/work', '../escape')).toThrow();
+    expect(() => sanitizeVisualArtifactPath('/tmp/work', 'sub/file')).toThrow();
+    expect(() => sanitizeVisualArtifactPath('/tmp/work', '..')).toThrow();
+
+    const pruneReq = buildJanitorPruneRequest(1_700_000_000);
+    expect(pruneReq).toEqual({
+      requested_at: 1_700_000_000,
+      lease_until: 1_700_001_200,
+    });
+    expect(Object.keys(pruneReq).sort()).toEqual(['lease_until', 'requested_at']);
   });
 });

@@ -619,6 +619,7 @@ export function isPureMergeRequest(body: string, botLogin?: string | null): bool
 export function buildManualPrSignal(params: {
   id: number;
   author: string;
+  actorTrusted: boolean;
   body: string;
   kind: ManualPrSignal['kind'];
   allowMergeControl: boolean;
@@ -631,6 +632,7 @@ export function buildManualPrSignal(params: {
   return {
     id: params.id,
     author: params.author,
+    actorTrusted: params.actorTrusted,
     body: params.body,
     kind: params.kind,
     path: params.path ?? null,

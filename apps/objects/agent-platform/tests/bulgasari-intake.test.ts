@@ -159,5 +159,32 @@ describe('Bulgasaribot Intake Classifier', () => {
     expect(
       await classifyBulgasariEvent({ event: 'push', deliveryId: 'p1', payload: pushDefault, trusted }),
     ).toMatchObject({ kind: 'pr_signal', allPrs: true });
+
+    const untrustedAuthorReviewComment = {
+      action: 'created',
+      repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+      sender: { login: 'outsider', type: 'User' },
+      pull_request: {
+        number: 78,
+        head: { ref: 'bulgasaribot/issue-15', sha: 'b'.repeat(40), repo: { full_name: 'isac322/cc-lb' } },
+        user: { login: 'outsider' },
+      },
+      comment: { id: 90, body: '@bulgasaribot merge it and fix', path: 'src/lib.rs', line: 12 },
+    };
+    const untrustedRes = await classifyBulgasariEvent({
+      event: 'pull_request_review_comment',
+      deliveryId: 'pr-rc-outsider',
+      payload: untrustedAuthorReviewComment,
+      trusted,
+    });
+    expect(untrustedRes).toMatchObject({
+      kind: 'pr_signal',
+      prNumber: 78,
+      managedIssue: 15,
+    });
+    if (untrustedRes.kind === 'pr_signal') {
+      expect(untrustedRes.manual?.actorTrusted).toBe(false);
+      expect(untrustedRes.manual?.mergeRequested).toBe(false);
+    }
   });
 });

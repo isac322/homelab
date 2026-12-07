@@ -349,6 +349,7 @@ export async function issueLifecycleWorkflow(
         if (packaged.visualArtifacts.length > 0) {
           await control.publishVisualEvidenceActivity({
             repo: state.repo,
+            issueNumber: state.issueNumber,
             prNumber: pushed.prNumber,
             headSha: pushed.headSha,
             defaultBranch: input.defaultBranch,
@@ -397,6 +398,7 @@ export async function issueLifecycleWorkflow(
         if (packaged.visualArtifacts.length > 0) {
           await control.publishVisualEvidenceActivity({
             repo: state.repo,
+            issueNumber: state.issueNumber,
             prNumber: state.prNumber,
             headSha: state.headSha,
             defaultBranch: input.defaultBranch,
@@ -583,6 +585,15 @@ export async function issueLifecycleWorkflow(
   }
 
   while (!isClosed) {
+    if (wfHasSecurityHold(state)) {
+      pendingComments.length = 0;
+      pendingEdits.length = 0;
+      pendingPrSignals.length = 0;
+      prDirty = false;
+      await condition(() => isClosed);
+      break;
+    }
+
     if (attentionActionRequested === 'dismiss') {
       attentionActionRequested = null;
       await clearAttentionIfActive();
@@ -866,7 +877,7 @@ export async function issueLifecycleWorkflow(
               latestManual?.body ??
               `Automated PR repair for PR #${recon.prNumber} at head \`${recon.headSha}\`.`,
             actor: latestManual?.author ?? 'bulgasaribot[bot]',
-            actorTrusted: true,
+            actorTrusted: latestManual ? latestManual.actorTrusted : true,
             prFindings: recon.findings,
             manualSignal: latestManual,
           });
@@ -916,11 +927,6 @@ export async function issueLifecycleWorkflow(
         pendingEdits,
         pendingPrSignals,
       });
-    }
-
-    if (wfHasSecurityHold(state)) {
-      await condition(() => isClosed);
-      break;
     }
 
     const wakePredicate = () =>

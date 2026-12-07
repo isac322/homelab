@@ -289,6 +289,7 @@ export async function classifyBulgasariEvent(params: {
           manual: buildManualPrSignal({
             id: reviewId,
             author: login,
+            actorTrusted: isTrusted,
             body: rbody,
             kind: 'pull_request_review',
             allowMergeControl: action === 'submitted' && isTrusted,
@@ -366,6 +367,7 @@ export async function classifyBulgasariEvent(params: {
             manual: buildManualPrSignal({
               id: commentId,
               author: login,
+              actorTrusted: isTrusted || isAuthorTrusted,
               body,
               kind: 'pull_request_review_comment',
               allowMergeControl: canMerge,
@@ -564,6 +566,7 @@ export async function classifyBulgasariEvent(params: {
         manual: buildManualPrSignal({
           id: commentId,
           author: login,
+          actorTrusted: isTrusted,
           body,
           kind: 'issue_comment',
           allowMergeControl: isTrusted,

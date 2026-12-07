@@ -29,6 +29,35 @@ const SHA_RE = /^[0-9a-f]{40}$/i;
 const SAFE_VISUAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 let activeCodingActivities = 0;
+const builderRepoLocks = new Map<string, Promise<void>>();
+
+async function withBuilderRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
+  const prev = builderRepoLocks.get(repo) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  builderRepoLocks.set(repo, prev.then(() => current, () => current));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (builderRepoLocks.get(repo) === current) {
+      builderRepoLocks.delete(repo);
+    }
+  }
+}
+
+export function buildJanitorPruneRequest(nowSec = Math.floor(Date.now() / 1000)): {
+  requested_at: number;
+  lease_until: number;
+} {
+  return {
+    requested_at: nowSec,
+    lease_until: nowSec + 1200,
+  };
+}
 
 async function connectWithRetry(address: string): Promise<NativeConnection> {
   let attempt = 0;
@@ -112,71 +141,67 @@ async function ensurePersistentIssueWorktree(params: {
   await fs.mkdir(paths.worktreesParent, { recursive: true });
   await fs.mkdir(paths.scratchDir, { recursive: true });
 
-  const remoteUrl = `https://github.com/${params.repo}.git`;
-  try {
-    await fs.access(path.join(paths.mirrorDir, 'HEAD'));
-  } catch {
-    await fs.rm(paths.mirrorDir, { recursive: true, force: true });
-    await runGitAuth(['init', '--bare', paths.mirrorDir], {});
-    await runGitAuth(['--git-dir', paths.mirrorDir, 'remote', 'add', 'origin', remoteUrl], {});
-  }
-
-  await runGitAuth(
-    ['--git-dir', paths.mirrorDir, 'fetch', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'],
-    { token: params.token, timeoutMs: 180_000 },
-  );
-
-  let worktreeExists = false;
-  try {
-    await fs.access(path.join(paths.worktreePath, '.git'));
-    worktreeExists = true;
-  } catch {
-    worktreeExists = false;
-  }
-
-  if (!worktreeExists) {
-    await fs.rm(paths.worktreePath, { recursive: true, force: true });
-    await runGitAuth(['--git-dir', paths.mirrorDir, 'worktree', 'prune'], {});
-
-    // Check if branch exists on origin or locally; prefer remote origin/<branchName>
-    let startPoint = `origin/${params.defaultBranch}`;
+  await withBuilderRepoLock(params.repo, async () => {
+    const remoteUrl = `https://github.com/${params.repo}.git`;
     try {
-      await runGitAuth(
-        ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${params.branchName}`],
-        {},
-      );
-      startPoint = `origin/${params.branchName}`;
+      await fs.access(path.join(paths.mirrorDir, 'HEAD'));
     } catch {
-      try {
-        await runGitAuth(
-          ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/heads/${params.branchName}`],
-          {},
-        );
-        startPoint = params.branchName;
-      } catch {
-        startPoint = `origin/${params.defaultBranch}`;
-      }
+      await fs.rm(paths.mirrorDir, { recursive: true, force: true });
+      await runGitAuth(['init', '--bare', paths.mirrorDir], {});
+      await runGitAuth(['--git-dir', paths.mirrorDir, 'remote', 'add', 'origin', remoteUrl], {});
     }
 
     await runGitAuth(
-      [
-        '--git-dir',
-        paths.mirrorDir,
-        'worktree',
-        'add',
-        '-B',
-        params.branchName,
-        paths.worktreePath,
-        startPoint,
-      ],
-      {},
+      ['--git-dir', paths.mirrorDir, 'fetch', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'],
+      { token: params.token, timeoutMs: 180_000 },
     );
-  } else {
-    // Update remote refs inside worktree without losing committed/local progress
-    await runGitAuth(['fetch', '--prune', 'origin'], { cwd: paths.worktreePath, token: params.token }).catch(
-      () => undefined,
-    );
-    if (params.mode === 'triage') {
+
+    let worktreeExists = false;
+    try {
+      await fs.access(path.join(paths.worktreePath, '.git'));
+      worktreeExists = true;
+    } catch {
+      worktreeExists = false;
+    }
+
+    if (!worktreeExists) {
+      await fs.rm(paths.worktreePath, { recursive: true, force: true });
+      await runGitAuth(['--git-dir', paths.mirrorDir, 'worktree', 'prune'], {});
+
+      // Check if branch exists on origin or locally; prefer remote origin/<branchName>
+      let startPoint = `origin/${params.defaultBranch}`;
+      try {
+        await runGitAuth(
+          ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${params.branchName}`],
+          {},
+        );
+        startPoint = `origin/${params.branchName}`;
+      } catch {
+        try {
+          await runGitAuth(
+            ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/heads/${params.branchName}`],
+            {},
+          );
+          startPoint = params.branchName;
+        } catch {
+          startPoint = `origin/${params.defaultBranch}`;
+        }
+      }
+
+      await runGitAuth(
+        [
+          '--git-dir',
+          paths.mirrorDir,
+          'worktree',
+          'add',
+          '-B',
+          params.branchName,
+          paths.worktreePath,
+          startPoint,
+        ],
+        {},
+      );
+    } else if (params.mode === 'triage') {
       // Keep triage clean on latest default branch if branch has no unique commits
       const countRes = await runGitAuth(
         ['rev-list', '--count', `origin/${params.defaultBranch}..HEAD`],
@@ -188,7 +213,7 @@ async function ensurePersistentIssueWorktree(params: {
         }).catch(() => undefined);
       }
     }
-  }
+  });
 
   // Sync CodeGraph index best-effort
   await execFileAsync('codegraph', ['unlock'], { cwd: paths.worktreePath, timeout: 15_000 }).catch(
@@ -604,15 +629,17 @@ export function createBulgasariBuilderActivities(options: {
 
       let removedWorktree = false;
       try {
-        await runGitAuth(
-          ['--git-dir', paths.mirrorDir, 'worktree', 'remove', '--force', paths.worktreePath],
-          {},
-        ).catch(() => undefined);
-        await fs.rm(paths.worktreePath, { recursive: true, force: true });
-        await runGitAuth(['--git-dir', paths.mirrorDir, 'worktree', 'prune'], {}).catch(() => undefined);
-        await runGitAuth(['--git-dir', paths.mirrorDir, 'branch', '-D', input.branchName], {}).catch(
-          () => undefined,
-        );
+        await withBuilderRepoLock(input.repo, async () => {
+          await runGitAuth(
+            ['--git-dir', paths.mirrorDir, 'worktree', 'remove', '--force', paths.worktreePath],
+            {},
+          ).catch(() => undefined);
+          await fs.rm(paths.worktreePath, { recursive: true, force: true });
+          await runGitAuth(['--git-dir', paths.mirrorDir, 'worktree', 'prune'], {}).catch(() => undefined);
+          await runGitAuth(['--git-dir', paths.mirrorDir, 'branch', '-D', input.branchName], {}).catch(
+            () => undefined,
+          );
+        });
         removedWorktree = true;
       } catch {
         removedWorktree = false;
@@ -671,14 +698,9 @@ export function createBulgasariBuilderActivities(options: {
           ageSec < 900 &&
           (statusObj.docker_used_pct ?? 0) >= 70
         ) {
-          const lease = `lease-${Date.now()}`;
           await fs.writeFile(
             path.join(janitorDir, 'prune-request'),
-            JSON.stringify({
-              requested_at: Math.floor(Date.now() / 1000),
-              lease,
-              lease_until: Math.floor(Date.now() / 1000) + 1200,
-            }),
+            JSON.stringify(buildJanitorPruneRequest()),
             'utf8',
           );
           requestedDockerJanitor = true;

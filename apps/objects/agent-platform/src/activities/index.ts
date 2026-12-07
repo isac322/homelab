@@ -131,6 +131,7 @@ export interface BulgasariControlActivities {
 
   publishVisualEvidenceActivity(input: {
     repo: string;
+    issueNumber: number;
     prNumber: number;
     headSha: string;
     defaultBranch: string;

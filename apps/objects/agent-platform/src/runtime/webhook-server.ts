@@ -565,7 +565,7 @@ async function handleBulgasariWebhookRequest(params: {
           title: `Issue #${target.issueNumber}`,
           body: '',
           actor: classified.manual?.author ?? 'github',
-          actorTrusted: true,
+          actorTrusted: classified.manual?.actorTrusted ?? false,
           projectOwner: profile.projectOwner,
           visualPaths: profile.visualPaths,
           deliveryId: classified.deliveryId,

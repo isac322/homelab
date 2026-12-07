@@ -71,6 +71,7 @@ export interface PrFindingsSnapshot {
 export interface ManualPrSignal {
   id: number;
   author: string;
+  actorTrusted: boolean;
   body: string;
   kind: 'issue_comment' | 'pull_request_review' | 'pull_request_review_comment';
   path: string | null;

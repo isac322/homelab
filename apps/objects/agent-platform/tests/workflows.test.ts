@@ -451,11 +451,15 @@ describe('Temporal Entity Workflows', () => {
       headSha: 'head-sha-1',
     };
     let nextImplementStatus: 'ready' | 'no_change' = 'ready';
+    let secTriagePromise: Promise<void> | null = null;
 
     const mockBuilder: BulgasariBuilderActivities = {
       async runBulgasariCodingActivity(input) {
         actions.push(`code:${input.mode}:${input.issueNumber}`);
         if (input.issueNumber === 101 && input.mode === 'triage') {
+          if (secTriagePromise) {
+            await secTriagePromise;
+          }
           return {
             mode: 'triage',
             codexThreadId: 'th-sec',
@@ -680,7 +684,13 @@ describe('Temporal Entity Workflows', () => {
     });
 
     await worker.runUntil(async () => {
-      // 1. Security advisory locks immediately without any public comments or labels.
+      // 1. Security advisory locks immediately without any public comments or labels,
+      //    and queued comments cannot trigger additional turns.
+      let releaseSecTriage!: () => void;
+      secTriagePromise = new Promise<void>((resolve) => {
+        releaseSecTriage = resolve;
+      });
+
       const secHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
         taskQueue,
         workflowId: `issue-sec-${Date.now()}`,
@@ -699,14 +709,28 @@ describe('Temporal Entity Workflows', () => {
           },
         ],
       });
+      await testEnv.sleep('100 milliseconds');
+      // Queue a comment while triage is still running
+      await secHandle.signal(issueCommentSignal, {
+        deliveryId: 'd-sec-queued',
+        commentId: 99,
+        author: 'reporter',
+        actorTrusted: true,
+        title: 'Sec bug',
+        body: '@bulgasaribot also check this',
+      });
+      releaseSecTriage();
+      secTriagePromise = null;
       await testEnv.sleep('500 milliseconds');
       const secState = await secHandle.query(getIssueStateQuery);
       expect(secState.phase).toBe('security_hold');
       expect(secState.securityAdvisoryLocked).toBe(true);
       expect(actions).toContain('ghsa:101');
+      expect(actions.filter((a) => a === 'code:triage:101')).toHaveLength(1);
       expect(actions.some((a) => a.startsWith('comment:101:'))).toBe(false);
       await secHandle.signal(issueClosedSignal);
       await secHandle.result();
+      expect(actions).toContain('cleanup:101');
 
       // 2. Owner-mentioned comment starts triage ONCE -> implement -> visual -> haechi rebuttal -> merge!
       const handle = await testEnv.client.workflow.signalWithStart(issueLifecycleWorkflow, {
@@ -770,6 +794,7 @@ describe('Temporal Entity Workflows', () => {
         manual: {
           id: 88,
           author: 'isac322',
+          actorTrusted: true,
           body: '@bulgasaribot 머지해줘',
           kind: 'issue_comment',
           path: null,
