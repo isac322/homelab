@@ -171,13 +171,7 @@ now supplies a zone-scoped DNS token instead of the backbone issuer token.
    Let any in-flight runs finish first. The workspace values take precedence
    over the non-priority set. Check that a Vultr plan can still read its zone
    and node records. The next full bootstrap apply detaches the old set.
-4. Stage the replacement model gateway credential with a targeted bootstrap
-   plan and apply for `module.saas.tfe_variable.model_gateway_cf_token`.
-   The next backbone plan must read the existing model gateway resources
-   using that credential and plan to revoke the old token. Apply only after
-   those reads succeed. Until bootstrap publishes the replacement, the
-   previous token remains active and its scope does not change.
-5. To rotate the issuer, repeat steps 1 and 2 with a new token, wait for
+4. To rotate the issuer, repeat steps 1 and 2 with a new token, wait for
    in-flight backbone runs to finish, then run a full bootstrap apply. The
    plan updates only `cf_token_generator`. Verify a fresh backbone plan, then
    delete the previous issuer in the dashboard.
