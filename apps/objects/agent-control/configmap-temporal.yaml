@@ -8,6 +8,10 @@ data:
       stdout: true
       level: info
 
+    dynamicConfigClient:
+      filepath: "/run/temporal/dynamic_config.yaml"
+      pollInterval: "1m"
+
     persistence:
       numHistoryShards: 16
       defaultStore: default
@@ -96,3 +100,6 @@ data:
           state: "disabled"
         visibility:
           state: "disabled"
+  dynamic_config.yaml: |
+    frontend.keepAliveMaxConnectionAge:
+      - value: 720h

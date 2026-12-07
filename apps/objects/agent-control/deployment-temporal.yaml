@@ -75,6 +75,7 @@ spec:
                 gsub(/__POD_IP__/, ENVIRON["POD_IP"]);
                 print
               }' /etc/temporal/tpl/config.yaml.tpl > /run/temporal/config.yaml
+              cp /etc/temporal/tpl/dynamic_config.yaml /run/temporal/dynamic_config.yaml
           env:
             - name: PG_DB
               valueFrom:

@@ -1,0 +1,30 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: agent-platform-alerts
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  groups:
+    - name: agent-platform.availability
+      rules:
+        - alert: TemporalServerMetricsDown
+          expr: absent(up{namespace="agent-control", job="temporal"}) or up{namespace="agent-control", job="temporal"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Temporal server metrics target is down or missing"
+            description: >-
+              Prometheus cannot scrape Temporal metrics in agent-control (job="temporal").
+              Verify ServiceMonitor/temporal, NetworkPolicy temporal-server-ingress, and pod/temporal health.
+        - alert: AgentPlatformWorkloadUnavailable
+          expr: kube_deployment_status_replicas_available{namespace=~"agent-control|agent-sandbox", deployment=~"temporal|agent-webhook|control-worker|haechibot-worker"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Agent platform deployment {{ $labels.namespace }}/{{ $labels.deployment }} has 0 available replicas"
+            description: >-
+              Deployment {{ $labels.deployment }} in namespace {{ $labels.namespace }} has had zero
+              available replicas for 5 minutes. PR review processing or webhook ingestion is impacted.

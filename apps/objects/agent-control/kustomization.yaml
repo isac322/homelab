@@ -20,4 +20,6 @@ resources:
   - httproute-agent-webhook.yaml
   - cronjob-temporal-reindex.yaml
   - service.yaml
+  - servicemonitor-temporal.yaml
+  - prometheusrule-agent-platform.yaml
   - network-policy.yaml
