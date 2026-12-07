@@ -7,6 +7,7 @@ import { Codex, type SandboxMode, type ThreadEvent } from '@openai/codex-sdk';
 import { z } from 'zod';
 import type { RepoProfile } from '../config/profiles.js';
 import { ReviewFindingSchema } from '../context-pack/r2-policy.js';
+import type { ReviewReasoningEffort, ReviewTier } from '../context-pack/review-tier.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -140,14 +141,28 @@ async function copyIfExists(src: string, dest: string): Promise<string | null> {
   }
 }
 
+const CODEGRAPH_MCP_CONFIG_BLOCK = `
+[mcp_servers.codegraph]
+command = "/usr/local/bin/codegraph"
+args = ["serve", "--mcp"]
+startup_timeout_sec = 30
+default_tools_approval_mode = "approve"
+env_vars = ["CODEGRAPH_NO_DOWNLOAD"]
+
+[mcp_servers.codegraph.env]
+CODEGRAPH_MCP_TOOLS = "search,callers,callees,impact,node,explore"
+`;
+
 /**
  * Prepares an ephemeral per-run CODEX_HOME containing system AGENTS.md and config.toml
  * with the checked-out PR worktree explicitly pinned as `trust_level = "untrusted"`.
+ * Injects `[mcp_servers.codegraph]` only when requested (`deep` review tier or issue tasks).
  */
 export async function prepareIsolatedCodexHome(params: {
   baseDir: string;
   repoRoot: string;
   etcCodexDir?: string;
+  enableCodeGraph?: boolean;
 }): Promise<string> {
   const etcDir = params.etcCodexDir ?? process.env.ETC_CODEX_DIR ?? '/etc/codex';
   await fs.mkdir(params.baseDir, { recursive: true });
@@ -165,10 +180,13 @@ export async function prepareIsolatedCodexHome(params: {
     }
   }
 
+  const codegraphBlock = params.enableCodeGraph ? CODEGRAPH_MCP_CONFIG_BLOCK : '';
   const trustBlock = `\n[projects.${JSON.stringify(params.repoRoot)}]\ntrust_level = "untrusted"\n`;
-  await fs.writeFile(path.join(codexHome, 'config.toml'), `${baseConfig}${trustBlock}`, {
-    mode: 0o600,
-  });
+  await fs.writeFile(
+    path.join(codexHome, 'config.toml'),
+    `${baseConfig}${codegraphBlock}${trustBlock}`,
+    { mode: 0o600 },
+  );
 
   return codexHome;
 }
@@ -231,6 +249,11 @@ export interface RunCodexPrReviewOptions {
   round: number;
   profile: RepoProfile;
   repoRoot: string;
+  reviewTier?: ReviewTier;
+  reasoningEffort?: ReviewReasoningEffort;
+  enableCodeGraph?: boolean;
+  tierTriggers?: string[];
+  lastReviewedSha?: string;
   codexBaseDir?: string;
   homeDir?: string;
   ghConfigDir?: string;
@@ -243,6 +266,10 @@ export interface RunCodexPrReviewOptions {
 export async function runCodexPrReview(
   options: RunCodexPrReviewOptions,
 ): Promise<CodexPrReviewOutput> {
+  const reviewTier = options.reviewTier ?? 'fast';
+  const reasoningEffort = options.reasoningEffort ?? (reviewTier === 'deep' ? 'high' : 'medium');
+  const enableCodeGraph = options.enableCodeGraph ?? reviewTier === 'deep';
+
   const homeDir = options.homeDir ?? process.env.HOME ?? os.tmpdir();
   const baseDir = options.codexBaseDir ?? os.tmpdir();
   await fs.mkdir(homeDir, { recursive: true });
@@ -250,6 +277,7 @@ export async function runCodexPrReview(
     baseDir,
     repoRoot: options.repoRoot,
     etcCodexDir: options.etcCodexDir,
+    enableCodeGraph,
   });
 
   const env = buildCodexProcessEnv({
@@ -269,7 +297,7 @@ export async function runCodexPrReview(
 
     const thread = codex.startThread({
       model,
-      modelReasoningEffort: 'high',
+      modelReasoningEffort: reasoningEffort,
       workingDirectory: options.repoRoot,
       sandboxMode,
       approvalPolicy: 'never',
@@ -277,11 +305,24 @@ export async function runCodexPrReview(
       networkAccessEnabled: true,
     });
 
+    const tierGuidance =
+      reviewTier === 'deep'
+        ? `Review tier: deep (triggers: ${options.tierTriggers?.join(', ') || 'explicit'}). Pre-synced CodeGraph MCP is enabled; apply targeted verification and optional subagents (max 2) only for complex hypotheses.`
+        : 'Review tier: fast. Complete this review in a single pass with zero subagents.';
+
+    const roundGuidance =
+      options.round > 1 && options.lastReviewedSha
+        ? `Previous reviewed head SHA: ${options.lastReviewedSha}. Inspect \`git diff ${options.lastReviewedSha}..${options.headSha}\` to identify lines newly touched in Round ${options.round} (\`touchedInCurrentRound\`).`
+        : `Round 1 initial review: mark findings on lines changed in \`git diff origin/${options.baseRef}...${options.headSha}\` as \`touchedInCurrentRound: true\`.`;
+
     const prompt = [
       `Review pull request #${options.prNumber} in ${options.repo} (Round ${options.round}).`,
       `Base branch: ${options.baseRef} (${options.baseSha}), PR head SHA: ${options.headSha}.`,
-      `Follow the PR review methodology in /etc/codex/skills/isac-pr-review/SKILL.md, reading PR metadata via \`gh\` (read-only) and repository conventions strictly from \`origin/${options.baseRef}\`.`,
-      `Verify every finding directly against checked-out code or isolated execution; return JSON matching the outputSchema (ignore ISSUE_AGENT_RESULT markers).`,
+      roundGuidance,
+      tierGuidance,
+      `Follow /etc/codex/pr-review.md, reading PR metadata via \`gh\` (read-only) and repository conventions strictly from \`origin/${options.baseRef}\`.`,
+      'Do NOT run repository test suites, full builds, linters, typecheckers, or Docker builds (CI already runs those); use read-only git/rg, CodeGraph (when enabled), and short self-contained math/parsing checks only.',
+      'Return valid JSON matching outputSchema.',
       '',
       `Repository invariants (${options.profile.repo}):`,
       ...options.profile.reviewInvariants.map((inv) => `- ${inv}`),

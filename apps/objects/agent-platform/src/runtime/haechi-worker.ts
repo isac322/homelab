@@ -10,8 +10,14 @@ import {
   evaluateReviewVerdict,
   isCleanMergeOrRebaseCarryover,
 } from '../context-pack/r2-policy.js';
+import { classifyPrReviewTier } from '../context-pack/review-tier.js';
 import { runCodexPrReview } from '../harness/codex-runner.js';
-import { checkoutPrWorktree, getPullRequestSnapshot, readTokenFromFile } from './github.js';
+import {
+  acquirePrWorktreeSlot,
+  ensureRepoMirrorAndInspect,
+  getPullRequestMetadata,
+  readTokenFromFile,
+} from './github.js';
 
 async function connectWithRetry(address: string): Promise<NativeConnection> {
   let attempt = 0;
@@ -41,7 +47,7 @@ export function createSandboxHaechiActivities(options: {
       ctx.heartbeat({ stage: 'preflight', repo: input.repo, prNumber: input.prNumber });
       const profile = await loadRepoProfile(input.repo, options.profilesDir);
       const token = await readTokenFromFile(options.githubTokenFile);
-      const snapshot = await getPullRequestSnapshot(input.repo, input.prNumber, token);
+      const snapshot = await getPullRequestMetadata(input.repo, input.prNumber, token);
 
       if (snapshot.state !== 'open') {
         return {
@@ -49,7 +55,9 @@ export function createSandboxHaechiActivities(options: {
           skipReason: 'closed',
           projectOwner: profile.projectOwner,
           baseRef: snapshot.baseRef,
-          changedFiles: snapshot.changedFiles,
+          baseSha: snapshot.baseSha,
+          headSha: snapshot.headSha,
+          changedFiles: [],
           currentPatchIds: [],
         };
       }
@@ -59,21 +67,23 @@ export function createSandboxHaechiActivities(options: {
           skipReason: 'draft',
           projectOwner: profile.projectOwner,
           baseRef: snapshot.baseRef,
-          changedFiles: snapshot.changedFiles,
+          baseSha: snapshot.baseSha,
+          headSha: snapshot.headSha,
+          changedFiles: [],
           currentPatchIds: [],
         };
       }
 
-      const worktree = await checkoutPrWorktree({
+      const inspected = await ensureRepoMirrorAndInspect({
         repo: input.repo,
+        prNumber: input.prNumber,
         baseSha: snapshot.baseSha,
         headSha: snapshot.headSha,
         baseRef: snapshot.baseRef,
         token,
         workspaceBaseDir: options.workspaceBaseDir,
       });
-      const currentPatchIds = worktree.patchIds;
-      await worktree.cleanup();
+      const currentPatchIds = inspected.patchIds;
 
       const prevPatchIds = input.previousPatchIds ?? [];
       if (isCleanMergeOrRebaseCarryover(prevPatchIds, currentPatchIds)) {
@@ -83,17 +93,32 @@ export function createSandboxHaechiActivities(options: {
           carryoverApproved: true,
           projectOwner: profile.projectOwner,
           baseRef: snapshot.baseRef,
-          changedFiles: snapshot.changedFiles,
+          baseSha: snapshot.baseSha,
+          headSha: snapshot.headSha,
+          changedFiles: inspected.changedFiles,
           currentPatchIds,
         };
       }
+
+      const tierDecision = classifyPrReviewTier({
+        changedFiles: inspected.changedFiles,
+        additions: inspected.additions,
+        deletions: inspected.deletions,
+        diffText: inspected.diffText,
+      });
 
       return {
         shouldReview: true,
         projectOwner: profile.projectOwner,
         baseRef: snapshot.baseRef,
-        changedFiles: snapshot.changedFiles,
+        baseSha: snapshot.baseSha,
+        headSha: snapshot.headSha,
+        changedFiles: inspected.changedFiles,
         currentPatchIds,
+        reviewTier: tierDecision.tier,
+        reasoningEffort: tierDecision.reasoningEffort,
+        enableCodeGraph: tierDecision.enableCodeGraph,
+        tierTriggers: tierDecision.triggers,
       };
     },
 
@@ -102,16 +127,17 @@ export function createSandboxHaechiActivities(options: {
       ctx.heartbeat({ stage: 'initializing', repo: input.repo, prNumber: input.prNumber });
 
       const profile = await loadRepoProfile(input.repo, options.profilesDir);
+      const reviewTier = input.reviewTier ?? 'fast';
+      const reasoningEffort = input.reasoningEffort ?? (reviewTier === 'deep' ? 'high' : 'medium');
+      const wantsCodeGraph = input.enableCodeGraph ?? reviewTier === 'deep';
 
-      const token = await readTokenFromFile(options.githubTokenFile);
-      const worktree = await checkoutPrWorktree({
+      const slot = await acquirePrWorktreeSlot({
         repo: input.repo,
-        baseSha: input.baseSha,
         headSha: input.headSha,
-        baseRef: input.baseRef,
-        token,
         workspaceBaseDir: options.workspaceBaseDir,
+        enableCodeGraph: wantsCodeGraph,
       });
+      const enableCodeGraph = wantsCodeGraph && slot.codegraphSynced;
 
       const ghConfigDir =
         process.env.GH_CONFIG_DIR ??
@@ -132,8 +158,13 @@ export function createSandboxHaechiActivities(options: {
           headSha: input.headSha,
           round: input.round,
           profile,
-          repoRoot: worktree.repoRoot,
-          codexBaseDir: path.dirname(worktree.repoRoot),
+          repoRoot: slot.repoRoot,
+          reviewTier,
+          reasoningEffort,
+          enableCodeGraph,
+          tierTriggers: input.tierTriggers,
+          lastReviewedSha: input.lastReviewedSha,
+          codexBaseDir: path.join(options.workspaceBaseDir, 'codex-homes'),
           homeDir: process.env.HOME ?? path.join(options.workspaceBaseDir, 'home'),
           ghConfigDir,
           signal: ctx.cancellationSignal,
@@ -160,11 +191,11 @@ export function createSandboxHaechiActivities(options: {
         return {
           verdict,
           summary: codexOutput.summary,
-          modelSummary: 'codex (gpt-6.2-sol high)',
+          modelSummary: `codex (gpt-6.2-sol ${reviewTier}/${reasoningEffort}${enableCodeGraph ? ' +codegraph' : ''})`,
         };
       } finally {
         clearInterval(hbTimer);
-        await worktree.cleanup();
+        await slot.release();
       }
     },
   };

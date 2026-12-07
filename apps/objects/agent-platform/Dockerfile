@@ -50,7 +50,7 @@ RUN cd /opt/agent-platform/tools \
   && codegraph --version
 
 RUN install -d -m 0755 /etc/codex /etc/codex/skills /etc/codex/hooks
-COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md /etc/codex/
+COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md agent-platform/codex/pr-review.md /etc/codex/
 COPY issue-agent/profile/skills/ /etc/codex/skills/
 RUN find /etc/codex/skills -type d -exec chmod 0755 {} + && find /etc/codex/skills -type f -exec chmod 0644 {} +
 

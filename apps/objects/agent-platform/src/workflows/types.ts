@@ -1,9 +1,10 @@
 import type { EvaluatedReviewVerdict } from '../context-pack/r2-policy.js';
+import type { ReviewReasoningEffort, ReviewTier } from '../context-pack/review-tier.js';
 import type { CodingRunResult, IssueTaskMode } from '../harness/codex-runner.js';
 
 export const CONTINUE_AS_NEW_HISTORY_THRESHOLD = 2500;
-export const DEFAULT_NORMAL_DEBOUNCE_MS = 90_000;
-export const DEFAULT_FORCE_PUSH_DEBOUNCE_MS = 300_000;
+export const DEFAULT_NORMAL_DEBOUNCE_MS = 20_000;
+export const DEFAULT_FORCE_PUSH_DEBOUNCE_MS = 60_000;
 export const MAX_PR_REPAIR_STREAK = 3;
 
 export interface SynchronizeEvent {
@@ -58,8 +59,14 @@ export interface PreflightResult {
   carryoverApproved?: boolean;
   projectOwner: string;
   baseRef: string;
+  baseSha?: string;
+  headSha?: string;
   changedFiles: string[];
   currentPatchIds: string[];
+  reviewTier?: ReviewTier;
+  reasoningEffort?: ReviewReasoningEffort;
+  enableCodeGraph?: boolean;
+  tierTriggers?: string[];
 }
 
 export interface CodexReviewActivityInput {
@@ -71,6 +78,11 @@ export interface CodexReviewActivityInput {
   round: number;
   isBotAuthor: boolean;
   projectOwner: string;
+  reviewTier?: ReviewTier;
+  reasoningEffort?: ReviewReasoningEffort;
+  enableCodeGraph?: boolean;
+  tierTriggers?: string[];
+  lastReviewedSha?: string;
 }
 
 export interface CodexReviewActivityOutput {

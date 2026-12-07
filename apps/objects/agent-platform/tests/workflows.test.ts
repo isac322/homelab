@@ -13,6 +13,7 @@ import {
 import {
   closedSignal as prClosedSignal,
   getReviewStateQuery,
+  mentionSignal,
   prReviewWorkflow,
   synchronizeSignal,
 } from '../src/workflows/pr-review.js';
@@ -59,11 +60,19 @@ describe('Temporal Entity Workflows', () => {
           shouldReview: true,
           projectOwner: 'isac322',
           baseRef: 'main',
+          baseSha: input.baseSha || 'resolved-base-sha',
+          headSha: input.headSha || 'resolved-head-sha',
           changedFiles: ['src/lib.rs'],
           currentPatchIds: input.currentPatchIds ?? ['patch-1'],
+          reviewTier: 'deep',
+          reasoningEffort: 'high',
+          enableCodeGraph: true,
+          tierTriggers: ['high-risk-path'],
         };
       },
       async runCodexReviewActivity(input) {
+        expect(input.baseSha).toBeTruthy();
+        expect(input.headSha).toBeTruthy();
         if (input.headSha === 'sha-1') {
           const ctx = Context.current();
           resolveSha1Started();
@@ -167,6 +176,118 @@ describe('Temporal Entity Workflows', () => {
       const finalState = await handle.result();
       expect(finalState.status).toBe('closed');
     });
+  }, 30000);
+
+  it('prReviewWorkflow hydrates empty SHAs from preflight on issue_comment mention start and forwards lastReviewedSha on R2', async () => {
+    const seenReviewInputs: Array<{
+      baseSha: string;
+      headSha: string;
+      round: number;
+      lastReviewedSha?: string;
+      reviewTier?: string;
+    }> = [];
+
+    const mockHaechiActivities: HaechiActivities = {
+      async preflightPrActivity(input) {
+        return {
+          shouldReview: true,
+          projectOwner: 'isac322',
+          baseRef: 'main',
+          baseSha: input.baseSha || 'fetched-base-sha',
+          headSha: input.headSha || 'fetched-head-sha',
+          changedFiles: ['README.md'],
+          currentPatchIds: ['patch-mention'],
+          reviewTier: 'fast',
+          reasoningEffort: 'medium',
+          enableCodeGraph: false,
+          tierTriggers: [],
+        };
+      },
+      async runCodexReviewActivity(input) {
+        seenReviewInputs.push({
+          baseSha: input.baseSha,
+          headSha: input.headSha,
+          round: input.round,
+          lastReviewedSha: input.lastReviewedSha,
+          reviewTier: input.reviewTier,
+        });
+        return {
+          verdict: {
+            event: 'APPROVE',
+            blockingFindings: [],
+            nonBlockingFindings: [],
+            escalateToOwner: false,
+          },
+          summary: 'ok',
+          modelSummary: 'codex (gpt-6.2-sol fast/medium)',
+        };
+      },
+      async publishReviewActivity(input) {
+        return { reviewId: input.idempotencyKey, status: 'shadow-recorded:APPROVE' };
+      },
+    };
+
+    const taskQueue = 'test-haechi-mention-queue';
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      namespace: testEnv.namespace,
+      taskQueue,
+      workflowBundle,
+      activities: mockHaechiActivities,
+    });
+
+    await worker.runUntil(async () => {
+      const handle = await testEnv.client.workflow.signalWithStart(prReviewWorkflow, {
+        taskQueue,
+        workflowId: `pr-review:isac322/cc-lb#888-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            prNumber: 888,
+            baseSha: '',
+            headSha: '',
+            isBotAuthor: false,
+            isDependabot: false,
+            normalDebounceMs: 20,
+            forcePushDebounceMs: 20,
+          },
+        ],
+        signal: mentionSignal,
+        signalArgs: [
+          {
+            commentId: 1,
+            author: 'isac322',
+            body: '@haechibot review',
+          },
+        ],
+      });
+
+      await testEnv.sleep('1 second');
+      await handle.signal(synchronizeSignal, {
+        baseSha: 'fetched-base-sha',
+        headSha: 'second-head-sha',
+      });
+      await testEnv.sleep('1 second');
+      await handle.signal(prClosedSignal);
+      await handle.result();
+    });
+
+    expect(seenReviewInputs).toEqual([
+      {
+        baseSha: 'fetched-base-sha',
+        headSha: 'fetched-head-sha',
+        round: 1,
+        lastReviewedSha: undefined,
+        reviewTier: 'fast',
+      },
+      {
+        baseSha: 'fetched-base-sha',
+        headSha: 'second-head-sha',
+        round: 2,
+        lastReviewedSha: 'fetched-head-sha',
+        reviewTier: 'fast',
+      },
+    ]);
   }, 30000);
 
   it('issueLifecycleWorkflow halts on security_advisory and enforces MAX_PR_REPAIR_STREAK=3', async () => {

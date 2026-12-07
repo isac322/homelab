@@ -153,6 +153,13 @@ export async function prReviewWorkflow(
           currentPatchIds: target.currentPatchIds,
         });
 
+        if (preflight.baseSha) {
+          currentBaseSha = preflight.baseSha;
+        }
+        if (preflight.headSha) {
+          state.currentHeadSha = preflight.headSha;
+        }
+
         if (!preflight.shouldReview) {
           if (preflight.skipReason === 'clean_carryover') {
             state.carryoverSkippedCount += 1;
@@ -176,6 +183,11 @@ export async function prReviewWorkflow(
               round: state.round,
               isBotAuthor: input.isBotAuthor,
               projectOwner: preflight.projectOwner,
+              reviewTier: preflight.reviewTier,
+              reasoningEffort: preflight.reasoningEffort,
+              enableCodeGraph: preflight.enableCodeGraph,
+              tierTriggers: preflight.tierTriggers,
+              lastReviewedSha: state.lastReviewedSha,
             }),
           );
         } catch (err) {

@@ -147,8 +147,8 @@ export function createAgentGatewayServer(deps: AgentGatewayDeps): http.Server {
           return;
         }
         const token = await readTokenFromFile(process.env.GITHUB_TOKEN_FILE);
-        const { getPullRequestSnapshot } = await import('./github.js');
-        const snap = await getPullRequestSnapshot(body.repo, body.prNumber, token);
+        const { getPullRequestMetadata } = await import('./github.js');
+        const snap = await getPullRequestMetadata(body.repo, body.prNumber, token);
         const out = await deps.triggerPullRequestShadow({
           repo: body.repo,
           prNumber: snap.number,

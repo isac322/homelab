@@ -2,19 +2,11 @@ model_provider = "agent-platform"
 
 # No credentials live here or inside Codex env: the colocated model-proxy Caddy
 # sidecar injects the Authorization header on loopback 127.0.0.1:8317.
+# Note: [mcp_servers.codegraph] is injected per-run into $CODEX_HOME/config.toml
+# only for `deep` review tier so `fast` reviews avoid cold MCP startup overhead.
 [model_providers.agent-platform]
 name = "Agent Platform model-proxy"
 base_url = "http://127.0.0.1:8317/backend-api/codex"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = true
-
-[mcp_servers.codegraph]
-command = "/usr/local/bin/codegraph"
-args = ["serve", "--mcp"]
-startup_timeout_sec = 30
-default_tools_approval_mode = "approve"
-env_vars = ["CODEGRAPH_NO_DOWNLOAD"]
-
-[mcp_servers.codegraph.env]
-CODEGRAPH_MCP_TOOLS = "search,callers,callees,impact,node,explore"

@@ -30,19 +30,31 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
     await fs.writeFile(path.join(etcDir, 'config.toml'), 'model_provider = "agent-platform"\n');
 
     try {
-      const codexHome = await prepareIsolatedCodexHome({
+      const fastHome = await prepareIsolatedCodexHome({
         baseDir: workDir,
         repoRoot,
         etcCodexDir: etcDir,
+        enableCodeGraph: false,
       });
 
-      const agentsMd = await fs.readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
-      const configToml = await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8');
+      const agentsMd = await fs.readFile(path.join(fastHome, 'AGENTS.md'), 'utf8');
+      const fastConfigToml = await fs.readFile(path.join(fastHome, 'config.toml'), 'utf8');
 
       expect(agentsMd).toBe('# Global Instructions\n');
-      expect(configToml).toContain('model_provider = "agent-platform"');
-      expect(configToml).toContain(`[projects.${JSON.stringify(repoRoot)}]`);
-      expect(configToml).toContain('trust_level = "untrusted"');
+      expect(fastConfigToml).toContain('model_provider = "agent-platform"');
+      expect(fastConfigToml).toContain(`[projects.${JSON.stringify(repoRoot)}]`);
+      expect(fastConfigToml).toContain('trust_level = "untrusted"');
+      expect(fastConfigToml).not.toContain('[mcp_servers.codegraph]');
+
+      const deepHome = await prepareIsolatedCodexHome({
+        baseDir: workDir,
+        repoRoot,
+        etcCodexDir: etcDir,
+        enableCodeGraph: true,
+      });
+      const deepConfigToml = await fs.readFile(path.join(deepHome, 'config.toml'), 'utf8');
+      expect(deepConfigToml).toContain('[mcp_servers.codegraph]');
+      expect(deepConfigToml).toContain('CODEGRAPH_MCP_TOOLS');
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
@@ -91,6 +103,8 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
 
     let capturedCodexHome = '';
     let capturedWorkingDir = '';
+    let capturedEffort: unknown;
+    let capturedPrompt = '';
     let capturedSchema: unknown;
     let capturedSignal: AbortSignal | undefined;
     const progressEvents: string[] = [];
@@ -103,7 +117,11 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
         baseRef: 'main',
         baseSha: 'base123',
         headSha: 'head456',
-        round: 1,
+        round: 2,
+        lastReviewedSha: 'prev789',
+        reviewTier: 'fast',
+        reasoningEffort: 'medium',
+        enableCodeGraph: false,
         profile: testProfile,
         repoRoot,
         codexBaseDir: tmpRoot,
@@ -117,8 +135,10 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
           return {
             startThread(threadOpts) {
               capturedWorkingDir = threadOpts?.workingDirectory ?? '';
+              capturedEffort = threadOpts?.modelReasoningEffort;
               return {
-                async runStreamed(_prompt, turnOpts) {
+                async runStreamed(prompt, turnOpts) {
+                  capturedPrompt = typeof prompt === 'string' ? prompt : '';
                   capturedSchema = turnOpts?.outputSchema;
                   capturedSignal = turnOpts?.signal;
                   async function* gen(): AsyncGenerator<ThreadEvent> {
@@ -168,6 +188,9 @@ describe('codex-runner isolation, env filtering, and streamed execution', () => 
       });
 
       expect(capturedWorkingDir).toBe(repoRoot);
+      expect(capturedEffort).toBe('medium');
+      expect(capturedPrompt).toContain('/etc/codex/pr-review.md');
+      expect(capturedPrompt).toContain('prev789..head456');
       expect(capturedSchema).toBe(CODEX_PR_REVIEW_OUTPUT_SCHEMA);
       expect(capturedSignal).toBe(controller.signal);
       expect(progressEvents).toEqual(['thread.started', 'turn.started', 'item.completed', 'turn.completed']);
