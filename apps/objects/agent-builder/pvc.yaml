@@ -1,4 +1,4 @@
-# Full-size PVCs for bulgasaribot-worker worktrees and Docker storage on rock5bp-hot.
+# Full-size PVCs for bulgasaribot-worker worktrees and Docker storage on rock5bp-fast (ssd-single).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -6,7 +6,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: ssd-ha
+  storageClassName: ssd-single
   resources:
     requests:
       storage: 80Gi
@@ -18,7 +18,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: ssd-ha
+  storageClassName: ssd-single
   resources:
     requests:
       storage: 60Gi
