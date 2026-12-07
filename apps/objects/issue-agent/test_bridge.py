@@ -8886,6 +8886,13 @@ class DisablePrReviewTests(BridgeTestCase):
         self.assertEqual(m_resp.outcome, "pr_review_disabled")
         self.assertEqual(self.store.query("SELECT * FROM events WHERE kind = 'pr_review'"), [])
 
+    def test_disable_pr_review_skips_sweep_open_prs_without_github_calls(self) -> None:
+        self.use_reviewer_app(DISABLE_PR_REVIEW="true")
+        with patch.object(self.bridge, "_installation_repos") as mock_repos:
+            queued = self.bridge.sweep_open_prs(time.time())
+        self.assertEqual(queued, 0)
+        mock_repos.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

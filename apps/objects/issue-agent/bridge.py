@@ -6269,8 +6269,8 @@ class Bridge:
         Covers every open pull request of the review App's installation, bot-managed or not. Returns the
         number of reviews queued; GitHub failures are logged and skip only that repository or pull request.
         """
-        if self.review_github is None:
-            return 0  # without the review App a push does not queue a review either (classify_event)
+        if self.config.disable_pr_review or self.review_github is None:
+            return 0  # without the review App (or when PR review is disabled) a push does not queue a review either
         try:
             registry = self.registry()
             repos = self._installation_repos()
