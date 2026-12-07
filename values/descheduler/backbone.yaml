@@ -57,6 +57,7 @@ deschedulerPolicy:
             # fixed by affinity anyway.
             evictableNamespaces:
               exclude:
+                - agent-builder
                 - issue-agent-runner
             thresholds:
               cpu: 5

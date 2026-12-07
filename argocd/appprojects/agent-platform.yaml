@@ -12,6 +12,8 @@ spec:
       name: backbone
     - namespace: agent-sandbox
       name: backbone
+    - namespace: agent-builder
+      name: backbone
   clusterResourceWhitelist:
     - group: '*'
       kind: '*'

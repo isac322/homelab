@@ -1,0 +1,25 @@
+# Staging-sized PVCs while legacy issue-agent volumes still occupy rock5bp-hot.
+# Expanded to 80Gi + 60Gi in Phase 3 after legacy decommissioning reclaims 181GiB.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bulgasaribot-worktrees
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ssd-ha
+  resources:
+    requests:
+      storage: 25Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bulgasaribot-docker
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ssd-ha
+  resources:
+    requests:
+      storage: 30Gi
