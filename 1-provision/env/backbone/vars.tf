@@ -14,18 +14,6 @@ variable "cloudflare_main_zone_id" {
   description = "Cloudflare zone ID for bhyoo.com"
 }
 
-variable "cloudflare_model_gateway_api_token" {
-  description = "Workspace credential supplied by SaaS bootstrap; null only before the credential cutover."
-  type        = string
-  sensitive   = true
-  default     = null
-
-  validation {
-    condition     = var.cloudflare_model_gateway_api_token == null ? true : trimspace(var.cloudflare_model_gateway_api_token) != ""
-    error_message = "Supply a nonempty model gateway token or leave it unset before bootstrap."
-  }
-}
-
 variable "k8s_oidc_tls_thumbprints" {
   description = "Explicit top-intermediate CA SHA-1 thumbprints for issuer TLS fallback (old and new during migration)."
   type        = set(string)

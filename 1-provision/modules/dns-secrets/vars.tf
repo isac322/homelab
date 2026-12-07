@@ -12,11 +12,6 @@ variable "cloudflare_main_zone_id" {
   type        = string
 }
 
-variable "retain_legacy_model_gateway_token" {
-  description = "Retain the previous token until the SaaS bootstrap credential reaches the workspace."
-  type        = bool
-}
-
 variable "openai_api_key" {
   type      = string
   sensitive = true
