@@ -1,9 +1,2 @@
 repo: isac322/krema
 projectOwner: isac322
-defaultBranch: main
-
-reviewInvariants:
-  - QML bindings and C++ QObject properties must preserve thread affinity and avoid dangling pointers when windows or monitors detach.
-  - Wayland/LayerShell surface lifecycle changes must handle zero-output and fractional DPI scaling without clipping or focus traps.
-  - Configuration schema or default keybinding changes require migration safety for existing user configs.
-  - Changes under QML/UI paths must verify visual layout bounds and keyboard navigation via QML tests or screenshot checks.

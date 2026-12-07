@@ -18,7 +18,23 @@ describe('classifyPrReviewTier', () => {
     });
   });
 
-  it('escalates to deep/high with CodeGraph on large non-lockfile diffs', () => {
+  it('short-circuits docs-only PRs to fast/medium even with >10 files, >400 lines, and keyword matches', () => {
+    const decision = classifyPrReviewTier({
+      changedFiles: Array.from({ length: 15 }, (_, i) => `docs/guide-${i}.md`).concat(['LICENSE']),
+      additions: 900,
+      deletions: 250,
+      diffText: '+tokio::spawn(async { execFile("sh"); });\n',
+    });
+
+    expect(decision).toEqual({
+      tier: 'fast',
+      reasoningEffort: 'medium',
+      enableCodeGraph: false,
+      triggers: [],
+    });
+  });
+
+  it('escalates to deep/high with CodeGraph on large code diffs', () => {
     const decision = classifyPrReviewTier({
       changedFiles: ['src/a.ts', 'src/b.ts'],
       additions: 320,

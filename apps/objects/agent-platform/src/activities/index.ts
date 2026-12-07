@@ -3,6 +3,7 @@ import type {
   BundleHandoffResult,
   CodexReviewActivityInput,
   CodexReviewActivityOutput,
+  MentionEvent,
   PreflightResult,
   PublishPrInput,
   PublishReviewInput,
@@ -17,15 +18,16 @@ export interface HaechiActivities {
     isDependabot: boolean;
     previousPatchIds?: string[];
     currentPatchIds?: string[];
-    changedFiles?: string[];
-    baseRef?: string;
+    lastReviewedSha?: string;
+    lastReviewedAt?: string;
+    mentions?: MentionEvent[];
   }): Promise<PreflightResult>;
 
   runCodexReviewActivity(input: CodexReviewActivityInput): Promise<CodexReviewActivityOutput>;
 
   publishReviewActivity(
     input: PublishReviewInput,
-  ): Promise<{ reviewId: string; status: string; shadowReportUri?: string }>;
+  ): Promise<{ reviewId: string; status: string; publishedAt?: string; shadowReportUri?: string }>;
 
   setReviewStatusActivity(input: {
     repo: string;

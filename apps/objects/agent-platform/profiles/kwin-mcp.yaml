@@ -1,9 +1,2 @@
 repo: isac322/kwin-mcp
 projectOwner: isac322
-defaultBranch: main
-
-reviewInvariants:
-  - Screen/window coordinate geometry conversions must handle logical vs physical scale factors consistently across HiDPI outputs.
-  - DBus and KWin compositor calls must sanitize untrusted input, apply explicit timeouts, and clean up temporary capture artifacts on error.
-  - MCP tool schemas and error payloads must remain deterministic and strictly typed for downstream LLM callers.
-  - Changes under accessibility/geometry/screenshot paths require regression tests verifying hit-testing offsets, bounding boxes, and screenshot cropping.

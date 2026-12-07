@@ -6,8 +6,18 @@ import { promisify } from 'node:util';
 import { Codex, type SandboxMode, type ThreadEvent } from '@openai/codex-sdk';
 import { z } from 'zod';
 import type { RepoProfile } from '../config/profiles.js';
-import { ReviewFindingSchema } from '../context-pack/r2-policy.js';
+import {
+  ReviewFindingSchema,
+  ThreadActionSchema,
+  type IncrementalDiffScope,
+} from '../context-pack/r2-policy.js';
 import type { ReviewReasoningEffort, ReviewTier } from '../context-pack/review-tier.js';
+import type {
+  MentionEvent,
+  PrReviewThreadSummary,
+  ReviewThreadCommentSummary,
+  ThreadlessFindingRef,
+} from '../workflows/types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -15,6 +25,7 @@ export const CodexPrReviewOutputSchema = z.object({
   summary: z.string().min(1),
   reviewBody: z.string(),
   findings: z.array(ReviewFindingSchema),
+  threadActions: z.array(ThreadActionSchema).default([]),
 });
 
 export type CodexPrReviewOutput = z.infer<typeof CodexPrReviewOutputSchema>;
@@ -22,7 +33,7 @@ export type CodexPrReviewOutput = z.infer<typeof CodexPrReviewOutputSchema>;
 export const CODEX_PR_REVIEW_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['summary', 'reviewBody', 'findings'],
+  required: ['summary', 'reviewBody', 'findings', 'threadActions'],
   properties: {
     summary: { type: 'string' },
     reviewBody: { type: 'string' },
@@ -37,21 +48,40 @@ export const CODEX_PR_REVIEW_OUTPUT_SCHEMA = {
           'severity',
           'path',
           'line',
+          'side',
           'title',
           'evidence',
           'suggestion',
-          'touchedInCurrentRound',
+          'linkedThreadId',
         ],
         properties: {
           id: { type: 'string' },
           lens: { type: 'string' },
           severity: { type: 'string', enum: ['P0', 'P1', 'P2', 'P3'] },
-          path: { type: 'string' },
-          line: { type: 'integer', minimum: 1 },
+          path: { type: ['string', 'null'] },
+          line: { type: ['integer', 'null'] },
+          side: { type: 'string', enum: ['RIGHT', 'LEFT'] },
           title: { type: 'string' },
           evidence: { type: 'string' },
           suggestion: { type: 'string' },
-          touchedInCurrentRound: { type: 'boolean' },
+          linkedThreadId: { type: ['string', 'null'] },
+        },
+      },
+    },
+    threadActions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['threadId', 'action', 'replyBody', 'resolve'],
+        properties: {
+          threadId: { type: 'string' },
+          action: {
+            type: 'string',
+            enum: ['resolved_by_fix', 'withdraw', 'waive', 'keep_open'],
+          },
+          replyBody: { type: 'string' },
+          resolve: { type: 'boolean' },
         },
       },
     },
@@ -240,6 +270,67 @@ async function consumeStreamedTurn(
   return finalText;
 }
 
+function formatThreadMemorySection(options: {
+  threads?: PrReviewThreadSummary[];
+  threadlessFindings?: ThreadlessFindingRef[];
+  recentIssueComments?: ReviewThreadCommentSummary[];
+  mentions?: MentionEvent[];
+}): string[] {
+  const lines: string[] = [];
+  const threads = options.threads ?? [];
+  const openThreads = threads.filter((t) => !t.isResolved);
+  const resolvedThreads = threads.filter((t) => t.isResolved);
+
+  if (options.mentions && options.mentions.length > 0) {
+    lines.push('Explicit @haechibot mention(s) triggering this run:');
+    for (const m of options.mentions) {
+      lines.push(`- Comment #${m.commentId} by ${m.author}: ${m.body}`);
+    }
+    lines.push('');
+  }
+
+  if (openThreads.length > 0) {
+    lines.push('Open GitHub reviewThreads (return a matching entry in `threadActions` for each):');
+    for (const t of openThreads) {
+      lines.push(
+        `- threadId=${t.threadId} | ${t.path ?? '(pr)'}:${t.line ?? 0} (${t.side}) | severity=${t.severity} | blocking=${t.isBlocking} | outdated=${t.isOutdated} | maintainerParticipated=${t.maintainerParticipated} | unansweredHumanReply=${t.hasUnansweredHumanReply} | fp=${t.fingerprint}`,
+      );
+      for (const c of t.comments) {
+        lines.push(`  [${c.role}] ${c.author}: ${c.body.replace(/\n+/g, ' ')}`);
+      }
+    }
+    lines.push('');
+  }
+
+  if (resolvedThreads.length > 0) {
+    lines.push('Previously resolved/waived threads (do NOT re-open unless a new change reintroduces a P0):');
+    for (const t of resolvedThreads) {
+      lines.push(
+        `- threadId=${t.threadId} | ${t.path ?? '(pr)'}:${t.line ?? 0} | severity=${t.severity} | resolvedBy=${t.resolvedBy ?? 'unknown'} | fp=${t.fingerprint}`,
+      );
+    }
+    lines.push('');
+  }
+
+  if (options.threadlessFindings && options.threadlessFindings.length > 0) {
+    lines.push('Prior review-body findings (no inline thread):');
+    for (const tf of options.threadlessFindings) {
+      lines.push(`- [${tf.severity}] id=${tf.id} fp=${tf.fingerprint}: ${tf.summaryLine}`);
+    }
+    lines.push('');
+  }
+
+  if (options.recentIssueComments && options.recentIssueComments.length > 0) {
+    lines.push('Recent top-level PR comments:');
+    for (const c of options.recentIssueComments) {
+      lines.push(`- [${c.role}] ${c.author}: ${c.body.replace(/\n+/g, ' ')}`);
+    }
+    lines.push('');
+  }
+
+  return lines;
+}
+
 export interface RunCodexPrReviewOptions {
   repo: string;
   prNumber: number;
@@ -254,6 +345,11 @@ export interface RunCodexPrReviewOptions {
   enableCodeGraph?: boolean;
   tierTriggers?: string[];
   lastReviewedSha?: string;
+  mentions?: MentionEvent[];
+  threads?: PrReviewThreadSummary[];
+  threadlessFindings?: ThreadlessFindingRef[];
+  recentIssueComments?: ReviewThreadCommentSummary[];
+  incrementalScope?: IncrementalDiffScope;
   codexBaseDir?: string;
   homeDir?: string;
   ghConfigDir?: string;
@@ -310,22 +406,38 @@ export async function runCodexPrReview(
         ? `Review tier: deep (triggers: ${options.tierTriggers?.join(', ') || 'explicit'}). Pre-synced CodeGraph MCP is enabled; apply targeted verification and optional subagents (max 2) only for complex hypotheses.`
         : 'Review tier: fast. Complete this review in a single pass with zero subagents.';
 
-    const roundGuidance =
-      options.round > 1 && options.lastReviewedSha
-        ? `Previous reviewed head SHA: ${options.lastReviewedSha}. Inspect \`git diff ${options.lastReviewedSha}..${options.headSha}\` to identify lines newly touched in Round ${options.round} (\`touchedInCurrentRound\`).`
-        : `Round 1 initial review: mark findings on lines changed in \`git diff origin/${options.baseRef}...${options.headSha}\` as \`touchedInCurrentRound: true\`.`;
+    const incScope = options.incrementalScope;
+    let roundGuidance: string;
+    if (options.round > 1 && options.lastReviewedSha && incScope?.available) {
+      const filesList = incScope.changedFiles.length > 0 ? incScope.changedFiles.join(', ') : '(none)';
+      roundGuidance = [
+        `Round ${options.round} incremental context: previous reviewed SHA ${options.lastReviewedSha} -> current head ${options.headSha}.`,
+        `PR-unique incremental files changed: ${filesList}.`,
+        'Use `git diff` on those incremental changes as your entry point, while inspecting callers and earlier PR changes in the checked-out worktree to catch cross-commit interactions.',
+        'Do NOT raise new P1 blocking findings on untouched Round 1 code unless the new incremental change triggers them or the defect is a true P0 (critical security/data-loss/outage).',
+      ].join(' ');
+    } else if (options.round > 1 && options.lastReviewedSha) {
+      roundGuidance = `Round ${options.round} review (previous SHA ${options.lastReviewedSha} was rebased/merged cleanly onto base): inspect full PR diff \`git diff ${options.baseSha}...${options.headSha}\` against \`origin/${options.baseRef}\`.`;
+    } else {
+      roundGuidance = `Round 1 initial review: inspect full PR diff \`git diff ${options.baseSha}...${options.headSha}\`.`;
+    }
+
+    const memoryLines = formatThreadMemorySection({
+      threads: options.threads,
+      threadlessFindings: options.threadlessFindings,
+      recentIssueComments: options.recentIssueComments,
+      mentions: options.mentions,
+    });
 
     const prompt = [
-      `Review pull request #${options.prNumber} in ${options.repo} (Round ${options.round}).`,
+      `Review pull request #${options.prNumber} in ${options.repo} (Round ${options.round}, project owner: ${options.profile.projectOwner}).`,
       `Base branch: ${options.baseRef} (${options.baseSha}), PR head SHA: ${options.headSha}.`,
       roundGuidance,
       tierGuidance,
-      `Follow /etc/codex/pr-review.md, reading PR metadata via \`gh\` (read-only) and repository conventions strictly from \`origin/${options.baseRef}\`.`,
-      'Do NOT run repository test suites, full builds, linters, typecheckers, or Docker builds (CI already runs those); use read-only git/rg, CodeGraph (when enabled), and short self-contained math/parsing checks only.',
-      'Return valid JSON matching outputSchema.',
-      '',
-      `Repository invariants (${options.profile.repo}):`,
-      ...options.profile.reviewInvariants.map((inv) => `- ${inv}`),
+      `Follow /etc/codex/pr-review.md, discovering repository conventions strictly from \`origin/${options.baseRef}\` (\`AGENTS.md\`, \`CLAUDE.md\`, \`**/AGENTS.md\`).`,
+      'Platform sandbox rule: do NOT run repository test suites, full builds, linters, typecheckers, or Docker builds (CI owns those checks); use read-only git/rg, CodeGraph (when enabled), and short self-contained math/parsing checks only.',
+      'Only P0 and P1 findings block merge; classify P2/P3 as advisory. Return valid JSON matching outputSchema.',
+      ...(memoryLines.length > 0 ? ['', ...memoryLines] : []),
     ].join('\n');
 
     const { events } = await thread.runStreamed(prompt, {
@@ -334,8 +446,22 @@ export async function runCodexPrReview(
     });
 
     const finalText = await consumeStreamedTurn(events, options.onProgress);
-    const parsed = JSON.parse(finalText) as unknown;
-    return CodexPrReviewOutputSchema.parse(parsed);
+    const rawParsed = JSON.parse(finalText) as Record<string, unknown>;
+    if (Array.isArray(rawParsed.findings)) {
+      rawParsed.findings = rawParsed.findings.map((f) => {
+        if (!f || typeof f !== 'object') return f;
+        const item = { ...(f as Record<string, unknown>) };
+        if (typeof item.path === 'string' && item.path.trim() === '') item.path = null;
+        if (typeof item.linkedThreadId === 'string' && item.linkedThreadId.trim() === '') {
+          item.linkedThreadId = null;
+        }
+        if (typeof item.line === 'number' && (!Number.isInteger(item.line) || item.line <= 0)) {
+          item.line = null;
+        }
+        return item;
+      });
+    }
+    return CodexPrReviewOutputSchema.parse(rawParsed);
   } finally {
     await fs.rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -395,13 +521,12 @@ export async function runCodexIssueTask(
     });
 
     const prompt = [
-      `Handle GitHub issue #${options.issueNumber} in ${options.profile.repo} (mode: ${options.mode}).`,
+      `Handle GitHub issue #${options.issueNumber} in ${options.profile.repo} (mode: ${options.mode}, project owner: ${options.profile.projectOwner}).`,
       `Title: ${options.title}`,
       '',
       options.body,
       '',
-      `Repository invariants (${options.profile.repo}):`,
-      ...options.profile.reviewInvariants.map((inv) => `- ${inv}`),
+      'Follow repository conventions from AGENTS.md / CLAUDE.md inside the repository root.',
     ].join('\n');
 
     const { events } = await thread.runStreamed(prompt, {

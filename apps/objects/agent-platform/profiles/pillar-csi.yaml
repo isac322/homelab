@@ -1,9 +1,2 @@
 repo: isac322/pillar-csi
 projectOwner: isac322
-defaultBranch: main
-
-reviewInvariants:
-  - Every CSI Controller and Node RPC must be strictly idempotent and safe under concurrent retries for the same volume ID or staging target.
-  - NVMe/TCP connect, disconnect, and device path resolution must clean up stale multipath/nvme subsystems cleanly without mutating sibling volumes.
-  - Block device or ZFS dataset mutations must verify device identity (WWN/NQN/serial) before formatting, mounting, or deleting.
-  - No silent data loss or split-brain mount paths when node topology changes or TCP transport resets occur (homelab#385 awareness).

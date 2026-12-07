@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import type { BulgasariActivities, HaechiActivities } from '../activities/index.js';
+import { formatFindingMarker, type EvaluatedReviewVerdict } from '../context-pack/r2-policy.js';
 import {
   readTokenFromFile,
   setReviewCommitStatus,
@@ -30,8 +31,8 @@ export interface ShadowReport {
   blockingFindings: Array<{
     severity: string;
     lens: string;
-    path: string;
-    line: number;
+    path: string | null;
+    line: number | null;
     title: string;
     evidence: string;
     suggestion: string;
@@ -39,18 +40,10 @@ export interface ShadowReport {
   nonBlockingFindings: Array<{
     severity: string;
     lens: string;
-    path: string;
-    line: number;
+    path: string | null;
+    line: number | null;
     displayTitle: string;
     evidence: string;
-  }>;
-  legacyHaechiReviews: Array<{
-    id: number;
-    userLogin: string;
-    state: string;
-    submittedAt: string;
-    commitId: string;
-    bodyPreview: string;
   }>;
 }
 
@@ -98,19 +91,7 @@ function formatLiveReviewPayload(input: {
   reviewBody?: string;
   carryover?: boolean;
   modelSummary?: string;
-  verdict: {
-    event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
-    escalateToOwner: boolean;
-    escalationMention?: string;
-    blockingFindings: Array<{
-      displayTitle: string;
-      finding: { severity: string; path: string; line: number; evidence: string; suggestion: string };
-    }>;
-    nonBlockingFindings: Array<{
-      displayTitle: string;
-      finding: { severity: string; path: string; line: number; evidence: string; suggestion: string };
-    }>;
-  };
+  verdict: EvaluatedReviewVerdict;
 }): { body: string; comments: PullRequestInlineCommentInput[] } {
   const parts: string[] = [];
   if (input.verdict.escalateToOwner && input.verdict.escalationMention) {
@@ -124,19 +105,53 @@ function formatLiveReviewPayload(input: {
   }
 
   const comments: PullRequestInlineCommentInput[] = [];
+  const bodyBlockingLines: string[] = [];
+
   for (const item of input.verdict.blockingFindings) {
-    comments.push({
-      path: item.finding.path,
-      line: item.finding.line,
-      body: `**[${item.finding.severity}] ${item.displayTitle}**\n\n${item.finding.evidence}\n\n**Suggestion:** ${item.finding.suggestion}`,
+    const marker = formatFindingMarker({
+      id: item.finding.id,
+      fingerprint: item.fingerprint,
+      severity: item.finding.severity,
+      blocking: true,
     });
+    const textBody = `**[${item.finding.severity}] ${item.displayTitle}**\n\n${item.finding.evidence}\n\n**Suggestion:** ${item.finding.suggestion}\n\n${marker}`;
+
+    if (
+      item.finding.path !== null &&
+      item.finding.line !== null &&
+      item.finding.line > 0 &&
+      !item.suppressInlineCreation
+    ) {
+      comments.push({
+        path: item.finding.path,
+        line: item.finding.line,
+        side: item.finding.side,
+        body: textBody,
+      });
+    } else if (!item.suppressInlineCreation) {
+      const loc = item.finding.path ? `${item.finding.path}${item.finding.line ? `:${item.finding.line}` : ''}` : 'PR-level';
+      bodyBlockingLines.push(`- **\`${loc}\`** — ${textBody}`);
+    }
   }
-  for (const item of input.verdict.nonBlockingFindings) {
-    comments.push({
-      path: item.finding.path,
-      line: item.finding.line,
-      body: `**[${item.finding.severity} / non-blocking] ${item.displayTitle}**\n\n${item.finding.evidence}\n\n**Suggestion:** ${item.finding.suggestion}`,
+
+  if (bodyBlockingLines.length > 0) {
+    parts.push(`### Blocking Findings\n\n${bodyBlockingLines.join('\n\n')}`);
+  }
+
+  // Non-blocking P2/P3 and demoted R2+ advisory findings stay out of inline review threads
+  // so conversation-resolution branch protection never blocks on advisory notes.
+  if (input.verdict.nonBlockingFindings.length > 0) {
+    const advisoryLines = input.verdict.nonBlockingFindings.map((item) => {
+      const marker = formatFindingMarker({
+        id: item.finding.id,
+        fingerprint: item.fingerprint,
+        severity: item.finding.severity,
+        blocking: false,
+      });
+      const loc = item.finding.path ? `${item.finding.path}${item.finding.line ? `:${item.finding.line}` : ''}` : 'PR';
+      return `- **[${item.finding.severity} / non-blocking] ${item.displayTitle}** (\`${loc}\`)\n  ${item.finding.evidence}\n  **Suggestion:** ${item.finding.suggestion}\n  ${marker}`;
     });
+    parts.push(`### Advisory Notes (Non-blocking)\n\n${advisoryLines.join('\n\n')}`);
   }
 
   const footer = input.carryover
@@ -172,10 +187,12 @@ export function createControlActivities(options: {
 
     async publishReviewActivity(input) {
       const effectiveShadow = input.shadowMode ?? options.shadowMode;
+      const nowIso = new Date().toISOString();
+
       if (effectiveShadow) {
         const report: ShadowReport = {
           id: input.idempotencyKey,
-          recordedAt: new Date().toISOString(),
+          recordedAt: nowIso,
           repo: input.repo,
           prNumber: input.prNumber,
           headSha: input.headSha,
@@ -205,7 +222,6 @@ export function createControlActivities(options: {
             displayTitle: f.displayTitle,
             evidence: f.finding.evidence,
           })),
-          legacyHaechiReviews: [],
         };
 
         let shadowReportUri = `memory://${input.repo}/pr-${input.prNumber}/${input.headSha}-r${input.round}.json`;
@@ -221,6 +237,7 @@ export function createControlActivities(options: {
         return {
           reviewId: `shadow-${input.idempotencyKey}`,
           status: `shadow-recorded:${report.verdictEvent}`,
+          publishedAt: nowIso,
           shadowReportUri,
         };
       }
@@ -234,16 +251,19 @@ export function createControlActivities(options: {
         event: input.verdict.event,
         body,
         comments,
+        threadActions: input.verdict.threadActions,
         idempotencyKey: input.idempotencyKey,
         token,
       });
 
-      if (!submitted.stale && submitted.status !== 'skipped:closed') {
-        const statusState = submitted.eventSubmitted === 'APPROVE' ? 'success' : 'failure';
+      // Evaluate commit status from effective logical verdict (`input.verdict.event`), not the
+      // GitHub-downgraded self-PR `COMMENT` event, and skip status updates when stale/closed.
+      if (!submitted.stale && submitted.status !== 'skipped:closed' && submitted.status !== 'skipped:stale') {
+        const statusState = input.verdict.event === 'APPROVE' ? 'success' : 'failure';
         const statusDesc =
-          submitted.eventSubmitted === 'APPROVE'
+          input.verdict.event === 'APPROVE'
             ? 'Approved by haechibot[bot]'
-            : submitted.eventSubmitted === 'REQUEST_CHANGES'
+            : input.verdict.event === 'REQUEST_CHANGES'
               ? 'Changes requested'
               : 'Not approved';
         await setReviewCommitStatus({
@@ -260,7 +280,7 @@ export function createControlActivities(options: {
         const auditKey = `published-reviews/${input.repo}/pr-${input.prNumber}/${input.headSha.slice(0, 12)}-r${input.round}.json`;
         await options.store
           .putJson(auditKey, {
-            recordedAt: new Date().toISOString(),
+            recordedAt: nowIso,
             ...submitted,
             repo: input.repo,
             prNumber: input.prNumber,
@@ -282,6 +302,7 @@ export function createControlActivities(options: {
       return {
         reviewId: submitted.reviewId,
         status: submitted.status,
+        publishedAt: nowIso,
       };
     },
 

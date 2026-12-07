@@ -5,6 +5,7 @@ import { Context } from '@temporalio/activity';
 import { TestWorkflowEnvironment } from '@temporalio/testing';
 import { bundleWorkflowCode, Worker } from '@temporalio/worker';
 import type { BulgasariActivities, HaechiActivities } from '../src/activities/index.js';
+import type { EvaluatedReviewVerdict } from '../src/context-pack/r2-policy.js';
 import {
   ciResultSignal,
   getIssueStateQuery,
@@ -12,6 +13,7 @@ import {
 } from '../src/workflows/issue-lifecycle.js';
 import {
   closedSignal as prClosedSignal,
+  draftSignal,
   getReviewStateQuery,
   mentionSignal,
   prReviewWorkflow,
@@ -20,6 +22,18 @@ import {
 
 let testEnv: TestWorkflowEnvironment;
 let workflowBundle: Awaited<ReturnType<typeof bundleWorkflowCode>>;
+
+function okVerdict(): EvaluatedReviewVerdict {
+  return {
+    event: 'APPROVE',
+    blockingFindings: [],
+    nonBlockingFindings: [],
+    threadActions: [],
+    remainingOpenThreadIds: [],
+    suppressedWaivedFingerprints: [],
+    escalateToOwner: false,
+  };
+}
 
 beforeAll(async () => {
   testEnv = await TestWorkflowEnvironment.createTimeSkipping();
@@ -35,7 +49,7 @@ afterAll(async () => {
 });
 
 describe('Temporal Entity Workflows', () => {
-  it('prReviewWorkflow cancels active lenses on synchronize, handles clean carryover, and retries 502 publish', async () => {
+  it('prReviewWorkflow cancels active run on synchronize, handles clean carryover, and retries 502 publish', async () => {
     let publishCalls = 0;
     let carryoverPublishSeen = false;
     const statusStates: string[] = [];
@@ -53,18 +67,16 @@ describe('Temporal Entity Workflows', () => {
             skipReason: 'clean_carryover',
             carryoverApproved: true,
             projectOwner: 'isac322',
-            baseRef: 'main',
-            changedFiles: ['src/lib.rs'],
+            baseRef: 'master',
             currentPatchIds: input.currentPatchIds ?? [],
           };
         }
         return {
           shouldReview: true,
           projectOwner: 'isac322',
-          baseRef: 'main',
+          baseRef: 'master',
           baseSha: input.baseSha || 'resolved-base-sha',
           headSha: input.headSha || 'resolved-head-sha',
-          changedFiles: ['src/lib.rs'],
           currentPatchIds: input.currentPatchIds ?? ['patch-1'],
           reviewTier: 'deep',
           reasoningEffort: 'high',
@@ -97,12 +109,7 @@ describe('Temporal Entity Workflows', () => {
           });
         }
         return {
-          verdict: {
-            event: 'APPROVE',
-            blockingFindings: [],
-            nonBlockingFindings: [],
-            escalateToOwner: false,
-          },
+          verdict: okVerdict(),
           summary: 'ok',
           modelSummary: 'codex (gpt-6.2-sol high)',
         };
@@ -115,7 +122,11 @@ describe('Temporal Entity Workflows', () => {
         if (publishCalls === 1) {
           throw new Error('HTTP 502 Bad Gateway from GitHub GraphQL');
         }
-        return { reviewId: input.idempotencyKey, status: 'published' };
+        return {
+          reviewId: input.idempotencyKey,
+          status: 'published:APPROVE',
+          publishedAt: '2026-12-07T00:00:00Z',
+        };
       },
       async setReviewStatusActivity(input) {
         statusStates.push(input.state);
@@ -141,7 +152,6 @@ describe('Temporal Entity Workflows', () => {
             prNumber: 999,
             baseSha: 'base-0',
             headSha: 'sha-1',
-            isBotAuthor: false,
             isDependabot: false,
             normalDebounceMs: 50,
             forcePushDebounceMs: 100,
@@ -149,7 +159,6 @@ describe('Temporal Entity Workflows', () => {
         ],
       });
 
-      // Wait until sha-1 lens activity is actively running, then interrupt with sha-2
       await sha1Started;
       await handle.signal(synchronizeSignal, {
         baseSha: 'base-0',
@@ -157,7 +166,6 @@ describe('Temporal Entity Workflows', () => {
         currentPatchIds: ['patch-2'],
       });
 
-      // Wait for sha-1 cancellation + sha-2 review + 502 retry -> publishCalls should reach 2
       await testEnv.sleep('5 seconds');
       let state = await handle.query(getReviewStateQuery);
       expect(sha1Aborted).toBe(true);
@@ -166,7 +174,6 @@ describe('Temporal Entity Workflows', () => {
       expect(state.publishedCount).toBe(1);
       expect(publishCalls).toBe(2);
 
-      // Clean rebase/merge carryover -> skips LLM without publishing another full review
       await handle.signal(synchronizeSignal, {
         baseSha: 'base-1',
         headSha: 'sha-3-rebased',
@@ -188,24 +195,32 @@ describe('Temporal Entity Workflows', () => {
     });
   }, 30000);
 
-  it('prReviewWorkflow hydrates empty SHAs from preflight on issue_comment mention start and forwards lastReviewedSha on R2', async () => {
+  it('forwards mention payloads, cancels active runs on mention, and fences SHAs mid-preflight', async () => {
     const seenReviewInputs: Array<{
       baseSha: string;
       headSha: string;
       round: number;
       lastReviewedSha?: string;
-      reviewTier?: string;
+      mentionBodies: string[];
     }> = [];
+    let releasePreflight1!: () => void;
+    const preflight1Gate = new Promise<void>((res) => {
+      releasePreflight1 = res;
+    });
+    let preflightCount = 0;
 
     const mockHaechiActivities: HaechiActivities = {
       async preflightPrActivity(input) {
+        preflightCount += 1;
+        if (preflightCount === 1) {
+          await preflight1Gate;
+        }
         return {
           shouldReview: true,
           projectOwner: 'isac322',
-          baseRef: 'main',
+          baseRef: 'master',
           baseSha: input.baseSha || 'fetched-base-sha',
           headSha: input.headSha || 'fetched-head-sha',
-          changedFiles: ['README.md'],
           currentPatchIds: ['patch-mention'],
           reviewTier: 'fast',
           reasoningEffort: 'medium',
@@ -219,21 +234,20 @@ describe('Temporal Entity Workflows', () => {
           headSha: input.headSha,
           round: input.round,
           lastReviewedSha: input.lastReviewedSha,
-          reviewTier: input.reviewTier,
+          mentionBodies: (input.mentions ?? []).map((m) => m.body),
         });
         return {
-          verdict: {
-            event: 'APPROVE',
-            blockingFindings: [],
-            nonBlockingFindings: [],
-            escalateToOwner: false,
-          },
+          verdict: okVerdict(),
           summary: 'ok',
           modelSummary: 'codex (gpt-6.2-sol fast/medium)',
         };
       },
       async publishReviewActivity(input) {
-        return { reviewId: input.idempotencyKey, status: 'shadow-recorded:APPROVE' };
+        return {
+          reviewId: input.idempotencyKey,
+          status: 'shadow-recorded:APPROVE',
+          publishedAt: '2026-12-07T00:05:00Z',
+        };
       },
       async setReviewStatusActivity() {
         return;
@@ -259,7 +273,6 @@ describe('Temporal Entity Workflows', () => {
             prNumber: 888,
             baseSha: '',
             headSha: '',
-            isBotAuthor: false,
             isDependabot: false,
             normalDebounceMs: 20,
             forcePushDebounceMs: 20,
@@ -270,37 +283,153 @@ describe('Temporal Entity Workflows', () => {
           {
             commentId: 1,
             author: 'isac322',
-            body: '@haechibot review',
+            body: '@haechibot check forward-only migration',
           },
         ],
       });
 
-      await testEnv.sleep('1 second');
+      // Push arrives while preflight #1 is still in flight -> must not review stale SHA and must preserve mention.
+      await testEnv.sleep('100 milliseconds');
       await handle.signal(synchronizeSignal, {
         baseSha: 'fetched-base-sha',
-        headSha: 'second-head-sha',
+        headSha: 'newer-head-sha',
       });
+      releasePreflight1();
+
       await testEnv.sleep('1 second');
+      const state = await handle.query(getReviewStateQuery);
+      expect(state.lastReviewedSha).toBe('newer-head-sha');
+      expect(seenReviewInputs).toHaveLength(1);
+      expect(seenReviewInputs[0]).toEqual({
+        baseSha: 'fetched-base-sha',
+        headSha: 'newer-head-sha',
+        round: 1,
+        lastReviewedSha: undefined,
+        mentionBodies: ['@haechibot check forward-only migration'],
+      });
+
       await handle.signal(prClosedSignal);
       await handle.result();
     });
+  }, 30000);
 
-    expect(seenReviewInputs).toEqual([
-      {
-        baseSha: 'fetched-base-sha',
-        headSha: 'fetched-head-sha',
-        round: 1,
-        lastReviewedSha: undefined,
-        reviewTier: 'fast',
+  it('survives non-cancellation activity errors and skips phantom re-review on continueAsNew hydration', async () => {
+    let codexCalls = 0;
+    const statusHistory: string[] = [];
+
+    const mockHaechiActivities: HaechiActivities = {
+      async preflightPrActivity(input) {
+        return {
+          shouldReview: true,
+          projectOwner: 'isac322',
+          baseRef: 'master',
+          baseSha: input.baseSha,
+          headSha: input.headSha,
+          currentPatchIds: ['p1'],
+          reviewTier: 'fast',
+          reasoningEffort: 'medium',
+          enableCodeGraph: false,
+        };
       },
-      {
-        baseSha: 'fetched-base-sha',
-        headSha: 'second-head-sha',
-        round: 2,
-        lastReviewedSha: 'fetched-head-sha',
-        reviewTier: 'fast',
+      async runCodexReviewActivity() {
+        codexCalls += 1;
+        if (codexCalls <= 2) {
+          throw new Error('Model proxy temporary failure');
+        }
+        return {
+          verdict: okVerdict(),
+          summary: 'Recovered cleanly',
+          modelSummary: 'codex (gpt-6.2-sol fast/medium)',
+        };
       },
-    ]);
+      async publishReviewActivity(input) {
+        return {
+          reviewId: input.idempotencyKey,
+          status: 'published:APPROVE',
+          publishedAt: '2026-12-07T00:10:00Z',
+        };
+      },
+      async setReviewStatusActivity(input) {
+        statusHistory.push(input.state);
+      },
+    };
+
+    const taskQueue = 'test-haechi-error-queue';
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      namespace: testEnv.namespace,
+      taskQueue,
+      workflowBundle,
+      activities: mockHaechiActivities,
+    });
+
+    await worker.runUntil(async () => {
+      // 1. continueAsNew idle hydration must NOT trigger phantom review
+      const idleCan = await testEnv.client.workflow.start(prReviewWorkflow, {
+        taskQueue,
+        workflowId: `pr-review:can-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            prNumber: 777,
+            baseSha: 'b1',
+            headSha: 'h1',
+            isDependabot: false,
+            normalDebounceMs: 20,
+            forcePushDebounceMs: 20,
+            round: 4,
+            lastReviewedSha: 'h1',
+            lastVerdictEvent: 'APPROVE',
+            ownerNotified: true,
+            publishedCount: 3,
+            isContinueAsNew: true,
+            initialPendingSync: null,
+          },
+        ],
+      });
+      await testEnv.sleep('300 milliseconds');
+      const canState = await idleCan.query(getReviewStateQuery);
+      expect(canState.status).toBe('idle');
+      expect(canState.round).toBe(4);
+      expect(canState.publishedCount).toBe(3);
+      expect(canState.ownerNotified).toBe(true);
+      expect(codexCalls).toBe(0);
+      await idleCan.signal(prClosedSignal);
+      await idleCan.result();
+
+      // 2. Non-cancellation error sets status='error' without killing workflow, then recovers on next push
+      const errWf = await testEnv.client.workflow.start(prReviewWorkflow, {
+        taskQueue,
+        workflowId: `pr-review:err-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            prNumber: 778,
+            baseSha: 'b1',
+            headSha: 'h-err',
+            isDependabot: false,
+            normalDebounceMs: 20,
+            forcePushDebounceMs: 20,
+          },
+        ],
+      });
+
+      await testEnv.sleep('10 seconds');
+      let errState = await errWf.query(getReviewStateQuery);
+      expect(errState.status).toBe('error');
+      expect(statusHistory).toContain('error');
+
+      await errWf.signal(synchronizeSignal, { baseSha: 'b1', headSha: 'h-ok' });
+      await testEnv.sleep('2 seconds');
+      errState = await errWf.query(getReviewStateQuery);
+      expect(errState.status).toBe('idle');
+      expect(errState.lastReviewedSha).toBe('h-ok');
+      expect(errState.publishedCount).toBe(1);
+
+      await errWf.signal(draftSignal);
+      await errWf.signal(prClosedSignal);
+      await errWf.result();
+    });
   }, 30000);
 
   it('issueLifecycleWorkflow halts on security_advisory and enforces MAX_PR_REPAIR_STREAK=3', async () => {
@@ -356,7 +485,6 @@ describe('Temporal Entity Workflows', () => {
     });
 
     await worker.runUntil(async () => {
-      // 1. Security advisory locks workflow immediately without creating PR
       const secHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
         taskQueue,
         workflowId: `issue-sec-${Date.now()}`,
@@ -377,7 +505,6 @@ describe('Temporal Entity Workflows', () => {
       expect(secResult.securityAdvisoryLocked).toBe(true);
       expect(secResult.prNumber).toBeUndefined();
 
-      // 2. Normal issue -> implement -> 4 consecutive CI failures -> MAX_PR_REPAIR_STREAK escalation
       const handle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
         taskQueue,
         workflowId: `issue-repair-${Date.now()}`,
@@ -395,7 +522,7 @@ describe('Temporal Entity Workflows', () => {
       });
 
       await testEnv.sleep('1 second');
-      let state = await handle.query(getIssueStateQuery);
+      const state = await handle.query(getIssueStateQuery);
       expect(state.prNumber).toBe(501);
       expect(state.phase).toBe('monitoring');
 

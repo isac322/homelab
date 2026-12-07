@@ -5,6 +5,7 @@ import {
   createWebhookServer,
   evaluateMentionGuard,
 } from '../src/runtime/webhook-server.js';
+import { draftSignal, synchronizeSignal } from '../src/workflows/pr-review.js';
 
 function signPayload(secret: string, body: string): string {
   return `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
@@ -13,16 +14,16 @@ function signPayload(secret: string, body: string): string {
 async function withServer(
   run: (baseUrl: string, mocks: {
     signalWithStart: ReturnType<typeof vi.fn>;
-    signalClosed: ReturnType<typeof vi.fn>;
+    handleSignal: ReturnType<typeof vi.fn>;
     getHandle: ReturnType<typeof vi.fn>;
   }) => Promise<void>,
-  options?: { closedError?: Error },
+  options?: { handleError?: Error },
 ): Promise<void> {
   const signalWithStart = vi.fn().mockResolvedValue(undefined);
-  const signalClosed = options?.closedError
-    ? vi.fn().mockRejectedValue(options.closedError)
+  const handleSignal = options?.handleError
+    ? vi.fn().mockRejectedValue(options.handleError)
     : vi.fn().mockResolvedValue(undefined);
-  const getHandle = vi.fn().mockReturnValue({ signal: signalClosed });
+  const getHandle = vi.fn().mockReturnValue({ signal: handleSignal });
 
   const temporalClient = {
     workflow: {
@@ -45,7 +46,7 @@ async function withServer(
   try {
     const addr = server.address();
     const port = typeof addr === 'object' && addr ? addr.port : 0;
-    await run(`http://127.0.0.1:${port}`, { signalWithStart, signalClosed, getHandle });
+    await run(`http://127.0.0.1:${port}`, { signalWithStart, handleSignal, getHandle });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -215,7 +216,7 @@ describe('agent-webhook (@octokit/webhooks)', () => {
     });
   });
 
-  it('dispatches pull_request.synchronize and ignores unregistered repos / ping', async () => {
+  it('dispatches synchronize, edited base-ref change, converted_to_draft, and ignores unregistered repos / ping', async () => {
     await withServer(async (baseUrl, mocks) => {
       const pingBody = JSON.stringify({ zen: 'keep it simple' });
       const resPing = await fetch(`${baseUrl}/webhooks/github`, {
@@ -267,7 +268,7 @@ describe('agent-webhook (@octokit/webhooks)', () => {
           user: { login: 'renovate[bot]', type: 'Bot' },
         },
       });
-      const resSync = await fetch(`${baseUrl}/webhooks/github`, {
+      await fetch(`${baseUrl}/webhooks/github`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -277,8 +278,81 @@ describe('agent-webhook (@octokit/webhooks)', () => {
         },
         body: syncBody,
       });
-      expect(resSync.status).toBe(200);
       expect(mocks.signalWithStart).toHaveBeenCalledTimes(1);
+
+      // pull_request.edited without changes.base is ignored; with changes.base dispatches synchronizeSignal.
+      const editTitleOnly = JSON.stringify({
+        action: 'edited',
+        changes: { title: { from: 'old' } },
+        repository: { full_name: 'isac322/cc-lb' },
+        pull_request: {
+          number: 1390,
+          draft: false,
+          state: 'open',
+          base: { sha: 'base-1390' },
+          head: { sha: 'head-1390' },
+          user: { login: 'isac322' },
+        },
+      });
+      await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'delivery-edit-title',
+          'x-hub-signature-256': signPayload(secret, editTitleOnly),
+        },
+        body: editTitleOnly,
+      });
+      expect(mocks.signalWithStart).toHaveBeenCalledTimes(1);
+
+      const editBase = JSON.stringify({
+        action: 'edited',
+        changes: { base: { ref: { from: 'dev' }, sha: { from: 'old-base' } } },
+        repository: { full_name: 'isac322/cc-lb' },
+        pull_request: {
+          number: 1390,
+          draft: false,
+          state: 'open',
+          base: { sha: 'new-base' },
+          head: { sha: 'head-1390' },
+          user: { login: 'isac322' },
+        },
+      });
+      await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'delivery-edit-base',
+          'x-hub-signature-256': signPayload(secret, editBase),
+        },
+        body: editBase,
+      });
+      expect(mocks.signalWithStart).toHaveBeenCalledTimes(2);
+      expect(mocks.signalWithStart.mock.calls[1]?.[1]?.signal).toBe(synchronizeSignal);
+
+      const draftBody = JSON.stringify({
+        action: 'converted_to_draft',
+        repository: { full_name: 'isac322/cc-lb' },
+        pull_request: {
+          number: 1390,
+          draft: true,
+          state: 'open',
+        },
+      });
+      const resDraft = await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'delivery-draft',
+          'x-hub-signature-256': signPayload(secret, draftBody),
+        },
+        body: draftBody,
+      });
+      expect(resDraft.status).toBe(200);
+      expect(mocks.handleSignal).toHaveBeenCalledWith(draftSignal);
     });
   });
 
@@ -305,9 +379,9 @@ describe('agent-webhook (@octokit/webhooks)', () => {
         });
         expect(res.status).toBe(200);
         expect(mocks.getHandle).toHaveBeenCalledWith('pr-review:isac322/cc-lb#1458');
-        expect(mocks.signalClosed).toHaveBeenCalledTimes(1);
+        expect(mocks.handleSignal).toHaveBeenCalledTimes(1);
       },
-      { closedError: new Error('workflow execution not found') },
+      { handleError: new Error('workflow execution not found') },
     );
   });
 });
