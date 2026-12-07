@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: worker
-          image: ghcr.io/isac322/agent-platform:sha-266c3fab7d03@sha256:5cfbeff1157fb3bfe52ff5bbc7c53b2bdfdee6f96f3693257e838ec1b77d85e7
+          image: ghcr.io/isac322/agent-platform:sha-da946484293b@sha256:88c3b6cdff4b939b888c1397e0033a9a4f752ba0cf3b1259b774d58cfd9b53c5
           ports:
             - name: health
               containerPort: 8084
