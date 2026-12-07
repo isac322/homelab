@@ -72,6 +72,8 @@ spec:
               value: https://hapi.bhyoo.com
             - name: ISSUE_AGENT_WORKFLOW_ID
               value: IssueAgentMain01
+            - name: DISABLE_PR_REVIEW
+              value: "true"
           ports:
             - name: webhook
               containerPort: 8080

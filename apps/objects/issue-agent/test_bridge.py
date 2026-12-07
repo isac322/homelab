@@ -8845,5 +8845,47 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("PUBLISHER_URL", bridge.REQUIRED_ENV)
 
 
+class DisablePrReviewTests(BridgeTestCase):
+    def test_disable_pr_review_suppresses_legacy_reviews_while_keeping_pr_signal_tracking(self) -> None:
+        self.use_reviewer_app(DISABLE_PR_REVIEW="true")
+        self.fake.permissions["isac322"] = "admin"
+        pr_payload = {
+            "action": "opened",
+            "sender": {"login": "isac322", "type": "User"},
+            "repository": {"full_name": REPO, "default_branch": "main"},
+            "pull_request": {
+                "number": 55,
+                "title": "Fix #10",
+                "body": "Fixes #10",
+                "draft": False,
+                "state": "open",
+                "user": {"login": "isac322", "type": "User"},
+                "head": {"sha": SHA_A, "repo": {"full_name": REPO}},
+            },
+        }
+        resp = self.deliver(pr_payload, event="pull_request", delivery="deliv-disable-pr-1")
+        self.assertEqual(resp.status, 202)
+        self.assertEqual(resp.outcome, "reconcile_pending")
+        self.assertEqual(self.store.query("SELECT * FROM events WHERE kind = 'pr_review'"), [])
+
+        mention_payload = {
+            "action": "created",
+            "sender": {"login": "isac322", "type": "User"},
+            "repository": {"full_name": REPO, "default_branch": "main"},
+            "issue": {
+                "number": 55,
+                "title": "Fix #10",
+                "pull_request": {"url": f"https://api.github.com/repos/{REPO}/pulls/55"},
+                "user": {"login": "isac322"},
+                "labels": [],
+            },
+            "comment": {"id": 999, "body": f"@{REVIEWER} review", "user": {"login": "isac322", "type": "User"}},
+        }
+        m_resp = self.deliver(mention_payload, event="issue_comment", delivery="deliv-disable-mention-1")
+        self.assertEqual(m_resp.status, 202)
+        self.assertEqual(m_resp.outcome, "pr_review_disabled")
+        self.assertEqual(self.store.query("SELECT * FROM events WHERE kind = 'pr_review'"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

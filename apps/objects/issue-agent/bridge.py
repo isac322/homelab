@@ -389,6 +389,7 @@ class Config:
     http_timeout: float = 30.0
     poll_interval: float = 5.0
     max_active_events: int = MAX_ACTIVE_EVENTS
+    disable_pr_review: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Config":
@@ -416,6 +417,7 @@ class Config:
             raise ConfigError("ISSUE_AGENT_WORKFLOW_ID must be an n8n workflow id")
         n8n_public = env.get("N8N_PUBLIC_URL", "").strip()
         hapi_public = env.get("HAPI_PUBLIC_URL", "").strip()
+        disable_pr_review = env.get("DISABLE_PR_REVIEW", "").strip().casefold() in ("1", "true", "yes")
         return cls(
             state_path=env["BRIDGE_STATE_PATH"].strip(),
             github_token_dir=env["GITHUB_TOKEN_DIR"].strip(),
@@ -437,6 +439,7 @@ class Config:
             hapi_public_url=_url(hapi_public, "HAPI_PUBLIC_URL") if hapi_public else None,
             workflow_id=workflow_id,
             max_active_events=int(max_active_raw),
+            disable_pr_review=disable_pr_review,
         )
 
 
@@ -1974,6 +1977,18 @@ def handle_webhook(config: Config, store: Store, collaborators: Collaborators, h
     if isinstance(classified, str):
         LOG.info("delivery %s not queued: %s", delivery, classified)
         return Intake(400 if classified == "malformed" else 202, classified)
+    if config.disable_pr_review and classified["kind"] == "pr_review":
+        if event == "pull_request":
+            # Keep bulgasaribot PR state tracking active while suppressing legacy haechibot reviews.
+            classified = {
+                **classified,
+                "kind": "pr_signal",
+                "issue_number": classified.get("managed_issue"),
+                "body": "Pull request state changed.",
+            }
+        else:
+            LOG.info("delivery %s not queued: pr_review_disabled", delivery)
+            return Intake(202, "pr_review_disabled")
     if classified["kind"] == "pr_signal" and classified.get("manual") and classified.get("pr_number") \
             and store.pr_state(classified["repo"], classified["pr_number"]) is None:
         # PR comments do not carry head metadata. Recover the issue mapping from GitHub,
@@ -2949,8 +2964,8 @@ class Bridge:
         change request caused ended without a change (the agent answered the findings instead of pushing), so
         the reviewer must weigh the answers on the same head. None when nothing is owed."""
         reviewer = self.reviewer_login()
-        if ev["kind"] != "pr_repair" or outcome != "no_change" or not pr_number or self.review_github is None \
-                or not reviewer:
+        if self.config.disable_pr_review or ev["kind"] != "pr_repair" or outcome != "no_change" \
+                or not pr_number or self.review_github is None or not reviewer:
             return None
         snapshot = json.loads(ev["stages"] or "{}").get("repair_snapshot") or {}
         requests = (snapshot.get("findings") or {}).get("change_requests") or []
@@ -3004,7 +3019,7 @@ class Bridge:
         nothing here; its push queues its own review. Repair streak and window limits bound the loop."""
         pr_number, head = int(pending["pr_number"]), pending["head"]
         cfg = self.registry().get(ev["repo"])
-        if cfg is None or self.review_github is None:
+        if self.config.disable_pr_review or cfg is None or self.review_github is None:
             return None
         live = self._get_pr(ev["repo"], pr_number, client=self.review_github)
         if live.get("state") != "open" or live.get("draft") or (live.get("head") or {}).get("sha") != head:
