@@ -7,13 +7,6 @@ output "flareway_e2e" {
   sensitive = true
 }
 
-output "model_gateway_tf" {
-  value = {
-    api_token = one(cloudflare_api_token.model_gateway_tf[*].value)
-  }
-  sensitive = true
-}
-
 output "secret_read_policy_json" {
   value = data.aws_iam_policy_document.secret_read.minified_json
 }
