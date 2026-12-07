@@ -4,6 +4,3 @@
 agent-platform/dist
 agent-platform/tests
 agent-platform/coverage
-issue-agent/test_*.py
-issue-agent/runner/test_*.py
-issue-agent/.dockerignore

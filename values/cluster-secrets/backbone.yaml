@@ -15,8 +15,6 @@ clusterSecretStore:
         - hermes
         - hindsight
         - immich
-        - issue-agent
-        - issue-agent-runner
         - prometheus
   aws:
     region: ap-northeast-2
