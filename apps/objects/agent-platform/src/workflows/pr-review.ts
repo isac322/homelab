@@ -24,7 +24,9 @@ export const mentionSignal = defineSignal<[MentionEvent]>('mention');
 export const closedSignal = defineSignal('closed');
 export const getReviewStateQuery = defineQuery<PrReviewWorkflowState>('getReviewState');
 
-const publishActivities = proxyActivities<Pick<HaechiActivities, 'publishReviewActivity'>>({
+const publishActivities = proxyActivities<
+  Pick<HaechiActivities, 'publishReviewActivity' | 'setReviewStatusActivity'>
+>({
   startToCloseTimeout: '2 minutes',
   retry: {
     maximumAttempts: 20,
@@ -143,13 +145,15 @@ export async function prReviewWorkflow(
         currentBaseSha = target.baseSha;
 
         state.status = 'preflight';
+        const eligiblePreviousPatchIds =
+          target.previousPatchIds ?? (state.lastVerdictEvent === 'APPROVE' ? lastPatchIds : []);
         const preflight = await preflightActivities.preflightPrActivity({
           repo: state.repo,
           prNumber: state.prNumber,
           baseSha: currentBaseSha,
           headSha: state.currentHeadSha,
           isDependabot: input.isDependabot,
-          previousPatchIds: target.previousPatchIds ?? lastPatchIds,
+          previousPatchIds: eligiblePreviousPatchIds,
           currentPatchIds: target.currentPatchIds,
         });
 
@@ -162,6 +166,27 @@ export async function prReviewWorkflow(
 
         if (!preflight.shouldReview) {
           if (preflight.skipReason === 'clean_carryover') {
+            if (!shadowMode) {
+              await publishActivities.publishReviewActivity({
+                repo: state.repo,
+                prNumber: state.prNumber,
+                headSha: state.currentHeadSha,
+                round: state.round,
+                verdict: {
+                  event: 'APPROVE',
+                  blockingFindings: [],
+                  nonBlockingFindings: [],
+                  escalateToOwner: false,
+                },
+                summary: `Clean merge/rebase carryover from ${state.lastReviewedSha?.slice(0, 8) ?? 'previous approved head'} (identical patch-ids).`,
+                reviewBody: `Clean merge/rebase carryover from previously approved commit \`${state.lastReviewedSha ?? ''}\` (verified identical \`git patch-id\`).`,
+                carryover: true,
+                idempotencyKey: `${state.repo}#${state.prNumber}@${state.currentHeadSha}:carryover-r${state.round}`,
+                shadowMode,
+              });
+              state.publishedCount += 1;
+              state.lastVerdictEvent = 'APPROVE';
+            }
             state.carryoverSkippedCount += 1;
             state.lastReviewedSha = state.currentHeadSha;
           }
@@ -169,6 +194,15 @@ export async function prReviewWorkflow(
         }
 
         state.status = 'reviewing';
+        await publishActivities
+          .setReviewStatusActivity({
+            repo: state.repo,
+            headSha: state.currentHeadSha,
+            state: 'pending',
+            description: 'Review in progress',
+            shadowMode,
+          })
+          .catch(() => undefined);
         const scope = new CancellationScope();
         activeScope = scope;
         let reviewOutput;
@@ -214,6 +248,7 @@ export async function prReviewWorkflow(
           summary: verdict.escalateToOwner
             ? `Escalating unresolved blocking findings to ${verdict.escalationMention ?? '@' + preflight.projectOwner} after round ${state.round}.`
             : reviewOutput.summary,
+          reviewBody: reviewOutput.reviewBody,
           idempotencyKey: `${state.repo}#${state.prNumber}@${state.currentHeadSha}:r${state.round}`,
           shadowMode,
           modelSummary: reviewOutput.modelSummary,

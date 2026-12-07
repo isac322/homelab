@@ -51,76 +51,9 @@ export interface PullRequestSummary {
   htmlUrl: string;
 }
 
-export interface LegacyReviewSummary {
-  id: number;
-  userLogin: string;
-  state: string;
-  submittedAt: string;
-  commitId: string;
-  bodyPreview: string;
-}
-
 export function isBotLogin(login: string): boolean {
   const lower = login.toLowerCase();
   return lower.endsWith('[bot]') || lower === 'dependabot' || lower === 'bulgasaribot' || lower === 'haechibot';
-}
-
-export const OPEN_PULLS_PAGE_SIZE = 100;
-
-export async function listOpenPullRequests(
-  repo: string,
-  token: string,
-  etag?: string,
-): Promise<{ notModified: boolean; etag?: string; pulls: PullRequestSummary[] }> {
-  const headers = githubHeaders(token);
-  if (etag) {
-    headers['If-None-Match'] = etag;
-  }
-
-  const res = await fetch(
-    `${GITHUB_API_BASE}/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=${OPEN_PULLS_PAGE_SIZE}`,
-    { headers },
-  );
-
-  if (res.status === 304) {
-    return { notModified: true, etag, pulls: [] };
-  }
-  if (!res.ok) {
-    throw new Error(`GitHub listOpenPullRequests(${repo}) failed with HTTP ${res.status}`);
-  }
-
-  const data = (await res.json()) as Array<{
-    number: number;
-    title: string;
-    state: string;
-    draft: boolean;
-    updated_at: string;
-    html_url: string;
-    user: { login: string; type?: string };
-    base: { sha: string; ref: string };
-    head: { sha: string; ref: string };
-  }>;
-
-  const newEtag = res.headers.get('etag') ?? undefined;
-  return {
-    notModified: false,
-    etag: newEtag,
-    pulls: data.map((p) => ({
-      number: p.number,
-      title: p.title,
-      state: p.state,
-      draft: Boolean(p.draft),
-      authorLogin: p.user?.login ?? 'unknown',
-      isBotAuthor: p.user?.type === 'Bot' || isBotLogin(p.user?.login ?? ''),
-      isDependabot: (p.user?.login ?? '').toLowerCase().includes('dependabot'),
-      baseSha: p.base.sha,
-      headSha: p.head.sha,
-      baseRef: p.base.ref,
-      headRef: p.head.ref,
-      updatedAt: p.updated_at,
-      htmlUrl: p.html_url,
-    })),
-  };
 }
 
 export async function getPullRequestMetadata(
@@ -164,37 +97,215 @@ export async function getPullRequestMetadata(
   };
 }
 
-export async function listLegacyHaechiReviews(
-  repo: string,
-  prNumber: number,
-  token: string,
-): Promise<LegacyReviewSummary[]> {
-  const res = await fetch(
-    `${GITHUB_API_BASE}/repos/${repo}/pulls/${prNumber}/reviews?per_page=50`,
-    { headers: githubHeaders(token) },
+export interface CommitStatusInput {
+  repo: string;
+  sha: string;
+  state: 'pending' | 'success' | 'failure' | 'error';
+  description: string;
+  targetUrl?: string;
+  context?: string;
+  token: string;
+}
+
+export async function setReviewCommitStatus(
+  input: CommitStatusInput,
+): Promise<{ context: string; state: string; created: boolean }> {
+  const context = input.context ?? 'issue-agent/review';
+  const want = {
+    state: input.state,
+    target_url: input.targetUrl ?? null,
+    description: input.description.slice(0, 140),
+    context,
+  };
+
+  const listRes = await fetch(
+    `${GITHUB_API_BASE}/repos/${input.repo}/commits/${input.sha}/statuses?per_page=100`,
+    { headers: githubHeaders(input.token) },
   );
-  if (!res.ok) {
-    return [];
+  if (listRes.ok) {
+    const statuses = (await listRes.json()) as Array<{
+      context?: string;
+      state?: string;
+      target_url?: string | null;
+      description?: string;
+    }>;
+    const latest = statuses.find((s) => s.context === context);
+    if (
+      latest &&
+      latest.state === want.state &&
+      (latest.target_url ?? null) === want.target_url &&
+      (latest.description ?? '') === want.description
+    ) {
+      return { context, state: want.state, created: false };
+    }
   }
-  const reviews = (await res.json()) as Array<{
+
+  const postRes = await fetch(
+    `${GITHUB_API_BASE}/repos/${input.repo}/statuses/${input.sha}`,
+    {
+      method: 'POST',
+      headers: {
+        ...githubHeaders(input.token),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(want),
+    },
+  );
+  if (!postRes.ok) {
+    const text = await postRes.text().catch(() => '');
+    throw new Error(
+      `GitHub setReviewCommitStatus(${input.repo}@${input.sha.slice(0, 8)}) HTTP ${postRes.status}: ${text.slice(0, 300)}`,
+    );
+  }
+  return { context, state: want.state, created: true };
+}
+
+export interface PullRequestInlineCommentInput {
+  path: string;
+  line: number;
+  body: string;
+}
+
+export interface SubmitPullRequestReviewInput {
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+  body: string;
+  comments: PullRequestInlineCommentInput[];
+  idempotencyKey: string;
+  token: string;
+  botLogin?: string;
+}
+
+export interface SubmitPullRequestReviewResult {
+  reviewId: string;
+  htmlUrl?: string;
+  eventSubmitted: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+  created: boolean;
+  stale: boolean;
+  status: string;
+}
+
+function formatFoldedCommentsSection(comments: PullRequestInlineCommentInput[]): string {
+  if (comments.length === 0) return '';
+  const items = comments.map((c) => `- **\`${c.path}:${c.line}\`**\n  ${c.body}`);
+  return `\n\n### Findings\n\n${items.join('\n\n')}`;
+}
+
+export async function submitPullRequestReview(
+  input: SubmitPullRequestReviewInput,
+): Promise<SubmitPullRequestReviewResult> {
+  const botLogin = (input.botLogin ?? 'haechibot[bot]').toLowerCase();
+  const marker = `<!-- agent-platform:review:${input.idempotencyKey} -->`;
+
+  const pr = await getPullRequestMetadata(input.repo, input.prNumber, input.token);
+  if (pr.state !== 'open') {
+    return {
+      reviewId: 'skipped-closed',
+      eventSubmitted: 'COMMENT',
+      created: false,
+      stale: false,
+      status: 'skipped:closed',
+    };
+  }
+
+  const stale = pr.headSha !== input.headSha;
+  const reviewsRes = await fetch(
+    `${GITHUB_API_BASE}/repos/${input.repo}/pulls/${input.prNumber}/reviews?per_page=100`,
+    { headers: githubHeaders(input.token) },
+  );
+  if (!reviewsRes.ok) {
+    throw new Error(`GitHub listPullReviews(${input.repo}#${input.prNumber}) HTTP ${reviewsRes.status}`);
+  }
+  const existingReviews = (await reviewsRes.json()) as Array<{
     id: number;
-    state: string;
-    submitted_at?: string;
-    commit_id?: string;
+    state?: string;
+    html_url?: string;
     body?: string;
     user?: { login?: string };
   }>;
 
-  return reviews
-    .filter((r) => (r.user?.login ?? '').toLowerCase().includes('haechi'))
-    .map((r) => ({
-      id: r.id,
-      userLogin: r.user?.login ?? 'haechibot[bot]',
-      state: r.state,
-      submittedAt: r.submitted_at ?? '',
-      commitId: r.commit_id ?? '',
-      bodyPreview: (r.body ?? '').slice(0, 400),
-    }));
+  const existing = existingReviews.find(
+    (r) =>
+      r.state !== 'PENDING' &&
+      (r.user?.login ?? '').toLowerCase() === botLogin &&
+      (r.body ?? '').includes(marker),
+  );
+  if (existing) {
+    const mappedState =
+      existing.state === 'APPROVED'
+        ? 'APPROVE'
+        : existing.state === 'CHANGES_REQUESTED'
+          ? 'REQUEST_CHANGES'
+          : 'COMMENT';
+    return {
+      reviewId: String(existing.id),
+      htmlUrl: existing.html_url,
+      eventSubmitted: mappedState,
+      created: false,
+      stale,
+      status: `reused:${mappedState}`,
+    };
+  }
+
+  let event = input.event;
+  let body = input.body.trim();
+  if (event !== 'COMMENT' && pr.authorLogin.toLowerCase() === botLogin) {
+    const verb = event === 'APPROVE' ? 'approve' : 'request changes on';
+    body = `**Verdict: ${event}** — GitHub does not let the app ${verb} its own pull request, so this verdict is submitted as a comment review.\n\n${body}`;
+    event = 'COMMENT';
+  }
+  if (stale) {
+    body = `**Stale review** — this covers \`${input.headSha.slice(0, 12)}\`, but the pull request head has since moved to \`${pr.headSha.slice(0, 12)}\`.\n\n${body}`;
+  }
+
+  const withMarker = `${body}\n\n${marker}`;
+  const postReview = async (
+    reviewBody: string,
+    inlineComments: PullRequestInlineCommentInput[],
+  ): Promise<Response> =>
+    fetch(`${GITHUB_API_BASE}/repos/${input.repo}/pulls/${input.prNumber}/reviews`, {
+      method: 'POST',
+      headers: {
+        ...githubHeaders(input.token),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        commit_id: input.headSha,
+        event,
+        body: reviewBody,
+        comments: inlineComments.map((c) => ({
+          path: c.path,
+          line: c.line,
+          side: 'RIGHT',
+          body: c.body,
+        })),
+      }),
+    });
+
+  let res = await postReview(withMarker, input.comments);
+  if (res.status === 422 && input.comments.length > 0) {
+    // Line/path outside diff hunk (or commit rewritten); fold findings into review body cleanly.
+    const foldedBody = `${body}${formatFoldedCommentsSection(input.comments)}\n\n${marker}`;
+    res = await postReview(foldedBody, []);
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `GitHub submitPullRequestReview(${input.repo}#${input.prNumber}) HTTP ${res.status}: ${errText.slice(0, 400)}`,
+    );
+  }
+
+  const created = (await res.json()) as { id: number; html_url?: string };
+  return {
+    reviewId: String(created.id),
+    htmlUrl: created.html_url,
+    eventSubmitted: event,
+    created: true,
+    stale,
+    status: `published:${event}`,
+  };
 }
 
 const repoMutexes = new Map<string, Promise<void>>();

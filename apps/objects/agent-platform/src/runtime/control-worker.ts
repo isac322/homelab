@@ -4,7 +4,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import type { BulgasariActivities, HaechiActivities } from '../activities/index.js';
-import { listLegacyHaechiReviews, readTokenFromFile } from './github.js';
+import {
+  readTokenFromFile,
+  setReviewCommitStatus,
+  submitPullRequestReview,
+  type PullRequestInlineCommentInput,
+} from './github.js';
 import { createS3JsonStore, loadS3ConfigFromEnv, type JsonObjectStore } from './s3.js';
 
 export interface ShadowReport {
@@ -87,77 +92,196 @@ async function connectWithRetry(address: string): Promise<NativeConnection> {
   }
 }
 
+function formatLiveReviewPayload(input: {
+  round: number;
+  summary: string;
+  reviewBody?: string;
+  carryover?: boolean;
+  modelSummary?: string;
+  verdict: {
+    event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+    escalateToOwner: boolean;
+    escalationMention?: string;
+    blockingFindings: Array<{
+      displayTitle: string;
+      finding: { severity: string; path: string; line: number; evidence: string; suggestion: string };
+    }>;
+    nonBlockingFindings: Array<{
+      displayTitle: string;
+      finding: { severity: string; path: string; line: number; evidence: string; suggestion: string };
+    }>;
+  };
+}): { body: string; comments: PullRequestInlineCommentInput[] } {
+  const parts: string[] = [];
+  if (input.verdict.escalateToOwner && input.verdict.escalationMention) {
+    parts.push(
+      `${input.verdict.escalationMention} — unresolved blocking findings remain after Round ${input.round}.`,
+    );
+  }
+  const narrative = (input.reviewBody?.trim() || input.summary.trim()).trim();
+  if (narrative) {
+    parts.push(narrative);
+  }
+
+  const comments: PullRequestInlineCommentInput[] = [];
+  for (const item of input.verdict.blockingFindings) {
+    comments.push({
+      path: item.finding.path,
+      line: item.finding.line,
+      body: `**[${item.finding.severity}] ${item.displayTitle}**\n\n${item.finding.evidence}\n\n**Suggestion:** ${item.finding.suggestion}`,
+    });
+  }
+  for (const item of input.verdict.nonBlockingFindings) {
+    comments.push({
+      path: item.finding.path,
+      line: item.finding.line,
+      body: `**[${item.finding.severity} / non-blocking] ${item.displayTitle}**\n\n${item.finding.evidence}\n\n**Suggestion:** ${item.finding.suggestion}`,
+    });
+  }
+
+  const footer = input.carryover
+    ? `_Reviewed by haechibot (clean merge/rebase carryover) · Round ${input.round}_`
+    : `_Reviewed by haechibot (${input.modelSummary ?? 'codex'}) · Round ${input.round}_`;
+  parts.push(footer);
+
+  return { body: parts.join('\n\n'), comments };
+}
+
 export function createControlActivities(options: {
   store: JsonObjectStore | null;
   shadowMode: boolean;
   githubTokenFile?: string;
-}): Pick<HaechiActivities, 'publishReviewActivity'> &
+}): Pick<HaechiActivities, 'publishReviewActivity' | 'setReviewStatusActivity'> &
   Pick<BulgasariActivities, 'publishPullRequestActivity' | 'notifyOwnerActivity'> {
   return {
+    async setReviewStatusActivity(input) {
+      const effectiveShadow = input.shadowMode ?? options.shadowMode;
+      if (effectiveShadow) {
+        return;
+      }
+      const token = await readTokenFromFile(options.githubTokenFile);
+      await setReviewCommitStatus({
+        repo: input.repo,
+        sha: input.headSha,
+        state: input.state,
+        description: input.description,
+        targetUrl: input.targetUrl,
+        token,
+      });
+    },
+
     async publishReviewActivity(input) {
       const effectiveShadow = input.shadowMode ?? options.shadowMode;
-      if (!effectiveShadow) {
-        // Hard safety fence in Phase 1 Shadow rollout: never allow non-shadow GitHub writes unless explicitly enabled later.
-        throw new Error('Non-shadow GitHub publishing is disabled until Shadow cutover gate (D7) passes.');
+      if (effectiveShadow) {
+        const report: ShadowReport = {
+          id: input.idempotencyKey,
+          recordedAt: new Date().toISOString(),
+          repo: input.repo,
+          prNumber: input.prNumber,
+          headSha: input.headSha,
+          round: input.round,
+          shadowMode: true,
+          verdictEvent: input.verdict.event,
+          escalateToOwner: input.verdict.escalateToOwner,
+          escalationMention: input.verdict.escalationMention,
+          modelSummary: input.modelSummary ?? 'gpt-6.2-sol',
+          summary: input.summary,
+          blockingCount: input.verdict.blockingFindings.length,
+          nonBlockingCount: input.verdict.nonBlockingFindings.length,
+          blockingFindings: input.verdict.blockingFindings.map((f) => ({
+            severity: f.finding.severity,
+            lens: f.finding.lens,
+            path: f.finding.path,
+            line: f.finding.line,
+            title: f.displayTitle,
+            evidence: f.finding.evidence,
+            suggestion: f.finding.suggestion,
+          })),
+          nonBlockingFindings: input.verdict.nonBlockingFindings.map((f) => ({
+            severity: f.finding.severity,
+            lens: f.finding.lens,
+            path: f.finding.path,
+            line: f.finding.line,
+            displayTitle: f.displayTitle,
+            evidence: f.finding.evidence,
+          })),
+          legacyHaechiReviews: [],
+        };
+
+        let shadowReportUri = `memory://${input.repo}/pr-${input.prNumber}/${input.headSha}-r${input.round}.json`;
+        if (options.store) {
+          const key = `shadow-reports/${input.repo}/pr-${input.prNumber}/${input.headSha.slice(0, 12)}-r${input.round}.json`;
+          shadowReportUri = await options.store.putJson(key, report);
+        }
+
+        console.log(
+          `[control-worker] shadow report recorded: ${shadowReportUri} verdict=${report.verdictEvent} blocking=${report.blockingCount} nonBlocking=${report.nonBlockingCount}`,
+        );
+
+        return {
+          reviewId: `shadow-${input.idempotencyKey}`,
+          status: `shadow-recorded:${report.verdictEvent}`,
+          shadowReportUri,
+        };
       }
 
-      let legacyReviews: ShadowReport['legacyHaechiReviews'] = [];
-      try {
-        const token = await readTokenFromFile(options.githubTokenFile);
-        legacyReviews = await listLegacyHaechiReviews(input.repo, input.prNumber, token);
-      } catch (err) {
-        console.warn(`[control-worker] read-only legacy review lookup skipped: ${(err as Error).message}`);
-      }
-
-      const report: ShadowReport = {
-        id: input.idempotencyKey,
-        recordedAt: new Date().toISOString(),
+      const token = await readTokenFromFile(options.githubTokenFile);
+      const { body, comments } = formatLiveReviewPayload(input);
+      const submitted = await submitPullRequestReview({
         repo: input.repo,
         prNumber: input.prNumber,
         headSha: input.headSha,
-        round: input.round,
-        shadowMode: true,
-        verdictEvent: input.verdict.event,
-        escalateToOwner: input.verdict.escalateToOwner,
-        escalationMention: input.verdict.escalationMention,
-        modelSummary: input.modelSummary ?? 'gpt-6.2-sol',
-        summary: input.summary,
-        blockingCount: input.verdict.blockingFindings.length,
-        nonBlockingCount: input.verdict.nonBlockingFindings.length,
-        blockingFindings: input.verdict.blockingFindings.map((f) => ({
-          severity: f.finding.severity,
-          lens: f.finding.lens,
-          path: f.finding.path,
-          line: f.finding.line,
-          title: f.displayTitle,
-          evidence: f.finding.evidence,
-          suggestion: f.finding.suggestion,
-        })),
-        nonBlockingFindings: input.verdict.nonBlockingFindings.map((f) => ({
-          severity: f.finding.severity,
-          lens: f.finding.lens,
-          path: f.finding.path,
-          line: f.finding.line,
-          displayTitle: f.displayTitle,
-          evidence: f.finding.evidence,
-        })),
-        legacyHaechiReviews: legacyReviews,
-      };
+        event: input.verdict.event,
+        body,
+        comments,
+        idempotencyKey: input.idempotencyKey,
+        token,
+      });
 
-      let shadowReportUri = `memory://${input.repo}/pr-${input.prNumber}/${input.headSha}-r${input.round}.json`;
+      if (!submitted.stale && submitted.status !== 'skipped:closed') {
+        const statusState = submitted.eventSubmitted === 'APPROVE' ? 'success' : 'failure';
+        const statusDesc =
+          submitted.eventSubmitted === 'APPROVE'
+            ? 'Approved by haechibot[bot]'
+            : submitted.eventSubmitted === 'REQUEST_CHANGES'
+              ? 'Changes requested'
+              : 'Not approved';
+        await setReviewCommitStatus({
+          repo: input.repo,
+          sha: input.headSha,
+          state: statusState,
+          description: statusDesc,
+          targetUrl: submitted.htmlUrl,
+          token,
+        });
+      }
+
       if (options.store) {
-        const key = `shadow-reports/${input.repo}/pr-${input.prNumber}/${input.headSha.slice(0, 12)}-r${input.round}.json`;
-        shadowReportUri = await options.store.putJson(key, report);
+        const auditKey = `published-reviews/${input.repo}/pr-${input.prNumber}/${input.headSha.slice(0, 12)}-r${input.round}.json`;
+        await options.store
+          .putJson(auditKey, {
+            recordedAt: new Date().toISOString(),
+            ...submitted,
+            repo: input.repo,
+            prNumber: input.prNumber,
+            headSha: input.headSha,
+            round: input.round,
+            modelSummary: input.modelSummary ?? 'codex',
+            blockingCount: input.verdict.blockingFindings.length,
+            nonBlockingCount: input.verdict.nonBlockingFindings.length,
+          })
+          .catch((err) => {
+            console.warn(`[control-worker] audit upload skipped: ${(err as Error).message}`);
+          });
       }
 
       console.log(
-        `[control-worker] shadow report recorded: ${shadowReportUri} verdict=${report.verdictEvent} blocking=${report.blockingCount} nonBlocking=${report.nonBlockingCount}`,
+        `[control-worker] live review ${submitted.status} on ${input.repo}#${input.prNumber}@${input.headSha.slice(0, 8)} id=${submitted.reviewId} stale=${submitted.stale}`,
       );
 
       return {
-        reviewId: `shadow-${input.idempotencyKey}`,
-        status: `shadow-recorded:${report.verdictEvent}`,
-        shadowReportUri,
+        reviewId: submitted.reviewId,
+        status: submitted.status,
       };
     },
 
@@ -190,7 +314,7 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   const temporalAddress = process.env.TEMPORAL_ADDRESS ?? 'temporal.agent-control.svc:7233';
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
   const taskQueue = process.env.CONTROL_TASK_QUEUE ?? 'agent-control';
-  const shadowMode = (process.env.SHADOW_MODE ?? 'true').toLowerCase() !== 'false';
+  const shadowMode = (process.env.SHADOW_MODE ?? 'false').toLowerCase() === 'true';
   const healthPort = Number.parseInt(process.env.HEALTH_PORT ?? '8084', 10);
 
   let store: JsonObjectStore | null = null;
@@ -219,7 +343,7 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   const activities = createControlActivities({
     store,
     shadowMode,
-    githubTokenFile: process.env.GITHUB_TOKEN_FILE,
+    githubTokenFile: process.env.GITHUB_WRITE_TOKEN_FILE ?? process.env.GITHUB_TOKEN_FILE,
   });
 
   const worker = await Worker.create({

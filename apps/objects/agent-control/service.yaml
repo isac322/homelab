@@ -39,16 +39,3 @@ spec:
     - name: http
       port: 8080
       targetPort: http
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: agent-gateway
-spec:
-  selector:
-    app.kubernetes.io/name: agent-gateway
-    app.kubernetes.io/component: gateway
-  ports:
-    - name: http
-      port: 8080
-      targetPort: http

@@ -268,7 +268,7 @@ export async function startWebhookServerFromEnv(): Promise<void> {
   }
 
   const port = Number.parseInt(process.env.WEBHOOK_PORT ?? '8080', 10);
-  const shadowMode = (process.env.SHADOW_MODE ?? 'true').toLowerCase() !== 'false';
+  const shadowMode = (process.env.SHADOW_MODE ?? 'false').toLowerCase() === 'true';
   const temporalAddress = process.env.TEMPORAL_ADDRESS ?? 'temporal.agent-control.svc:7233';
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
   const controlTaskQueue = process.env.CONTROL_TASK_QUEUE ?? 'agent-control';

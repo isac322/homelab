@@ -49,22 +49,6 @@ spec:
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: agent-gateway-ingress
-spec:
-  endpointSelector:
-    matchLabels:
-      app.kubernetes.io/name: agent-gateway
-  ingress:
-    - fromEntities:
-        - ingress
-      toPorts:
-        - ports:
-            - port: "8080"
-              protocol: TCP
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
   name: temporal-ui-ingress
 spec:
   endpointSelector:

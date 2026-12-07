@@ -26,6 +26,15 @@ export interface HaechiActivities {
   publishReviewActivity(
     input: PublishReviewInput,
   ): Promise<{ reviewId: string; status: string; shadowReportUri?: string }>;
+
+  setReviewStatusActivity(input: {
+    repo: string;
+    headSha: string;
+    state: 'pending' | 'success' | 'failure' | 'error';
+    description: string;
+    targetUrl?: string;
+    shadowMode?: boolean;
+  }): Promise<void>;
 }
 
 export interface BulgasariActivities {

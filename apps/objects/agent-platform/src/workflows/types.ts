@@ -88,6 +88,7 @@ export interface CodexReviewActivityInput {
 export interface CodexReviewActivityOutput {
   verdict: EvaluatedReviewVerdict;
   summary: string;
+  reviewBody?: string;
   modelSummary: string;
 }
 
@@ -142,6 +143,8 @@ export interface PublishReviewInput {
   round: number;
   verdict: EvaluatedReviewVerdict;
   summary: string;
+  reviewBody?: string;
+  carryover?: boolean;
   idempotencyKey: string;
   shadowMode?: boolean;
   modelSummary?: string;

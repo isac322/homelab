@@ -37,6 +37,8 @@ afterAll(async () => {
 describe('Temporal Entity Workflows', () => {
   it('prReviewWorkflow cancels active lenses on synchronize, handles clean carryover, and retries 502 publish', async () => {
     let publishCalls = 0;
+    let carryoverPublishSeen = false;
+    const statusStates: string[] = [];
     let resolveSha1Started!: () => void;
     const sha1Started = new Promise<void>((res) => {
       resolveSha1Started = res;
@@ -107,10 +109,16 @@ describe('Temporal Entity Workflows', () => {
       },
       async publishReviewActivity(input) {
         publishCalls += 1;
+        if (input.carryover) {
+          carryoverPublishSeen = true;
+        }
         if (publishCalls === 1) {
           throw new Error('HTTP 502 Bad Gateway from GitHub GraphQL');
         }
         return { reviewId: input.idempotencyKey, status: 'published' };
+      },
+      async setReviewStatusActivity(input) {
+        statusStates.push(input.state);
       },
     };
 
@@ -170,7 +178,9 @@ describe('Temporal Entity Workflows', () => {
       state = await handle.query(getReviewStateQuery);
       expect(state.carryoverSkippedCount).toBe(1);
       expect(state.lastReviewedSha).toBe('sha-3-rebased');
-      expect(state.publishedCount).toBe(1);
+      expect(state.publishedCount).toBe(2);
+      expect(carryoverPublishSeen).toBe(true);
+      expect(statusStates).toContain('pending');
 
       await handle.signal(prClosedSignal);
       const finalState = await handle.result();
@@ -224,6 +234,9 @@ describe('Temporal Entity Workflows', () => {
       },
       async publishReviewActivity(input) {
         return { reviewId: input.idempotencyKey, status: 'shadow-recorded:APPROVE' };
+      },
+      async setReviewStatusActivity() {
+        return;
       },
     };
 

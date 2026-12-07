@@ -1,4 +1,3 @@
-import { startAgentGatewayFromEnv } from './agent-gateway.js';
 import { startControlWorkerFromEnv } from './control-worker.js';
 import { startHaechiWorkerFromEnv } from './haechi-worker.js';
 import { startWebhookServerFromEnv } from './webhook-server.js';
@@ -6,9 +5,6 @@ import { startWebhookServerFromEnv } from './webhook-server.js';
 async function main(): Promise<void> {
   const role = process.env.AGENT_ROLE;
   switch (role) {
-    case 'agent-gateway':
-      await startAgentGatewayFromEnv();
-      break;
     case 'agent-webhook':
       await startWebhookServerFromEnv();
       break;
@@ -20,7 +16,7 @@ async function main(): Promise<void> {
       break;
     default:
       throw new Error(
-        `Unknown or unset AGENT_ROLE="${role ?? ''}". Expected one of: agent-gateway, agent-webhook, control-worker, haechi-worker.`,
+        `Unknown or unset AGENT_ROLE="${role ?? ''}". Expected one of: agent-webhook, control-worker, haechi-worker.`,
       );
   }
 }

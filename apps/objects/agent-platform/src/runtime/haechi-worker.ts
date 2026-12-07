@@ -191,6 +191,7 @@ export function createSandboxHaechiActivities(options: {
         return {
           verdict,
           summary: codexOutput.summary,
+          reviewBody: codexOutput.reviewBody,
           modelSummary: `codex (gpt-6.2-sol ${reviewTier}/${reasoningEffort}${enableCodeGraph ? ' +codegraph' : ''})`,
         };
       } finally {
