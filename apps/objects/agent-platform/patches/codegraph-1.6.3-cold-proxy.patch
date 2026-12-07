@@ -1,0 +1,49 @@
+diff --git a/lib/dist/mcp/index.js b/lib/dist/mcp/index.js
+index c144f2e..bc2467a 100644
+--- a/lib/dist/mcp/index.js
++++ b/lib/dist/mcp/index.js
+@@ -43,6 +43,7 @@ const fs = __importStar(require("fs"));
+ const path = __importStar(require("path"));
+ const child_process_1 = require("child_process");
+ const directory_1 = require("../directory");
++const worktree_1 = require("../sync/worktree");
+ const transport_1 = require("./transport");
+ const engine_1 = require("./engine");
+ const session_1 = require("./session");
+@@ -281,9 +282,17 @@ class MCPServer {
+         if (daemonOptOutSet()) {
+             return this.startDirect('CODEGRAPH_NO_DAEMON set');
+         }
+-        const root = resolveDaemonRoot(this.projectPath);
++        const indexedRoot = resolveDaemonRoot(this.projectPath);
++        const coldWorktreeRoot = indexedRoot
++            ? null
++            : (0, worktree_1.gitWorktreeRoot)(this.projectPath ?? process.cwd());
++        const safeColdRoot = coldWorktreeRoot && !(0, directory_1.unsafeIndexRootReason)(coldWorktreeRoot)
++            ? coldWorktreeRoot
++            : null;
++        const root = indexedRoot ?? safeColdRoot;
+         if (!root) {
+-            return this.startDirect('no .codegraph/ root found');
++            // Without an index or a safe Git worktree, retain direct/unavailable mode.
++            return this.startDirect('no .codegraph/ root or safe Git worktree found');
+         }
+         try {
+             this.mode = 'proxy';
+diff --git a/lib/dist/mcp/proxy.js b/lib/dist/mcp/proxy.js
+index 78ec892..22b8109 100644
+--- a/lib/dist/mcp/proxy.js
++++ b/lib/dist/mcp/proxy.js
+@@ -330,7 +330,11 @@ async function runLocalHandshakeProxy(deps) {
+                         version: typeof initParams.clientInfo.version === 'string' ? initParams.clientInfo.version : undefined,
+                     };
+                 }
+-                writeClient({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: session_1.PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: session_1.SERVER_INFO, instructions: (0, session_1.initializeInstructions)(server_instructions_1.SERVER_INSTRUCTIONS) } });
++                const indexed = Boolean((0, directory_1.resolveServerRoot)(deps.root).root);
++                const instructions = indexed
++                    ? server_instructions_1.SERVER_INSTRUCTIONS
++                    : server_instructions_1.SERVER_INSTRUCTIONS_NO_ROOT_INDEX;
++                writeClient({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: session_1.PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: session_1.SERVER_INFO, instructions: (0, session_1.initializeInstructions)(instructions) } });
+                 routeToDaemon(line);
+             }
+             else if (msg.method === 'tools/list') {

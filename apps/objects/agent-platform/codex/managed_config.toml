@@ -2,7 +2,6 @@
 # Highest precedence across all layers (session flags, project .codex/, user config).
 
 model_context_window = 872000
-service_tier = "fast"
 
 [agents]
 default_subagent_reasoning_effort = "medium"

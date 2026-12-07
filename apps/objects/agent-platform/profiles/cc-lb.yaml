@@ -1,2 +1,6 @@
 repo: isac322/cc-lb
 projectOwner: isac322
+visualPaths:
+  - crates/cc-lb-admin/web/index.html
+  - crates/cc-lb-admin/web/public/**
+  - crates/cc-lb-admin/web/src/**

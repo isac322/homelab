@@ -1,0 +1,261 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BULGASARI_BOT_LOGIN,
+  LABEL_CATALOG,
+  NEEDS_ATTENTION_LABEL,
+  appendMissingQuestions,
+  buildManualPrSignal,
+  getEvictedLabelsForAdd,
+  isMergeRequested,
+  isProviderTransientError,
+  isPureMergeRequest,
+  validateAndNormalizeImplementResult,
+  validateAndNormalizeTriageResult,
+  validateLabelChange,
+} from '../src/bulgasari/contracts.js';
+import {
+  createEmptyRepairStreaks,
+  parseIssueNumberFromManagedBranch,
+  planAutoRepair,
+  type PrFindingsSnapshot,
+} from '../src/bulgasari/workflow-utils.js';
+import { buildJanitorPruneRequest } from '../src/runtime/bulgasari-worker.js';
+import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
+
+describe('Bulgasaribot Contracts & Decision Logic', () => {
+  it('enforces LABEL_CATALOG allowlist, exclusive groups, and bridge-only needs-attention', () => {
+    expect(validateLabelChange(['repro:reproduced', 'bug'], [])).toBeNull();
+    expect(validateLabelChange(['unknown-label'], [])).toContain('not in catalog');
+    expect(validateLabelChange(['repro:reproduced', 'repro:blocked'], [])).toContain('same exclusive group');
+    expect(validateLabelChange([NEEDS_ATTENTION_LABEL], [])).toContain('control-plane only');
+    expect(validateLabelChange([NEEDS_ATTENTION_LABEL], [], { managed: true })).toBeNull();
+
+    const current = new Set(['repro:not-reproduced', 'triage:needs-structural-change', 'bug']);
+    expect(
+      getEvictedLabelsForAdd(['repro:reproduced', 'triage:fix-direction-decided'], [], current).sort(),
+    ).toEqual(['repro:not-reproduced', 'triage:needs-structural-change']);
+    expect(Object.keys(LABEL_CATALOG)).toHaveLength(12);
+  });
+
+  it('validates TriageResult cross-field invariants, ## Questions auto-append, and private security_advisory lock', () => {
+    const withQ = appendMissingQuestions('Analysis complete.', ['Which kernel version?']);
+    expect(withQ).toContain('## Questions\n\n1. Which kernel version?');
+
+    const secOk = validateAndNormalizeTriageResult({
+      status: 'triaged',
+      verdict: 'CONFIRMED_CURRENT',
+      fault_domain: 'product',
+      duplicate_of: null,
+      labels: { add: [], remove: [] },
+      comment: null,
+      next_action: 'none',
+      implementation_brief: null,
+      questions: [],
+      summary: 'Private advisory prepared.',
+      blockers: [],
+      security_advisory: {
+        summary: 'Token leak',
+        description: 'Reproduction inside private advisory',
+        severity: 'high',
+        cwe_ids: ['CWE-200'],
+        vulnerabilities: [
+          { ecosystem: 'go', package: 'homelab', vulnerable_version_range: '<1.2.0', patched_versions: null },
+        ],
+      },
+    });
+    expect(secOk.security_advisory?.severity).toBe('high');
+
+    expect(() =>
+      validateAndNormalizeTriageResult({
+        status: 'triaged',
+        verdict: 'CONFIRMED_CURRENT',
+        fault_domain: 'product',
+        duplicate_of: null,
+        labels: { add: ['bug'], remove: [] },
+        comment: 'Public leak!',
+        next_action: 'none',
+        implementation_brief: null,
+        questions: [],
+        summary: 'bad',
+        blockers: [],
+        security_advisory: {
+          summary: 'Leak',
+          description: 'desc',
+          severity: 'high',
+          cwe_ids: [],
+          vulnerabilities: [
+            { ecosystem: 'other', package: 'x', vulnerable_version_range: null, patched_versions: null },
+          ],
+        },
+      }),
+    ).toThrow(/security_advisory requires/);
+  });
+
+  it('validates ImplementResult Fixes #N, exit-0 local_checks, and relative visual manifest', () => {
+    const valid = validateAndNormalizeImplementResult(
+      {
+        status: 'ready',
+        pr: { title: 'fix: guard edge case', body: 'Fixes #42\n\nAll tests pass.' },
+        issue_comment: null,
+        questions: [],
+        summary: 'Ready',
+        blockers: [],
+        local_checks: [{ command: 'cargo test', exit_code: 0 }],
+        visual_evidence_manifest: 'artifacts/visual-manifest.json',
+      },
+      42,
+    );
+    expect(valid.visual_evidence_manifest).toBe('artifacts/visual-manifest.json');
+
+    expect(() =>
+      validateAndNormalizeImplementResult(
+        {
+          status: 'ready',
+          pr: { title: 'fix', body: 'Fixes #99' },
+          issue_comment: null,
+          questions: [],
+          summary: 's',
+          blockers: [],
+          local_checks: [{ command: 'cargo test', exit_code: 0 }],
+          visual_evidence_manifest: null,
+        },
+        42,
+      ),
+    ).toThrow(/Fixes #42/);
+
+    expect(() =>
+      validateAndNormalizeImplementResult(
+        {
+          status: 'ready',
+          pr: { title: 'fix', body: 'Fixes #42' },
+          issue_comment: null,
+          questions: [],
+          summary: 's',
+          blockers: [],
+          local_checks: [{ command: 'cargo test', exit_code: 1 }],
+          visual_evidence_manifest: null,
+        },
+        42,
+      ),
+    ).toThrow(/exit 0/);
+
+    expect(() =>
+      validateAndNormalizeImplementResult(
+        {
+          status: 'ready',
+          pr: { title: 'fix', body: 'Fixes #42' },
+          issue_comment: null,
+          questions: [],
+          summary: 's',
+          blockers: [],
+          local_checks: [{ command: 'cargo test', exit_code: 0 }],
+          visual_evidence_manifest: '../escape.json',
+        },
+        42,
+      ),
+    ).toThrow(/confined/);
+  });
+
+  it('parses bilingual merge commands, cancel commands, and dual branch prefixes', () => {
+    expect(parseIssueNumberFromManagedBranch('hapi-issue-135')).toBe(135);
+    expect(parseIssueNumberFromManagedBranch('bulgasaribot/issue-42')).toBe(42);
+    expect(parseIssueNumberFromManagedBranch('feature/other')).toBeNull();
+
+    expect(isMergeRequested('@bulgasaribot 머지해줘', BULGASARI_BOT_LOGIN)).toBe(true);
+    expect(isPureMergeRequest('@bulgasaribot 머지해줘', BULGASARI_BOT_LOGIN)).toBe(true);
+    expect(isMergeRequested('@bulgasaribot please merge when ready', BULGASARI_BOT_LOGIN)).toBe(true);
+    expect(isPureMergeRequest('@bulgasaribot please merge when ready', BULGASARI_BOT_LOGIN)).toBe(true);
+    expect(isPureMergeRequest('@bulgasaribot fix lint and merge', BULGASARI_BOT_LOGIN)).toBe(false);
+    expect(isMergeRequested('@bulgasaribot should we merge?', BULGASARI_BOT_LOGIN)).toBe(false);
+    expect(
+      buildManualPrSignal({
+        id: 1,
+        author: 'isac322',
+        actorTrusted: true,
+        body: '@bulgasaribot 머지 하지 마',
+        kind: 'issue_comment',
+        allowMergeControl: true,
+      }).cancelMerge,
+    ).toBe(true);
+  });
+
+  it('enforces 3-layer repair loop-breaker without letting passing checks clear review streak', () => {
+    let streaks = createEmptyRepairStreaks();
+    const reviewFindings: PrFindingsSnapshot = {
+      behind: false,
+      conflicts: false,
+      failedChecks: [],
+      changeRequests: [{ author: 'haechibot[bot]', reviewId: 1, commitId: 'h1', body: 'bug' }],
+      reviewThreads: [],
+    };
+    const bothFindings: PrFindingsSnapshot = {
+      ...reviewFindings,
+      failedChecks: [{ name: 'ci/test', conclusionOrState: 'FAILURE' }],
+    };
+
+    // 1st repair: review+checks fail
+    const r1 = planAutoRepair(streaks, bothFindings, false, 1_000_000);
+    expect(r1.kind).toBe('queue');
+    if (r1.kind !== 'queue') throw new Error('expected queue');
+    streaks = r1.streaks;
+    expect(streaks.review).toBe(1);
+    expect(streaks.checks).toBe(1);
+
+    // 2nd repair: checks pass, only review fails -> checks resets to 0, review increments to 2!
+    const r2 = planAutoRepair(streaks, reviewFindings, false, 1_060_000);
+    expect(r2.kind).toBe('queue');
+    if (r2.kind !== 'queue') throw new Error('expected queue');
+    streaks = r2.streaks;
+    expect(streaks.checks).toBe(0);
+    expect(streaks.review).toBe(2);
+
+    // 3rd repair hits MAX=3
+    const r3 = planAutoRepair(streaks, reviewFindings, false, 1_120_000);
+    expect(r3.kind).toBe('queue');
+    if (r3.kind !== 'queue') throw new Error('expected queue');
+    streaks = r3.streaks;
+    expect(streaks.review).toBe(3);
+
+    // 4th triggers cooling stage 1 (1h) even before stopping
+    const r4 = planAutoRepair(streaks, reviewFindings, false, 1_180_000);
+    expect(r4.kind).toBe('start_cooling');
+  });
+
+  it('detects provider transient errors accurately while keeping content_filter non-retryable', () => {
+    expect(isProviderTransientError('Codex turn failed: exceeded retry limit, last status: 429')).toBe(
+      true,
+    );
+    expect(isProviderTransientError('Codex stream error: stream disconnected before completion: EOF')).toBe(
+      true,
+    );
+    expect(
+      isProviderTransientError(
+        'Codex stream error: stream disconnected before completion: Incomplete response returned, reason: content_filter',
+      ),
+    ).toBe(false);
+  });
+
+  it('enforces staging S3 scope, visual artifact path confinement, and strict janitor prune-request schema', () => {
+    expect(() =>
+      assertScopedStagingKey('staging/isac322/cc-lb/issue-12/run-1/changes.bundle', 'isac322/cc-lb', 12, '/changes.bundle'),
+    ).not.toThrow();
+    expect(() =>
+      assertScopedStagingKey('staging/isac322/cc-lb/issue-99/run-1/changes.bundle', 'isac322/cc-lb', 12, '/changes.bundle'),
+    ).toThrow();
+    expect(() =>
+      assertScopedStagingKey('staging/isac322/cc-lb/issue-12/../issue-99/changes.bundle', 'isac322/cc-lb', 12, '/changes.bundle'),
+    ).toThrow();
+
+    expect(sanitizeVisualArtifactPath('/tmp/work', 'after-1.png')).toMatch(/^\/tmp\/work\/[0-9a-f-]+-after-1\.png$/);
+    expect(() => sanitizeVisualArtifactPath('/tmp/work', '../escape')).toThrow();
+    expect(() => sanitizeVisualArtifactPath('/tmp/work', 'sub/file')).toThrow();
+    expect(() => sanitizeVisualArtifactPath('/tmp/work', '..')).toThrow();
+
+    const pruneReq = buildJanitorPruneRequest(1_700_000_000);
+    expect(pruneReq).toEqual({
+      requested_at: 1_700_000_000,
+      lease_until: 1_700_001_200,
+    });
+    expect(Object.keys(pruneReq).sort()).toEqual(['lease_until', 'requested_at']);
+  });
+});

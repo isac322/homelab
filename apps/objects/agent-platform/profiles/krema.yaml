@@ -1,2 +1,8 @@
 repo: isac322/krema
 projectOwner: isac322
+visualPaths:
+  - src/qml/**
+  - src/shell/**
+  - src/utils/**
+  - src/config/**
+  - tests/qml/**

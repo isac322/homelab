@@ -129,6 +129,7 @@ export interface PullRequestSummary {
   headSha: string;
   baseRef: string;
   headRef: string;
+  headRepoFullName: string;
   updatedAt: string;
   htmlUrl: string;
 }
@@ -159,7 +160,7 @@ export async function getPullRequestMetadata(
     html_url: string;
     user: { login: string; type?: string };
     base: { sha: string; ref: string };
-    head: { sha: string; ref: string };
+    head: { sha: string; ref: string; repo?: { full_name?: string } | null };
   };
 
   const authorLogin = pr.user?.login ?? 'unknown';
@@ -175,6 +176,7 @@ export async function getPullRequestMetadata(
     headSha: pr.head.sha,
     baseRef: pr.base.ref,
     headRef: pr.head.ref,
+    headRepoFullName: pr.head.repo?.full_name ?? '',
     updatedAt: pr.updated_at,
     htmlUrl: pr.html_url,
   };
@@ -222,11 +224,19 @@ export async function listIssueCommentsPaginated(
 
 const permissionCache = new Map<string, { isMaintainer: boolean; expiresAt: number }>();
 
+export class GitHubTransientError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitHubTransientError';
+  }
+}
+
 export async function isMaintainerLogin(
   repo: string,
   login: string,
   projectOwner: string,
   token: string,
+  options?: { throwOnTransient?: boolean },
 ): Promise<boolean> {
   if (!login) return false;
   if (isBotLogin(login)) return false;
@@ -241,6 +251,7 @@ export async function isMaintainerLogin(
 
   let isMaintainer = false;
   let shouldCache = false;
+  let transientErr: string | null = null;
   try {
     const res = await fetch(
       `${GITHUB_API_BASE}/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
@@ -255,13 +266,20 @@ export async function isMaintainerLogin(
       shouldCache = true;
     } else if (res.status === 404) {
       shouldCache = true;
+    } else if (res.status >= 500 || res.status === 429) {
+      transientErr = `collaborator permission HTTP ${res.status}`;
+    } else {
+      transientErr = `collaborator permission unexpected HTTP ${res.status}`;
     }
-  } catch {
+  } catch (err) {
     shouldCache = false;
+    transientErr = (err as Error).message;
   }
 
   if (shouldCache) {
     permissionCache.set(cacheKey, { isMaintainer, expiresAt: now + PERMISSION_CACHE_TTL_MS });
+  } else if (transientErr && options?.throwOnTransient) {
+    throw new GitHubTransientError(transientErr);
   }
   return isMaintainer;
 }

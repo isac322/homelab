@@ -18,6 +18,19 @@ import type {
   ReviewThreadCommentSummary,
   ThreadlessFindingRef,
 } from '../workflows/types.js';
+import {
+  type BulgasariRunMode,
+  CODEX_IMPLEMENT_OUTPUT_SCHEMA,
+  CODEX_TRIAGE_OUTPUT_SCHEMA,
+  type ImplementResultPayload,
+  type TriageResultPayload,
+  buildBulgasariCorrectionPrompt,
+  buildBulgasariTaskPrompt,
+  validateAndNormalizeImplementResult,
+  validateAndNormalizeTriageResult,
+} from '../bulgasari/contracts.js';
+export { CODEX_IMPLEMENT_OUTPUT_SCHEMA, CODEX_TRIAGE_OUTPUT_SCHEMA };
+import type { ManualPrSignal, PrFindingsSnapshot } from '../bulgasari/workflow-utils.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -156,7 +169,9 @@ export const CODEX_ISSUE_TASK_OUTPUT_SCHEMA = {
   },
 } as const;
 
-export type CodexFactory = (env: Record<string, string>) => Pick<Codex, 'startThread'>;
+export type CodexFactory = (
+  env: Record<string, string>,
+) => Pick<Codex, 'startThread' | 'resumeThread'>;
 
 async function copyIfExists(src: string, dest: string): Promise<string | null> {
   try {
@@ -264,13 +279,21 @@ export function applyModelBaseUrl(baseConfig: string, modelBaseUrl?: string): st
 export async function prepareIsolatedCodexHome(params: {
   baseDir: string;
   repoRoot: string;
+  persistentDir?: string;
   etcCodexDir?: string;
   enableCodeGraph?: boolean;
   modelBaseUrl?: string;
+  serviceTier?: string;
 }): Promise<string> {
   const etcDir = params.etcCodexDir ?? process.env.ETC_CODEX_DIR ?? '/etc/codex';
-  await fs.mkdir(params.baseDir, { recursive: true });
-  const codexHome = await fs.mkdtemp(path.join(params.baseDir, 'codex-home-'));
+  let codexHome: string;
+  if (params.persistentDir) {
+    codexHome = params.persistentDir;
+    await fs.mkdir(codexHome, { recursive: true, mode: 0o700 });
+  } else {
+    await fs.mkdir(params.baseDir, { recursive: true });
+    codexHome = await fs.mkdtemp(path.join(params.baseDir, 'codex-home-'));
+  }
   await fs.chmod(codexHome, 0o700);
 
   await copyIfExists(path.join(etcDir, 'AGENTS.md'), path.join(codexHome, 'AGENTS.md'));
@@ -284,7 +307,16 @@ export async function prepareIsolatedCodexHome(params: {
     }
   }
 
-  const configuredBase = applyModelBaseUrl(baseConfig, params.modelBaseUrl);
+  let configuredBase = applyModelBaseUrl(baseConfig, params.modelBaseUrl);
+  const serviceTier = (params.serviceTier ?? process.env.CODEX_SERVICE_TIER ?? 'fast').trim();
+  if (serviceTier) {
+    const tierLine = `service_tier = ${JSON.stringify(serviceTier)}`;
+    if (/^\s*service_tier\s*=.*$/m.test(configuredBase)) {
+      configuredBase = configuredBase.replace(/^\s*service_tier\s*=.*$/m, tierLine);
+    } else {
+      configuredBase = `${tierLine}\n${configuredBase}`;
+    }
+  }
   const codegraphBlock = params.enableCodeGraph ? CODEGRAPH_MCP_CONFIG_BLOCK : '';
   const trustBlock = `\n[projects.${JSON.stringify(params.repoRoot)}]\ntrust_level = "untrusted"\n`;
   await fs.writeFile(
@@ -296,6 +328,26 @@ export async function prepareIsolatedCodexHome(params: {
   return codexHome;
 }
 
+const BUILDER_PASSTHROUGH_ENV_KEYS = [
+  'DOCKER_HOST',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
+  'ISSUE_AGENT_CHECKOUTS',
+  'CARGO_HOME',
+  'RUSTUP_HOME',
+  'RUSTC_WRAPPER',
+  'CARGO_BUILD_JOBS',
+  'GOMAXPROCS',
+  'SCCACHE_DIR',
+  'SCCACHE_CACHE_SIZE',
+  'CMAKE_C_COMPILER_LAUNCHER',
+  'CMAKE_CXX_COMPILER_LAUNCHER',
+  'YARN_VERSION',
+] as const;
+
 /**
  * Constructs a minimal allowlisted environment for the spawned Codex process so cluster
  * secrets (S3 keys, Hindsight tokens, webhook secrets) never enter child process env.
@@ -305,6 +357,7 @@ export function buildCodexProcessEnv(params: {
   homeDir: string;
   ghConfigDir?: string;
   modelApiKey?: string;
+  includeBuilderEnv?: boolean;
 }): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -322,6 +375,14 @@ export function buildCodexProcessEnv(params: {
   if (params.ghConfigDir) {
     env.GH_CONFIG_DIR = params.ghConfigDir;
   }
+  if (params.includeBuilderEnv) {
+    for (const key of BUILDER_PASSTHROUGH_ENV_KEYS) {
+      const val = process.env[key];
+      if (val !== undefined && val !== '') {
+        env[key] = val;
+      }
+    }
+  }
   const trimmedKey = params.modelApiKey?.trim();
   if (trimmedKey) {
     env.MODEL_API_KEY = trimmedKey;
@@ -329,15 +390,39 @@ export function buildCodexProcessEnv(params: {
   return env;
 }
 
-async function consumeStreamedTurn(
+export interface StreamedTurnTelemetry {
+  finalText: string;
+  threadId: string | null;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  eventLogs: string[];
+}
+
+async function consumeStreamedTurnWithTelemetry(
   events: AsyncGenerator<ThreadEvent>,
   onProgress?: (eventType: string) => void,
-): Promise<string> {
+): Promise<StreamedTurnTelemetry> {
   let finalText = '';
+  let threadId: string | null = null;
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  let outputTokens = 0;
+  const eventLogs: string[] = [];
+
   for await (const event of events) {
     onProgress?.(event.type);
-    if (event.type === 'item.completed' && event.item.type === 'agent_message') {
+    if (eventLogs.length < 2000) {
+      eventLogs.push(JSON.stringify(event));
+    }
+    if (event.type === 'thread.started') {
+      threadId = event.thread_id;
+    } else if (event.type === 'item.completed' && event.item.type === 'agent_message') {
       finalText = event.item.text;
+    } else if (event.type === 'turn.completed') {
+      inputTokens = event.usage.input_tokens;
+      cachedInputTokens = event.usage.cached_input_tokens;
+      outputTokens = event.usage.output_tokens;
     } else if (event.type === 'turn.failed') {
       throw new Error(`Codex turn failed: ${event.error.message}`);
     } else if (event.type === 'error') {
@@ -347,7 +432,15 @@ async function consumeStreamedTurn(
   if (!finalText) {
     throw new Error('Codex turn completed without an agent_message output.');
   }
-  return finalText;
+  return { finalText, threadId, inputTokens, cachedInputTokens, outputTokens, eventLogs };
+}
+
+async function consumeStreamedTurn(
+  events: AsyncGenerator<ThreadEvent>,
+  onProgress?: (eventType: string) => void,
+): Promise<string> {
+  const res = await consumeStreamedTurnWithTelemetry(events, onProgress);
+  return res.finalText;
 }
 
 function formatThreadMemorySection(options: {
@@ -579,6 +672,7 @@ export async function runCodexIssueTask(
     baseDir,
     repoRoot: options.repoRoot,
     etcCodexDir: options.etcCodexDir,
+    enableCodeGraph: true,
     modelBaseUrl: options.modelBaseUrl ?? process.env.MODEL_BASE_URL,
   });
 
@@ -657,4 +751,225 @@ export async function runCodexIssueTask(
   } finally {
     await fs.rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+export interface RunBulgasariCodexTaskOptions {
+  runId: string;
+  repo: string;
+  issueNumber: number;
+  prNumber?: number | null;
+  branchName?: string | null;
+  defaultBranch: string;
+  mode: BulgasariRunMode;
+  title: string;
+  body: string;
+  actor: string;
+  actorTrusted: boolean;
+  profile: RepoProfile;
+  repoRoot: string;
+  persistentCodexHome: string;
+  resumeThreadId?: string | null;
+  priorTurnCount?: number;
+  priorLastTurnAtMs?: number | null;
+  priorLastInputTokens?: number | null;
+  priorSummaryHandoff?: string | null;
+  implementationBrief?: string | null;
+  prFindings?: PrFindingsSnapshot | null;
+  manualSignal?: ManualPrSignal | null;
+  deadlineUtcIso?: string;
+  lostTurnRetry?: boolean;
+  homeDir?: string;
+  ghConfigDir?: string;
+  etcCodexDir?: string;
+  modelBaseUrl?: string;
+  modelApiKey?: string;
+  signal?: AbortSignal;
+  onProgress?: (eventType: string) => void;
+  codexFactory?: CodexFactory;
+}
+
+export interface BulgasariCodexTaskOutcome {
+  mode: BulgasariRunMode;
+  triageResult?: TriageResultPayload;
+  implementResult?: ImplementResultPayload;
+  codexThreadId: string | null;
+  turnCount: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  resumed: boolean;
+  eventLogs: string[];
+}
+
+export async function runBulgasariCodexTask(
+  options: RunBulgasariCodexTaskOptions,
+): Promise<BulgasariCodexTaskOutcome> {
+  const homeDir = options.homeDir ?? process.env.HOME ?? os.tmpdir();
+  await fs.mkdir(homeDir, { recursive: true });
+  const codexHome = await prepareIsolatedCodexHome({
+    baseDir: path.dirname(options.persistentCodexHome),
+    persistentDir: options.persistentCodexHome,
+    repoRoot: options.repoRoot,
+    etcCodexDir: options.etcCodexDir,
+    enableCodeGraph: true,
+    modelBaseUrl: options.modelBaseUrl ?? process.env.MODEL_BASE_URL,
+  });
+
+  const env = buildCodexProcessEnv({
+    codexHome,
+    homeDir,
+    ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
+    modelApiKey: options.modelApiKey ?? process.env.MODEL_API_KEY,
+    includeBuilderEnv: true,
+  });
+
+  const model = process.env.CODEX_MODEL ?? 'gpt-6.2-sol';
+  const codex = options.codexFactory ? options.codexFactory(env) : new Codex({ env });
+  const sandboxMode =
+    (process.env.CODEX_SANDBOX_MODE as SandboxMode | undefined) ?? 'danger-full-access';
+
+  const threadOpts = {
+    model,
+    modelReasoningEffort: 'high' as const,
+    workingDirectory: options.repoRoot,
+    sandboxMode,
+    approvalPolicy: 'never' as const,
+    webSearchMode: 'live' as const,
+    networkAccessEnabled: true,
+  };
+
+  const canAttemptResume =
+    Boolean(options.resumeThreadId) &&
+    (options.priorTurnCount ?? 0) < 4 &&
+    (options.priorLastTurnAtMs == null || Date.now() - options.priorLastTurnAtMs < 24 * 3600_000) &&
+    (options.priorLastInputTokens == null || options.priorLastInputTokens < 300_000);
+
+  let thread: ReturnType<typeof codex.startThread>;
+  let resumed = false;
+  if (canAttemptResume && options.resumeThreadId) {
+    try {
+      thread = codex.resumeThread(options.resumeThreadId, threadOpts);
+      resumed = true;
+    } catch {
+      thread = codex.startThread(threadOpts);
+    }
+  } else {
+    thread = codex.startThread(threadOpts);
+  }
+
+  const outputSchema =
+    options.mode === 'triage' ? CODEX_TRIAGE_OUTPUT_SCHEMA : CODEX_IMPLEMENT_OUTPUT_SCHEMA;
+
+  const prompt = buildBulgasariTaskPrompt({
+    runId: options.runId,
+    repo: options.repo,
+    issueNumber: options.issueNumber,
+    prNumber: options.prNumber,
+    branchName: options.branchName,
+    defaultBranch: options.defaultBranch,
+    mode: options.mode,
+    title: options.title,
+    body: options.body,
+    actor: options.actor,
+    actorTrusted: options.actorTrusted,
+    visualPaths: options.profile.visualPaths,
+    implementationBrief: options.implementationBrief,
+    prFindings: options.prFindings,
+    manualSignal: options.manualSignal,
+    deadlineUtcIso: options.deadlineUtcIso,
+    lostTurnRetry: options.lostTurnRetry,
+    priorSummaryHandoff: !resumed ? options.priorSummaryHandoff : null,
+  });
+
+  const runWithFallback = async (initialPrompt: string): Promise<StreamedTurnTelemetry> => {
+    try {
+      const { events } = await thread.runStreamed(initialPrompt, {
+        outputSchema,
+        signal: options.signal,
+      });
+      return await consumeStreamedTurnWithTelemetry(events, options.onProgress);
+    } catch (err) {
+      if (resumed && !options.signal?.aborted) {
+        // Fallback to fresh thread if remote/local resume failed.
+        resumed = false;
+        thread = codex.startThread(threadOpts);
+        const freshPrompt = buildBulgasariTaskPrompt({
+          runId: options.runId,
+          repo: options.repo,
+          issueNumber: options.issueNumber,
+          prNumber: options.prNumber,
+          branchName: options.branchName,
+          defaultBranch: options.defaultBranch,
+          mode: options.mode,
+          title: options.title,
+          body: options.body,
+          actor: options.actor,
+          actorTrusted: options.actorTrusted,
+          visualPaths: options.profile.visualPaths,
+          implementationBrief: options.implementationBrief,
+          prFindings: options.prFindings,
+          manualSignal: options.manualSignal,
+          deadlineUtcIso: options.deadlineUtcIso,
+          lostTurnRetry: options.lostTurnRetry,
+          priorSummaryHandoff: options.priorSummaryHandoff,
+        });
+        const { events } = await thread.runStreamed(freshPrompt, {
+          outputSchema,
+          signal: options.signal,
+        });
+        return await consumeStreamedTurnWithTelemetry(events, options.onProgress);
+      }
+      throw err;
+    }
+  };
+
+  let telemetry = await runWithFallback(prompt);
+  let totalInput = telemetry.inputTokens;
+  let totalCached = telemetry.cachedInputTokens;
+  let totalOutput = telemetry.outputTokens;
+  const allLogs = [...telemetry.eventLogs];
+
+  const validateRaw = (rawText: string): TriageResultPayload | ImplementResultPayload => {
+    const parsed = JSON.parse(rawText) as unknown;
+    return options.mode === 'triage'
+      ? validateAndNormalizeTriageResult(parsed)
+      : validateAndNormalizeImplementResult(parsed, options.issueNumber);
+  };
+
+  let validated: TriageResultPayload | ImplementResultPayload;
+  try {
+    validated = validateRaw(telemetry.finalText);
+  } catch (validationErr) {
+    // 1 cheap in-thread schema correction turn (port of bridge.py _request_correction)
+    const correctionPrompt = buildBulgasariCorrectionPrompt({
+      runId: options.runId,
+      mode: options.mode,
+      validationError: (validationErr as Error).message,
+    });
+    const { events } = await thread.runStreamed(correctionPrompt, {
+      outputSchema,
+      signal: options.signal,
+    });
+    const correctionTelemetry = await consumeStreamedTurnWithTelemetry(events, options.onProgress);
+    totalInput += correctionTelemetry.inputTokens;
+    totalCached += correctionTelemetry.cachedInputTokens;
+    totalOutput += correctionTelemetry.outputTokens;
+    allLogs.push(...correctionTelemetry.eventLogs);
+    telemetry = correctionTelemetry;
+    validated = validateRaw(correctionTelemetry.finalText);
+  }
+
+  return {
+    mode: options.mode,
+    ...(options.mode === 'triage'
+      ? { triageResult: validated as TriageResultPayload }
+      : { implementResult: validated as ImplementResultPayload }),
+    codexThreadId: telemetry.threadId ?? options.resumeThreadId ?? null,
+    turnCount: resumed ? (options.priorTurnCount ?? 1) + 1 : 1,
+    inputTokens: totalInput,
+    cachedInputTokens: totalCached,
+    outputTokens: totalOutput,
+    resumed,
+    eventLogs: allLogs,
+  };
 }

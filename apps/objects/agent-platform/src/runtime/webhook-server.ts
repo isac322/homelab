@@ -4,7 +4,26 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Webhooks, createNodeMiddleware } from '@octokit/webhooks';
 import { Client, Connection } from '@temporalio/client';
-import { loadAllRepoProfiles } from '../config/profiles.js';
+import {
+  type ClassifiedBulgasariEvent,
+  SlidingWindowRateLimiter,
+  type TrustedLookupFn,
+  TrustUnavailableError,
+  classifyBulgasariEvent,
+} from '../bulgasari/intake.js';
+import { parseIssueNumberFromManagedBranch } from '../bulgasari/workflow-utils.js';
+import {
+  type RepoProfile,
+  loadAllRepoProfiles,
+  resolveBulgasariRepoProfile,
+} from '../config/profiles.js';
+import {
+  closedSignal as issueClosedSignal,
+  issueCommentSignal,
+  issueEditedSignal,
+  issueLifecycleWorkflow,
+  prSignal,
+} from '../workflows/issue-lifecycle.js';
 import {
   closedSignal,
   draftSignal,
@@ -12,7 +31,12 @@ import {
   prReviewWorkflow,
   synchronizeSignal,
 } from '../workflows/pr-review.js';
-import { isBotLogin } from './github.js';
+import {
+  getPullRequestMetadata,
+  isBotLogin,
+  isMaintainerLogin,
+  readTokenFromFile,
+} from './github.js';
 
 export interface MentionGuardInput {
   repo: string;
@@ -56,15 +80,32 @@ export function evaluateMentionGuard(input: MentionGuardInput): MentionGuardResu
   return { allowed: true, reason: 'verified mention', projectOwner };
 }
 
+export interface PullRequestLookupResult {
+  number: number;
+  headRef: string;
+  headSha: string;
+  headRepoFullName: string;
+  defaultBranch?: string;
+}
+
 export interface WebhookServerDeps {
   port: number;
   shadowMode: boolean;
   webhookSecret: string;
+  bulgasariWebhookSecret?: string;
   controlTaskQueue: string;
   sandboxTaskQueue: string;
+  builderTaskQueue?: string;
   projectOwnerMap: ReadonlyMap<string, string>;
+  profiles?: ReadonlyMap<string, RepoProfile>;
   temporalClient: Pick<Client, 'workflow'> | null;
+  bulgasariReadTokenFile?: string;
+  trustedLookup?: TrustedLookupFn;
+  pullRequestLookup?: (repo: string, prNumber: number) => Promise<PullRequestLookupResult | null>;
 }
+
+const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
+const BULGASARI_WEBHOOK_PATH = '/webhooks/github/bulgasaribot';
 
 function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): void {
   const dispatchMention = async (params: {
@@ -250,6 +291,388 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
   });
 }
 
+async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error('payload_too_large');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function writeJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function handleBulgasariWebhookRequest(params: {
+  req: http.IncomingMessage;
+  res: http.ServerResponse;
+  webhooks: Webhooks;
+  deps: WebhookServerDeps;
+  recentDeliveries: Set<string>;
+  untrustedLimiter: SlidingWindowRateLimiter;
+}): Promise<void> {
+  const { req, res, deps } = params;
+  if (req.method !== 'POST') {
+    writeJson(res, 405, { error: 'method not allowed' });
+    return;
+  }
+
+  let rawBody = '';
+  try {
+    rawBody = await readRawBody(req, MAX_WEBHOOK_BODY_BYTES);
+  } catch {
+    writeJson(res, 413, { error: 'payload too large' });
+    return;
+  }
+
+  const sigHeader = req.headers['x-hub-signature-256'];
+  const event = req.headers['x-github-event'];
+  const delivery = req.headers['x-github-delivery'];
+  if (typeof sigHeader !== 'string' || typeof event !== 'string' || typeof delivery !== 'string') {
+    writeJson(res, 400, { error: 'missing GitHub webhook headers' });
+    return;
+  }
+
+  const validSig = await params.webhooks.verify(rawBody, sigHeader).catch(() => false);
+  if (!validSig) {
+    writeJson(res, 401, { error: 'invalid signature' });
+    return;
+  }
+
+  if (event === 'ping') {
+    writeJson(res, 200, { ok: true, pong: true });
+    return;
+  }
+
+  if (params.recentDeliveries.has(delivery)) {
+    writeJson(res, 200, { ok: true, status: 'duplicate' });
+    return;
+  }
+  params.recentDeliveries.add(delivery);
+  if (params.recentDeliveries.size > 5000) {
+    const first = params.recentDeliveries.values().next().value;
+    if (first) params.recentDeliveries.delete(first);
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    writeJson(res, 400, { error: 'malformed JSON' });
+    return;
+  }
+
+  const profilesMap =
+    deps.profiles ??
+    new Map<string, RepoProfile>(
+      [...deps.projectOwnerMap.entries()].map(([repo, projectOwner]) => [
+        repo,
+        { repo, projectOwner, visualPaths: [] },
+      ]),
+    );
+
+  const trustedLookup: TrustedLookupFn =
+    deps.trustedLookup ??
+    (async (repo, login) => {
+      const profile = resolveBulgasariRepoProfile(repo, profilesMap);
+      let token = '';
+      try {
+        token = await readTokenFromFile(deps.bulgasariReadTokenFile);
+      } catch (err) {
+        throw new TrustUnavailableError(`bulgasari read token unavailable: ${(err as Error).message}`);
+      }
+      try {
+        return await isMaintainerLogin(repo, login, profile.projectOwner, token, {
+          throwOnTransient: true,
+        });
+      } catch (err) {
+        throw new TrustUnavailableError((err as Error).message);
+      }
+    });
+
+  let classified: ClassifiedBulgasariEvent;
+  try {
+    classified = await classifyBulgasariEvent({
+      event,
+      deliveryId: delivery,
+      payload,
+      trusted: trustedLookup,
+      projectOwnerResolver: (repo) => resolveBulgasariRepoProfile(repo, profilesMap).projectOwner,
+    });
+  } catch (err) {
+    if (err instanceof TrustUnavailableError) {
+      writeJson(res, 503, { error: 'permission_unavailable', detail: err.message });
+      return;
+    }
+    throw err;
+  }
+
+  if (classified.kind === 'ignored') {
+    writeJson(res, classified.httpStatus, { ok: classified.httpStatus === 202, status: classified.reason });
+    return;
+  }
+
+  const profile = resolveBulgasariRepoProfile(classified.repo, profilesMap);
+  const builderTaskQueue = deps.builderTaskQueue ?? 'bulgasari-builder';
+  const tc = deps.temporalClient;
+
+  if (classified.kind === 'issue_opened') {
+    if (!classified.trusted && !params.untrustedLimiter.allow()) {
+      writeJson(res, 202, { ok: true, status: 'untrusted_rate_limited' });
+      return;
+    }
+    if (tc) {
+      await tc.workflow.start(issueLifecycleWorkflow, {
+        taskQueue: deps.controlTaskQueue,
+        workflowId: `issue-lifecycle:${classified.repo}#${classified.issueNumber}`,
+        workflowIdReusePolicy: 'ALLOW_DUPLICATE',
+        args: [
+          {
+            repo: classified.repo,
+            issueNumber: classified.issueNumber,
+            defaultBranch: classified.defaultBranch,
+            title: classified.title,
+            body: classified.body,
+            actor: classified.actor,
+            actorTrusted: classified.trusted,
+            projectOwner: profile.projectOwner,
+            visualPaths: profile.visualPaths,
+            deliveryId: classified.deliveryId,
+            triggerKind: 'issue_opened',
+            builderTaskQueue,
+            controlTaskQueue: deps.controlTaskQueue,
+          },
+        ],
+      });
+    }
+    writeJson(res, 202, { ok: true, status: 'queued', kind: 'issue_opened' });
+    return;
+  }
+
+  if (classified.kind === 'issue_comment') {
+    if (tc) {
+      await tc.workflow.signalWithStart(issueLifecycleWorkflow, {
+        taskQueue: deps.controlTaskQueue,
+        workflowId: `issue-lifecycle:${classified.repo}#${classified.issueNumber}`,
+        workflowIdReusePolicy: 'ALLOW_DUPLICATE',
+        args: [
+          {
+            repo: classified.repo,
+            issueNumber: classified.issueNumber,
+            defaultBranch: classified.defaultBranch,
+            title: classified.title,
+            body: classified.issueBody,
+            actor: classified.actor,
+            actorTrusted: classified.trusted,
+            projectOwner: profile.projectOwner,
+            visualPaths: profile.visualPaths,
+            deliveryId: classified.deliveryId,
+            triggerKind: 'issue_comment',
+            triggerCommentId: classified.commentId,
+            builderTaskQueue,
+            controlTaskQueue: deps.controlTaskQueue,
+          },
+        ],
+        signal: issueCommentSignal,
+        signalArgs: [
+          {
+            deliveryId: classified.deliveryId,
+            commentId: classified.commentId,
+            author: classified.actor,
+            actorTrusted: classified.trusted,
+            title: classified.title,
+            body: classified.body,
+          },
+        ],
+      });
+    }
+    writeJson(res, 202, { ok: true, status: 'queued', kind: 'issue_comment' });
+    return;
+  }
+
+  if (classified.kind === 'issue_edited') {
+    if (tc) {
+      try {
+        await tc.workflow
+          .getHandle(`issue-lifecycle:${classified.repo}#${classified.issueNumber}`)
+          .signal(issueEditedSignal, {
+            deliveryId: classified.deliveryId,
+            author: classified.actor,
+            actorTrusted: classified.trusted,
+            title: classified.title,
+            body: classified.body,
+          });
+      } catch {
+        // Ignore if workflow is not currently active
+      }
+    }
+    writeJson(res, 202, { ok: true, status: 'signaled', kind: 'issue_edited' });
+    return;
+  }
+
+  if (classified.kind === 'issue_closed') {
+    if (tc) {
+      try {
+        await tc.workflow
+          .getHandle(`issue-lifecycle:${classified.repo}#${classified.issueNumber}`)
+          .signal(issueClosedSignal);
+      } catch {
+        // Ignore if workflow is already closed or not running
+      }
+    }
+    writeJson(res, 202, { ok: true, status: 'signaled', kind: 'issue_closed' });
+    return;
+  }
+
+  // pr_signal routing
+  const prLookup =
+    deps.pullRequestLookup ??
+    (async (repo: string, prNumber: number): Promise<PullRequestLookupResult | null> => {
+      const token = await readTokenFromFile(deps.bulgasariReadTokenFile);
+      const summary = await getPullRequestMetadata(repo, prNumber, token);
+      return {
+        number: summary.number,
+        headRef: summary.headRef,
+        headSha: summary.headSha,
+        headRepoFullName: summary.headRepoFullName,
+        defaultBranch: summary.baseRef,
+      };
+    });
+
+  const signalTargetIssue = async (target: {
+    issueNumber: number;
+    prNumber?: number;
+    branchName?: string;
+    headSha?: string;
+  }) => {
+    if (!tc) return;
+    await tc.workflow.signalWithStart(issueLifecycleWorkflow, {
+      taskQueue: deps.controlTaskQueue,
+      workflowId: `issue-lifecycle:${classified.repo}#${target.issueNumber}`,
+      workflowIdReusePolicy: 'ALLOW_DUPLICATE',
+      args: [
+        {
+          repo: classified.repo,
+          issueNumber: target.issueNumber,
+          defaultBranch: classified.defaultBranch ?? 'main',
+          title: `Issue #${target.issueNumber}`,
+          body: '',
+          actor: classified.manual?.author ?? 'github',
+          actorTrusted: classified.manual?.actorTrusted ?? false,
+          projectOwner: profile.projectOwner,
+          visualPaths: profile.visualPaths,
+          deliveryId: classified.deliveryId,
+          triggerKind: 'pr_signal',
+          prNumber: target.prNumber,
+          branchName: target.branchName,
+          headSha: target.headSha,
+          builderTaskQueue,
+          controlTaskQueue: deps.controlTaskQueue,
+        },
+      ],
+      signal: prSignal,
+      signalArgs: [
+        {
+          deliveryId: classified.deliveryId,
+          prNumber: target.prNumber,
+          headSha: target.headSha ?? classified.headSha,
+          branchName: target.branchName,
+          prClosed: classified.prClosed,
+          manual: classified.manual ?? null,
+          reactionKind: classified.reactionKind,
+          reactionCommentId: classified.reactionCommentId,
+        },
+      ],
+    });
+  };
+
+  if (classified.managedIssue !== undefined && classified.prNumber !== undefined) {
+    await signalTargetIssue({
+      issueNumber: classified.managedIssue,
+      prNumber: classified.prNumber,
+      branchName: classified.branchName,
+      headSha: classified.headSha,
+    });
+    writeJson(res, 202, { ok: true, status: 'signaled', kind: 'pr_signal' });
+    return;
+  }
+
+  if (classified.prNumber !== undefined && classified.managedIssue === undefined) {
+    let prMeta: PullRequestLookupResult | null = null;
+    try {
+      prMeta = await prLookup(classified.repo, classified.prNumber);
+    } catch (err) {
+      writeJson(res, 503, { error: 'pr_state_unavailable', detail: (err as Error).message });
+      return;
+    }
+    const mappedIssue = prMeta ? parseIssueNumberFromManagedBranch(prMeta.headRef) : null;
+    if (!prMeta || prMeta.headRepoFullName !== classified.repo || mappedIssue === null) {
+      writeJson(res, 202, { ok: true, status: 'pull_request_not_managed' });
+      return;
+    }
+    await signalTargetIssue({
+      issueNumber: mappedIssue,
+      prNumber: prMeta.number,
+      branchName: prMeta.headRef,
+      headSha: prMeta.headSha,
+    });
+    writeJson(res, 202, { ok: true, status: 'signaled', kind: 'pr_signal' });
+    return;
+  }
+
+  if (classified.prNumbersFromCheck && classified.prNumbersFromCheck.length > 0) {
+    for (const prNum of classified.prNumbersFromCheck) {
+      try {
+        const prMeta = await prLookup(classified.repo, prNum);
+        const mappedIssue = prMeta ? parseIssueNumberFromManagedBranch(prMeta.headRef) : null;
+        if (prMeta && prMeta.headRepoFullName === classified.repo && mappedIssue !== null) {
+          await signalTargetIssue({
+            issueNumber: mappedIssue,
+            prNumber: prMeta.number,
+            branchName: prMeta.headRef,
+            headSha: prMeta.headSha,
+          });
+        }
+      } catch {
+        // best effort across listed PRs
+      }
+    }
+    writeJson(res, 202, { ok: true, status: 'signaled_checks', kind: 'pr_signal' });
+    return;
+  }
+
+  // Fallback for push to default branch, SHA-only status, or check_* with empty pull_requests[]:
+  // Signal all active issue-lifecycle workflows belonging to this repository.
+  if (tc && typeof tc.workflow.list === 'function') {
+    const prefix = `issue-lifecycle:${classified.repo}#`;
+    try {
+      for await (const wf of tc.workflow.list({
+        query: 'WorkflowType = "issueLifecycleWorkflow" AND ExecutionStatus = "Running"',
+      })) {
+        if (wf.workflowId.startsWith(prefix)) {
+          await tc.workflow
+            .getHandle(wf.workflowId)
+            .signal(prSignal, {
+              deliveryId: classified.deliveryId,
+              headSha: classified.headSha,
+            })
+            .catch(() => undefined);
+        }
+      }
+    } catch {
+      // Visibility sweep is best-effort
+    }
+  }
+  writeJson(res, 202, { ok: true, status: 'swept_running_workflows', kind: 'pr_signal' });
+}
+
 export function createWebhookServer(deps: WebhookServerDeps): http.Server {
   if (!deps.webhookSecret) {
     throw new Error('webhookSecret must be configured for agent-webhook');
@@ -257,28 +680,42 @@ export function createWebhookServer(deps: WebhookServerDeps): http.Server {
 
   const webhooks = new Webhooks({ secret: deps.webhookSecret });
   registerWebhookHandlers(webhooks, deps);
+  const haechiMiddleware = createNodeMiddleware(webhooks, { path: '/webhooks/github' });
 
-  const middleware = createNodeMiddleware(webhooks, { path: '/webhooks/github' });
+  const bulgasariWebhooks = deps.bulgasariWebhookSecret
+    ? new Webhooks({ secret: deps.bulgasariWebhookSecret })
+    : null;
+  const recentDeliveries = new Set<string>();
+  const untrustedLimiter = new SlidingWindowRateLimiter(10, 3600_000);
 
   return http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? '/', 'http://localhost');
     if (req.method === 'GET' && reqUrl.pathname === '/healthz') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          status: 'ok',
-          role: 'agent-webhook',
-          shadowMode: deps.shadowMode,
-          repos: [...deps.projectOwnerMap.keys()],
-        }),
-      );
+      writeJson(res, 200, {
+        status: 'ok',
+        role: 'agent-webhook',
+        shadowMode: deps.shadowMode,
+        repos: [...deps.projectOwnerMap.keys()],
+        bulgasariEnabled: Boolean(bulgasariWebhooks),
+      });
       return;
     }
 
-    const handled = await middleware(req, res);
+    if (reqUrl.pathname === BULGASARI_WEBHOOK_PATH && bulgasariWebhooks) {
+      await handleBulgasariWebhookRequest({
+        req,
+        res,
+        webhooks: bulgasariWebhooks,
+        deps,
+        recentDeliveries,
+        untrustedLimiter,
+      });
+      return;
+    }
+
+    const handled = await haechiMiddleware(req, res);
     if (!handled && !res.writableEnded) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'not found' }));
+      writeJson(res, 404, { error: 'not found' });
     }
   });
 }
@@ -312,6 +749,7 @@ export async function startWebhookServerFromEnv(): Promise<void> {
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
   const controlTaskQueue = process.env.CONTROL_TASK_QUEUE ?? 'agent-control';
   const sandboxTaskQueue = process.env.SANDBOX_TASK_QUEUE ?? 'haechi-sandbox';
+  const builderTaskQueue = process.env.BUILDER_TASK_QUEUE ?? 'bulgasari-builder';
 
   let webhookSecret = process.env.GITHUB_WEBHOOK_SECRET ?? '';
   if (!webhookSecret && process.env.GITHUB_WEBHOOK_SECRET_FILE) {
@@ -320,19 +758,33 @@ export async function startWebhookServerFromEnv(): Promise<void> {
       .then((s) => s.trim());
   }
 
+  let bulgasariWebhookSecret = process.env.BULGASARI_WEBHOOK_SECRET ?? '';
+  if (!bulgasariWebhookSecret && process.env.BULGASARI_WEBHOOK_SECRET_FILE) {
+    bulgasariWebhookSecret = await fs
+      .readFile(process.env.BULGASARI_WEBHOOK_SECRET_FILE, 'utf8')
+      .then((s) => s.trim())
+      .catch(() => '');
+  }
+
   const temporalClient = await connectTemporalClient(temporalAddress, namespace);
   const server = createWebhookServer({
     port,
     shadowMode,
     webhookSecret,
+    bulgasariWebhookSecret: bulgasariWebhookSecret || undefined,
     controlTaskQueue,
     sandboxTaskQueue,
+    builderTaskQueue,
     projectOwnerMap,
+    profiles,
     temporalClient,
+    bulgasariReadTokenFile: process.env.BULGASARI_GITHUB_READ_TOKEN_FILE,
   });
 
   await new Promise<void>((resolve) => server.listen(port, '0.0.0.0', resolve));
-  console.log(`[agent-webhook] listening on :${port} (shadowMode=${shadowMode})`);
+  console.log(
+    `[agent-webhook] listening on :${port} (shadowMode=${shadowMode}, bulgasari=${Boolean(bulgasariWebhookSecret)})`,
+  );
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

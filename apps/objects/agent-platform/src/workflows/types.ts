@@ -6,6 +6,18 @@ import type {
 } from '../context-pack/r2-policy.js';
 import type { ReviewReasoningEffort, ReviewTier } from '../context-pack/review-tier.js';
 import type { CodingRunResult, IssueTaskMode } from '../harness/codex-runner.js';
+import type {
+  BulgasariRunMode,
+  ImplementResultPayload,
+  SecurityAdvisoryPayload,
+  TriageResultPayload,
+  VisualMediaType,
+} from '../bulgasari/contracts.js';
+import type {
+  ManualPrSignal,
+  PrFindingsSnapshot,
+  RepairStreaksState,
+} from '../bulgasari/workflow-utils.js';
 
 export const CONTINUE_AS_NEW_HISTORY_THRESHOLD = 2500;
 export const DEFAULT_NORMAL_DEBOUNCE_MS = 20_000;
@@ -152,50 +164,6 @@ export interface CodexReviewActivityOutput {
   modelSummary: string;
 }
 
-export interface IssueCommentEvent {
-  commentId: number;
-  author: string;
-  body: string;
-  actionRequired?: boolean;
-}
-
-export interface CiResultEvent {
-  headSha: string;
-  prNumber: number;
-  passed: boolean;
-  summary: string;
-}
-
-export interface IssueLifecycleWorkflowInput {
-  repo: string;
-  issueNumber: number;
-  title: string;
-  body: string;
-  author: string;
-  projectOwner: string;
-  authorizedToImplement: boolean;
-  prNumber?: number;
-  repairStreak?: number;
-  securityAdvisoryLocked?: boolean;
-}
-
-export interface IssueLifecycleState {
-  repo: string;
-  issueNumber: number;
-  phase:
-    | 'triage'
-    | 'implement'
-    | 'monitoring'
-    | 'pr_repair'
-    | 'escalated'
-    | 'security_hold'
-    | 'closed';
-  repairStreak: number;
-  prNumber?: number;
-  securityAdvisoryLocked: boolean;
-  lastSummary?: string;
-}
-
 export interface PublishReviewInput {
   repo: string;
   prNumber: number;
@@ -208,6 +176,169 @@ export interface PublishReviewInput {
   idempotencyKey: string;
   shadowMode?: boolean;
   modelSummary?: string;
+}
+
+// --- Bulgasaribot Issue Lifecycle Types ---
+
+export interface IssueCommentSignalEvent {
+  deliveryId: string;
+  commentId: number;
+  author: string;
+  actorTrusted: boolean;
+  title: string;
+  body: string;
+}
+
+export interface IssueEditedSignalEvent {
+  deliveryId: string;
+  author: string;
+  actorTrusted: boolean;
+  title: string;
+  body: string;
+}
+
+export interface PrSignalEvent {
+  deliveryId: string;
+  prNumber?: number;
+  headSha?: string;
+  branchName?: string;
+  prClosed?: boolean;
+  manual?: ManualPrSignal | null;
+  reactionKind?: 'issue_comment' | 'pull_request_review_comment';
+  reactionCommentId?: number;
+}
+
+export interface BulgasariAttentionState {
+  active: boolean;
+  reason: string;
+  stage: string;
+}
+
+export interface IssueLifecycleWorkflowInput {
+  repo: string;
+  issueNumber: number;
+  defaultBranch: string;
+  title: string;
+  body: string;
+  actor: string;
+  actorTrusted: boolean;
+  projectOwner: string;
+  visualPaths?: string[];
+  deliveryId?: string;
+  triggerKind?: 'issue_opened' | 'issue_comment' | 'pr_signal';
+  triggerCommentId?: number;
+  builderTaskQueue?: string;
+  controlTaskQueue?: string;
+  // Carryover state across Continue-As-New:
+  isContinueAsNew?: boolean;
+  phase?: IssueLifecycleState['phase'];
+  prNumber?: number;
+  branchName?: string;
+  headSha?: string;
+  autoMerge?: boolean;
+  notifiedHead?: string;
+  repairStreaks?: RepairStreaksState;
+  securityAdvisoryLocked?: boolean;
+  implementationBrief?: string | null;
+  lastSummary?: string;
+  codexThreadId?: string | null;
+  codexTurnCount?: number;
+  codexLastTurnAtMs?: number | null;
+  codexLastInputTokens?: number | null;
+  attentionState?: BulgasariAttentionState;
+  pendingComments?: IssueCommentSignalEvent[];
+  pendingEdits?: IssueEditedSignalEvent[];
+  pendingPrSignals?: PrSignalEvent[];
+  lastPrCheckWaitMs?: number;
+}
+
+export interface IssueLifecycleState {
+  repo: string;
+  issueNumber: number;
+  phase:
+    | 'triage'
+    | 'triaged'
+    | 'implement'
+    | 'implementing'
+    | 'monitoring'
+    | 'pr_repair'
+    | 'needs_attention'
+    | 'security_hold'
+    | 'closed';
+  prNumber?: number;
+  branchName: string;
+  headSha?: string;
+  autoMerge: boolean;
+  notifiedHead?: string;
+  repairStreaks: RepairStreaksState;
+  securityAdvisoryLocked: boolean;
+  codexThreadId?: string | null;
+  codexTurnCount: number;
+  attentionState: BulgasariAttentionState;
+  lastSummary?: string;
+}
+
+export interface StagingVisualArtifactRef {
+  id: string;
+  role: 'before' | 'after' | 'control';
+  relpath: string;
+  sha256: string;
+  bytes: number;
+  media_type: VisualMediaType;
+  source_sha: string;
+  caption: string;
+  s3Key: string;
+}
+
+export interface PackagedWorkspaceArtifact {
+  hasChanges: boolean;
+  branchName: string;
+  baseSha: string;
+  headSha: string;
+  remoteHeadSha: string | null;
+  bundleS3Key?: string;
+  bundleSha256?: string;
+  bundleBytes?: number;
+  visualArtifacts: StagingVisualArtifactRef[];
+}
+
+export interface RunBulgasariCodingActivityInput {
+  runId: string;
+  repo: string;
+  issueNumber: number;
+  prNumber?: number | null;
+  branchName?: string | null;
+  defaultBranch: string;
+  mode: BulgasariRunMode;
+  title: string;
+  body: string;
+  actor: string;
+  actorTrusted: boolean;
+  implementationBrief?: string | null;
+  prFindings?: PrFindingsSnapshot | null;
+  manualSignal?: ManualPrSignal | null;
+  deadlineUtcIso?: string;
+  lostTurnRetry?: boolean;
+  priorSummaryHandoff?: string | null;
+  resumeThreadId?: string | null;
+  priorTurnCount?: number;
+  priorLastTurnAtMs?: number | null;
+  priorLastInputTokens?: number | null;
+  logPutUrl?: string;
+  logS3Key?: string;
+}
+
+export interface RunBulgasariCodingActivityOutput {
+  mode: BulgasariRunMode;
+  triageResult?: TriageResultPayload;
+  implementResult?: ImplementResultPayload;
+  codexThreadId: string | null;
+  turnCount: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  resumed: boolean;
+  logS3Key?: string;
 }
 
 export interface BundleHandoffResult {
@@ -233,4 +364,15 @@ export interface PublishPrInput {
   summary: string;
 }
 
-export type { CodingRunResult, IssueTaskMode };
+export type {
+  BulgasariRunMode,
+  CodingRunResult,
+  ImplementResultPayload,
+  IssueTaskMode,
+  ManualPrSignal,
+  PrFindingsSnapshot,
+  RepairStreaksState,
+  SecurityAdvisoryPayload,
+  TriageResultPayload,
+  VisualMediaType,
+};

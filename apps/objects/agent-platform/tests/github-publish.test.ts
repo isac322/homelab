@@ -593,7 +593,7 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
                           pageInfo: { hasNextPage: false, endCursor: null },
                           nodes: [
                             {
-                              author: { login: 'runbear-bot[bot]' },
+                              author: { login: 'third-party-reviewer[bot]' },
                               body: 'Some third-party review comment',
                               createdAt: '2026-12-07T00:00:00Z',
                             },

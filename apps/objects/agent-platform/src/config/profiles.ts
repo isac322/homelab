@@ -6,6 +6,7 @@ import { z } from 'zod';
 export const RepoProfileSchema = z.object({
   repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'Expected owner/repo slug'),
   projectOwner: z.string().min(1),
+  visualPaths: z.array(z.string().min(1)).default([]),
 });
 
 export type RepoProfile = z.infer<typeof RepoProfileSchema>;
@@ -17,6 +18,30 @@ export async function loadRepoProfile(repoSlug: string, profilesDir: string): Pr
     throw new Error(`No repository profile registered for "${repoSlug}" in ${profilesDir}`);
   }
   return match;
+}
+
+/**
+ * Resolves a repository profile for `bulgasaribot`, falling back to installation
+ * defaults (`projectOwner = owner`, `visualPaths = []`) for any repository delivered
+ * by the GitHub App even if no explicit YAML file is checked in.
+ */
+export function resolveBulgasariRepoProfile(
+  repoSlug: string,
+  profiles: ReadonlyMap<string, RepoProfile>,
+): RepoProfile {
+  const match = profiles.get(repoSlug);
+  if (match) {
+    return match;
+  }
+  const owner = repoSlug.split('/', 1)[0];
+  if (!owner || !repoSlug.includes('/')) {
+    throw new Error(`Invalid repository slug "${repoSlug}"`);
+  }
+  return {
+    repo: repoSlug,
+    projectOwner: owner,
+    visualPaths: [],
+  };
 }
 
 export async function loadAllRepoProfiles(profilesDir: string): Promise<Map<string, RepoProfile>> {
