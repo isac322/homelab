@@ -1,6 +1,6 @@
 # Phase 1 Shadow Mode haechibot-worker pinned to macmini with node-local emptyDir (43Gi)
-# per homelab#385, colocated with loopback-only model-proxy Caddy sidecar.
-# Runs native Codex CLI and connects to Temporal :7233 under Cilium L7 gRPC allowlist.
+# per homelab#385.
+# Runs native Codex CLI directly against MODEL_BASE_URL and connects to Temporal :7233 under Cilium L7 gRPC allowlist.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,81 +34,9 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
-      initContainers:
-        - name: model-proxy
-          restartPolicy: Always
-          image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-          command:
-            - caddy
-            - run
-            - --config
-            - /etc/caddy/Caddyfile
-            - --adapter
-            - caddyfile
-          env:
-            - name: XDG_DATA_HOME
-              value: /tmp
-            - name: XDG_CONFIG_HOME
-              value: /tmp
-            - name: MODEL_UPSTREAM
-              valueFrom:
-                secretKeyRef:
-                  name: agent-model-proxy
-                  key: MODEL_UPSTREAM
-            - name: MODEL_PATH_PREFIX
-              valueFrom:
-                secretKeyRef:
-                  name: agent-model-proxy
-                  key: MODEL_PATH_PREFIX
-          startupProbe:
-            exec:
-              command:
-                - wget
-                - -q
-                - -O
-                - /dev/null
-                - http://127.0.0.1:8317/healthz
-            periodSeconds: 2
-            timeoutSeconds: 5
-            failureThreshold: 30
-          livenessProbe:
-            exec:
-              command:
-                - wget
-                - -q
-                - -O
-                - /dev/null
-                - http://127.0.0.1:8317/healthz
-            periodSeconds: 30
-            timeoutSeconds: 5
-            failureThreshold: 3
-          resources:
-            requests:
-              cpu: 5m
-              memory: 32Mi
-            limits:
-              memory: 128Mi
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-              add: ["NET_BIND_SERVICE"]
-          volumeMounts:
-            - name: model-proxy-key
-              mountPath: /run/agent-platform/model-proxy
-              readOnly: true
-            - name: model-proxy-config
-              mountPath: /etc/caddy
-              readOnly: true
-            - name: model-proxy-tmp
-              mountPath: /tmp
       containers:
         - name: haechibot-worker
-          image: ghcr.io/isac322/agent-platform:sha-17074c2c8caa@sha256:b2dcbfde49d2a5e95210bc65bf1d15a69a75100e670d1d7c6f92533385181603
+          image: ghcr.io/isac322/agent-platform:sha-449b565c2a63@sha256:40e4170055d114898d3d9bd00305dc37ffd1a037680b655163a382683e21bc75
           ports:
             - name: health
               containerPort: 8083
@@ -143,6 +71,16 @@ spec:
               value: "0"
             - name: CODEGRAPH_NO_DOWNLOAD
               value: "1"
+            - name: MODEL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-model-api
+                  key: MODEL_API_KEY
+            - name: MODEL_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agent-model-api
+                  key: MODEL_BASE_URL
           readinessProbe:
             httpGet:
               path: /healthz
@@ -186,17 +124,3 @@ spec:
           secret:
             secretName: agent-github-read
             defaultMode: 0440
-        - name: model-proxy-key
-          secret:
-            secretName: agent-model-proxy
-            items:
-              - key: OPENAI_API_KEY
-                path: OPENAI_API_KEY
-            defaultMode: 0440
-        - name: model-proxy-config
-          configMap:
-            name: agent-model-proxy-config
-            defaultMode: 0444
-        - name: model-proxy-tmp
-          emptyDir:
-            sizeLimit: 16Mi

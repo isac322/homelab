@@ -16,11 +16,6 @@ locals {
     geminiBaseUrl = var.hermes_model_api.gemini_base_url
   })
 
-  issue_agent_model_api_json = var.issue_agent_model_api == null ? null : jsonencode({
-    apiKey  = var.issue_agent_model_api.api_key
-    baseUrl = var.issue_agent_model_api.base_url
-  })
-
   secure_parameter_descriptions = {
     cf_api_token_for_external_dns               = "Cloudflare API token for external-dns"
     cf_api_token_for_cert_manager_dns_challenge = "Cloudflare API token for dns-challenge of cert-manager"
@@ -29,7 +24,6 @@ locals {
     hindsight_api_key                           = "Bearer token for the self-hosted Hindsight API and its authorized clients"
     hindsight_openai_api_key                    = "OpenAI API key for Hindsight's LLM and embeddings"
     hermes_model_api                            = "Model API credentials for Hermes agents"
-    issue_agent_model_api                       = "Model API credentials for issue-agent runner"
     grafana_telegram_bot_token                  = "Telegram bot token for Grafana-managed alerts"
     hermes_isacmes_telegram_token               = "Telegram bot token for the Isacmes Hermes instance"
     hermes_isacmes_jay_telegram_token           = "Telegram bot token for the Isacmes Jay Hermes instance"
@@ -99,15 +93,6 @@ resource "aws_ssm_parameter" "hermes_model_api" {
   type             = "SecureString"
   value_wo         = local.hermes_model_api_json
   value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.hermes_model_api}\n${local.hermes_model_api_json}"), 0, 12), 16) + 1
-}
-
-resource "aws_ssm_parameter" "issue_agent_model_api" {
-  count            = nonsensitive(var.issue_agent_model_api != null) ? 1 : 0
-  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/issue-agent/model-api"
-  description      = local.secure_parameter_descriptions.issue_agent_model_api
-  type             = "SecureString"
-  value_wo         = local.issue_agent_model_api_json
-  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.issue_agent_model_api}\n${local.issue_agent_model_api_json}"), 0, 12), 16) + 1
 }
 
 resource "aws_ssm_parameter" "grafana_telegram_bot_token" {
@@ -207,7 +192,6 @@ data "aws_iam_policy_document" "secret_read" {
       var.openai_api_key == null ? [] : [aws_ssm_parameter.hindsight_openai_api_key[0].arn],
       [aws_ssm_parameter.hindsight_api_key.arn],
       var.hermes_model_api == null ? [] : [aws_ssm_parameter.hermes_model_api[0].arn],
-      nonsensitive(var.issue_agent_model_api != null) ? [aws_ssm_parameter.issue_agent_model_api[0].arn] : [],
       var.grafana_telegram_chat_id == null ? [] : [aws_ssm_parameter.grafana_telegram_chat_id[0].arn],
       nonsensitive(var.github_app_private_key_bulgasaribot != null) ? [aws_ssm_parameter.github_app_private_key_bulgasaribot[0].arn] : [],
       nonsensitive(var.github_app_private_key_haechibot != null) ? [aws_ssm_parameter.github_app_private_key_haechibot[0].arn] : [],
