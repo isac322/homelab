@@ -842,7 +842,7 @@ export async function runBulgasariCodexTask(
     Boolean(options.resumeThreadId) &&
     (options.priorTurnCount ?? 0) < 4 &&
     (options.priorLastTurnAtMs == null || Date.now() - options.priorLastTurnAtMs < 24 * 3600_000) &&
-    (options.priorLastInputTokens == null || options.priorLastInputTokens < 300_000);
+    (options.priorLastInputTokens == null || options.priorLastInputTokens < 4_000_000);
 
   let thread: ReturnType<typeof codex.startThread>;
   let resumed = false;

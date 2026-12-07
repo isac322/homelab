@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
   BULGASARI_BOT_LOGIN,
@@ -21,6 +26,9 @@ import {
 } from '../src/bulgasari/workflow-utils.js';
 import { buildJanitorPruneRequest } from '../src/runtime/bulgasari-worker.js';
 import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
+import { runHardenedGit } from '../src/runtime/github-bulgasari.js';
+
+const execFileAsync = promisify(execFile);
 
 describe('Bulgasaribot Contracts & Decision Logic', () => {
   it('enforces LABEL_CATALOG allowlist, exclusive groups, and bridge-only needs-attention', () => {
@@ -257,5 +265,42 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
       lease_until: 1_700_001_200,
     });
     expect(Object.keys(pruneReq).sort()).toEqual(['lease_until', 'requested_at']);
+  });
+
+  it('rejects file transport by default in runHardenedGit while permitting verified bundle fetch via allowFileProtocol', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'bulgasari-bundle-test-'));
+    try {
+      const srcRepo = path.join(tmp, 'src');
+      const mirrorRepo = path.join(tmp, 'mirror.git');
+      const bundlePath = path.join(tmp, 'changes.bundle');
+      await fs.mkdir(srcRepo, { recursive: true });
+      await execFileAsync('git', ['init', '-b', 'main', srcRepo]);
+      await execFileAsync('git', ['-C', srcRepo, 'config', 'user.name', 'Test']);
+      await execFileAsync('git', ['-C', srcRepo, 'config', 'user.email', 'test@example.com']);
+      await fs.writeFile(path.join(srcRepo, 'hello.txt'), 'world\n');
+      await execFileAsync('git', ['-C', srcRepo, 'add', 'hello.txt']);
+      await execFileAsync('git', ['-C', srcRepo, 'commit', '--no-gpg-sign', '-m', 'init']);
+      await execFileAsync('git', ['-C', srcRepo, 'checkout', '-b', 'bulgasaribot/issue-7']);
+      await fs.writeFile(path.join(srcRepo, 'fix.txt'), 'ok\n');
+      await execFileAsync('git', ['-C', srcRepo, 'add', 'fix.txt']);
+      await execFileAsync('git', ['-C', srcRepo, 'commit', '--no-gpg-sign', '-m', 'fix']);
+      await execFileAsync('git', ['-C', srcRepo, 'bundle', 'create', bundlePath, 'main..bulgasaribot/issue-7']);
+
+      await execFileAsync('git', ['clone', '--bare', srcRepo, mirrorRepo]);
+
+      const blocked = await runHardenedGit({
+        args: ['--git-dir', mirrorRepo, 'fetch', bundlePath, '+refs/heads/bulgasaribot/issue-7:refs/heads/bulgasaribot/issue-7'],
+      });
+      expect(blocked.code).not.toBe(0);
+      expect(blocked.stderr).toContain("transport 'file' not allowed");
+
+      const allowed = await runHardenedGit({
+        args: ['--git-dir', mirrorRepo, 'fetch', bundlePath, '+refs/heads/bulgasaribot/issue-7:refs/heads/bulgasaribot/issue-7'],
+        allowFileProtocol: true,
+      });
+      expect(allowed.code).toBe(0);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 });
