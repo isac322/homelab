@@ -16,7 +16,6 @@ spec:
           kubernetes.io/metadata.name: flareway-system
       hostnames:
         - argocd-webhook.bhyoo.com
-        - issue-agent-webhook.bhyoo.com
         - agent-webhook.bhyoo.com
       zones: [bhyoo.com]
       exposures: [Public]
@@ -29,16 +28,14 @@ spec:
       # Cloudflare Access policies.
       unprotectedHostnames:
         - argocd-webhook.bhyoo.com
-        - issue-agent-webhook.bhyoo.com
         - agent-webhook.bhyoo.com
     - namespaceSelector:
         matchExpressions:
           - key: kubernetes.io/metadata.name
             operator: In
-            values: [argocd, issue-agent]
+            values: [argocd]
       hostnames:
         - argocd-webhook.bhyoo.com
-        - issue-agent-webhook.bhyoo.com
       zones: [bhyoo.com]
       exposures: [Public]
       accessCustomPageRefs: Denied

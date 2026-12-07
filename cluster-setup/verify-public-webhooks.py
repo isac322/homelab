@@ -205,10 +205,11 @@ def main():
         raise RuntimeError("A tunnel connector is on the WARP-incompatible node")
 
     cases = (
-        ("argocd", "argocd-webhook", "argocd-webhook.bhyoo.com", "/api/webhook", "argocd-secret", "webhook.github.secret"),
-        ("issue-agent", "issue-agent-webhook", "issue-agent-webhook.bhyoo.com", "/webhooks/github", "issue-agent-webhook", "secret"),
+        ("argocd", "argocd-webhook", "argocd-webhook.bhyoo.com", "/api/webhook", "argocd-secret", "webhook.github.secret", None),
+        ("agent-control", "agent-webhook", "agent-webhook.bhyoo.com", "/webhooks/github", "agent-webhook-secret", "secret", "agent-haechi"),
+        ("agent-control", "agent-webhook", "agent-webhook.bhyoo.com", "/webhooks/github/bulgasaribot", "bulgasari-webhook-secret", "secret", "agent-bulgasari"),
     )
-    for namespace, name, host, path, secret_name, secret_key in cases:
+    for namespace, name, host, path, secret_name, secret_key, webhook_mode in cases:
         route = kubectl(context, "-n", namespace, "get", "httproute", name)
         parents = [
             parent for parent in route.get("status", {}).get("parents", [])
@@ -225,18 +226,24 @@ def main():
         secret = base64.b64decode(kubectl(context, "-n", namespace, "get", "secret", secret_name)["data"][secret_key])
         status, response = post(host, path, secret)
         if status != 200:
-            raise RuntimeError("Signed ping failed: " + host + " HTTP " + str(status))
-        if namespace == "issue-agent":
-            if json.loads(response) != {"status": "pong"}:
-                raise RuntimeError("Signed ping did not reach the issue-agent bridge")
-            status, response = post(host, path, secret, valid=False)
-            if status != 401 or json.loads(response) != {"status": "bad_signature"}:
+            raise RuntimeError("Signed ping failed: " + host + path + " HTTP " + str(status))
+        if webhook_mode == "agent-haechi":
+            if response.strip() != b"ok":
+                raise RuntimeError("Signed ping did not reach the agent-webhook /webhooks/github endpoint")
+            status, _ = post(host, path, secret, valid=False)
+            if status not in (400, 401):
+                raise RuntimeError("Invalid webhook signature was not rejected")
+        elif webhook_mode == "agent-bulgasari":
+            if json.loads(response) != {"ok": True, "pong": True}:
+                raise RuntimeError("Signed ping did not reach the agent-webhook /webhooks/github/bulgasaribot endpoint")
+            status, _ = post(host, path, secret, valid=False)
+            if status != 401:
                 raise RuntimeError("Invalid webhook signature was not rejected")
         for unmatched in (path + "/", path + "/extra"):
             status, _ = post(host, unmatched, secret)
             if status != 404:
                 raise RuntimeError("Exact-path boundary failed: " + host + unmatched)
-        print("PASS", host, "signed ping and exact-path boundary")
+        print("PASS", host + path, "signed ping and exact-path boundary")
 
     verify_cilium_gateways(context)
     print("PASS Flareway resources, placement, and Cilium Gateways")

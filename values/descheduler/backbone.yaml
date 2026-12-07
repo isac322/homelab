@@ -58,7 +58,6 @@ deschedulerPolicy:
             evictableNamespaces:
               exclude:
                 - agent-builder
-                - issue-agent-runner
             thresholds:
               cpu: 5
               memory: 15

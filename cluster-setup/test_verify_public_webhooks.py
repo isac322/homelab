@@ -387,7 +387,8 @@ def make_gateway_class(
 
 def make_healthy_cluster_state() -> dict[str, object]:
     argocd_secret = b"argocd-test-secret"
-    issue_secret = b"issue-agent-test-secret"
+    haechi_secret = b"haechi-webhook-test-secret"
+    bulgasari_secret = b"bulgasari-webhook-test-secret"
     return {
         "objects": {
             ("flareway-system", "gateway", "public-webhooks"): {
@@ -463,8 +464,8 @@ def make_healthy_cluster_state() -> dict[str, object]:
                     ]
                 },
             },
-            ("issue-agent", "httproute", "issue-agent-webhook"): {
-                "metadata": {"name": "issue-agent-webhook", "namespace": "issue-agent", "generation": 1},
+            ("agent-control", "httproute", "agent-webhook"): {
+                "metadata": {"name": "agent-webhook", "namespace": "agent-control", "generation": 1},
                 "status": {
                     "parents": [
                         {
@@ -482,9 +483,13 @@ def make_healthy_cluster_state() -> dict[str, object]:
                 "metadata": {"name": "argocd-secret", "namespace": "argocd"},
                 "data": {"webhook.github.secret": base64.b64encode(argocd_secret).decode("ascii")},
             },
-            ("issue-agent", "secret", "issue-agent-webhook"): {
-                "metadata": {"name": "issue-agent-webhook", "namespace": "issue-agent"},
-                "data": {"secret": base64.b64encode(issue_secret).decode("ascii")},
+            ("agent-control", "secret", "agent-webhook-secret"): {
+                "metadata": {"name": "agent-webhook-secret", "namespace": "agent-control"},
+                "data": {"secret": base64.b64encode(haechi_secret).decode("ascii")},
+            },
+            ("agent-control", "secret", "bulgasari-webhook-secret"): {
+                "metadata": {"name": "bulgasari-webhook-secret", "namespace": "agent-control"},
+                "data": {"secret": base64.b64encode(bulgasari_secret).decode("ascii")},
             },
             ("ingress-ctrl", "gateway", "bhyoo-gateway"): make_cilium_gateway("bhyoo-gateway", "cilium-access-log", generation=4, accepted_obs=4, programmed_obs=4),
             ("ingress-ctrl", "gateway", "nas-gateway"): make_cilium_gateway("nas-gateway", "cilium-access-log", generation=2, accepted_obs=2, programmed_obs=2),
@@ -494,7 +499,8 @@ def make_healthy_cluster_state() -> dict[str, object]:
         "errors": {},
         "secrets_by_host": {
             ("argocd-webhook.bhyoo.com", "/api/webhook"): argocd_secret,
-            ("issue-agent-webhook.bhyoo.com", "/webhooks/github"): issue_secret,
+            ("agent-webhook.bhyoo.com", "/webhooks/github"): haechi_secret,
+            ("agent-webhook.bhyoo.com", "/webhooks/github/bulgasaribot"): bulgasari_secret,
         },
     }
 
@@ -623,8 +629,10 @@ class WebhookVerifierBase(unittest.TestCase):
                 {},
                 io.BytesIO(b'{"status":"bad_signature"}'),
             )
-        if host.startswith("issue-agent-webhook."):
-            return _FakeHTTPResponse(200, b'{"status":"pong"}')
+        if host.startswith("agent-webhook.") and path == "/webhooks/github/bulgasaribot":
+            return _FakeHTTPResponse(200, b'{"ok":true,"pong":true}')
+        if host.startswith("agent-webhook.") and path == "/webhooks/github":
+            return _FakeHTTPResponse(200, b"ok\n")
         return _FakeHTTPResponse(200, b"ok")
 
     def run_main(self) -> str:
@@ -796,7 +804,7 @@ class VerifyPublicWebhooksContractTests(WebhookVerifierBase):
 
         self.state["errors"].clear()
         canary_secret = "CANARY_RAW_SECRET_NOT_FOR_ERROR"
-        self.state["raw_stdout"] = {("issue-agent", "secret", "issue-agent-webhook"): f'{{"data": "{canary_secret}"'}
+        self.state["raw_stdout"] = {("agent-control", "secret", "bulgasari-webhook-secret"): f'{{"data": "{canary_secret}"'}
         self.write_state()
         env_patch = {
             "PATH": f"{self.tmp}{os.pathsep}{os.environ.get('PATH', '')}",
@@ -805,7 +813,7 @@ class VerifyPublicWebhooksContractTests(WebhookVerifierBase):
         }
         with patch.dict(os.environ, env_patch):
             with self.assertRaises(RuntimeError) as ctx2:
-                self.mod.kubectl("test-ctx", "-n", "issue-agent", "get", "secret", "issue-agent-webhook")
+                self.mod.kubectl("test-ctx", "-n", "agent-control", "get", "secret", "bulgasari-webhook-secret")
         self.assertNotIn(canary_secret, str(ctx2.exception))
 
     def test_qa10a_aggregates_failures_across_both_cilium_gateways(self) -> None:
@@ -863,11 +871,11 @@ class VerifyPublicWebhooksContractTests(WebhookVerifierBase):
     def test_qa12_secrets_not_exposed_in_stdout_or_errors(self) -> None:
         canary = "TOP_SECRET_WEBHOOK_VALUE_XYZ"
         canary_b64 = base64.b64encode(canary.encode("ascii")).decode("ascii")
-        self.state["objects"][("issue-agent", "secret", "issue-agent-webhook")] = {
-            "metadata": {"name": "issue-agent-webhook", "namespace": "issue-agent"},
+        self.state["objects"][("agent-control", "secret", "bulgasari-webhook-secret")] = {
+            "metadata": {"name": "bulgasari-webhook-secret", "namespace": "agent-control"},
             "data": {"secret": canary_b64},
         }
-        self.state["secrets_by_host"][("issue-agent-webhook.bhyoo.com", "/webhooks/github")] = canary.encode("ascii")
+        self.state["secrets_by_host"][("agent-webhook.bhyoo.com", "/webhooks/github/bulgasaribot")] = canary.encode("ascii")
         out = self.run_main()
         self.assertNotIn(canary, out)
         self.assertNotIn(canary_b64, out)
