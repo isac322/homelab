@@ -23,8 +23,6 @@ spec:
       exposure: Public
     - name: issue-agent-webhook
       exposure: Public
-    - name: model-origin
-      exposure: Public
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -62,15 +60,3 @@ spec:
               - key: kubernetes.io/metadata.name
                 operator: In
                 values: [issue-agent]
-    - name: model-origin
-      hostname: model-origin.bhyoo.com
-      protocol: HTTP
-      port: 80
-      allowedRoutes:
-        namespaces:
-          from: Selector
-          selector:
-            matchExpressions:
-              - key: kubernetes.io/metadata.name
-                operator: In
-                values: [model-gateway]
