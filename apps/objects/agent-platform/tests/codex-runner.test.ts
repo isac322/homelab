@@ -173,12 +173,15 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
 
     let capturedCodexHome = '';
     let capturedWorkingDir = '';
+    let capturedModel: string | undefined;
     let capturedEffort: unknown;
     let capturedPrompt = '';
     let capturedSchema: unknown;
     let capturedSignal: AbortSignal | undefined;
     const progressEvents: string[] = [];
     const controller = new AbortController();
+    const previousModel = process.env.CODEX_MODEL;
+    delete process.env.CODEX_MODEL;
 
     try {
       const output = await runCodexPrReview({
@@ -231,6 +234,7 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
           return {
             startThread(threadOpts) {
               capturedWorkingDir = threadOpts?.workingDirectory ?? '';
+              capturedModel = threadOpts?.model;
               capturedEffort = threadOpts?.modelReasoningEffort;
               return {
                 async runStreamed(prompt, turnOpts) {
@@ -279,6 +283,8 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       });
 
       expect(capturedWorkingDir).toBe(repoRoot);
+      expect(capturedModel).toBe('gpt-6.1-terra');
+      expect(output.model).toBe(capturedModel);
       expect(capturedEffort).toBe('medium');
       expect(capturedSignal).toBe(controller.signal);
       expect(capturedPrompt).not.toContain('Repository invariants');
@@ -294,6 +300,8 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
 
       await expect(fs.access(capturedCodexHome)).rejects.toThrow();
     } finally {
+      if (previousModel === undefined) delete process.env.CODEX_MODEL;
+      else process.env.CODEX_MODEL = previousModel;
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
   });

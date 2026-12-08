@@ -243,7 +243,7 @@ export function createSandboxHaechiActivities(options: {
           verdict,
           summary: codexOutput.summary,
           reviewBody: codexOutput.reviewBody,
-          modelSummary: `codex (gpt-6.2-sol ${reviewTier}/${reasoningEffort}${enableCodeGraph ? ' +codegraph' : ''})`,
+          modelSummary: `codex (${codexOutput.model} ${reviewTier}/${reasoningEffort}${enableCodeGraph ? ' +codegraph' : ''})`,
         };
       } finally {
         clearInterval(hbTimer);

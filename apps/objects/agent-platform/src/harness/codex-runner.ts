@@ -462,7 +462,7 @@ export interface RunCodexPrReviewOptions {
 
 export async function runCodexPrReview(
   options: RunCodexPrReviewOptions,
-): Promise<CodexPrReviewOutput> {
+): Promise<CodexPrReviewOutput & { model: string }> {
   const reviewTier = options.reviewTier ?? 'fast';
   const reasoningEffort = options.reasoningEffort ?? (reviewTier === 'deep' ? 'high' : 'medium');
   const enableCodeGraph = options.enableCodeGraph ?? reviewTier === 'deep';
@@ -486,7 +486,7 @@ export async function runCodexPrReview(
   });
 
   try {
-    const model = process.env.CODEX_MODEL ?? 'gpt-6.2-sol';
+    const model = process.env.CODEX_MODEL ?? 'gpt-6.1-terra';
     const codex = options.codexFactory
       ? options.codexFactory(env)
       : new Codex({ env });
@@ -564,7 +564,7 @@ export async function runCodexPrReview(
         return item;
       });
     }
-    return CodexPrReviewOutputSchema.parse(rawParsed);
+    return { ...CodexPrReviewOutputSchema.parse(rawParsed), model };
   } finally {
     await fs.rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
   }
