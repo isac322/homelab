@@ -36,7 +36,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: haechibot-worker
-          image: ghcr.io/isac322/agent-platform:sha-372d1df12859@sha256:b094d6cf5d1cc7ae2b69c3af2646fc8d3e06e2dfb6ea967799986f6c36b69aa6
+          image: ghcr.io/isac322/agent-platform:sha-6516da4a9eaf@sha256:64afefc301aad44d1764c7825839724ea7527a392bd8921fbee52c62ff025f24
           ports:
             - name: health
               containerPort: 8083
