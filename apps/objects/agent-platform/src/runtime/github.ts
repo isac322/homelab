@@ -174,6 +174,7 @@ export async function getPullRequestMetadata(
 export interface RestPullReview {
   id: number;
   state?: string;
+  commit_id?: string;
   html_url?: string;
   body?: string;
   submitted_at?: string;
@@ -1319,6 +1320,95 @@ async function computeDiffStats(
   };
 }
 
+async function ensureBareMirrorSynced(options: {
+  baseDir: string;
+  mirrorDir: string;
+  repo: string;
+  token: string;
+  prNumber?: number;
+  baseRef?: string;
+  baseSha?: string;
+  headSha: string;
+  lastReviewedSha?: string;
+}): Promise<void> {
+  await withGitAskpass(options.baseDir, options.token, async (gitEnv) => {
+    const headFile = path.join(options.mirrorDir, 'HEAD');
+    let initialized = false;
+    try {
+      await fs.access(headFile);
+      initialized = true;
+    } catch {
+      initialized = false;
+    }
+
+    if (!initialized) {
+      await fs.mkdir(options.mirrorDir, { recursive: true });
+      await execFileAsync('git', ['init', '--bare', '-q', options.mirrorDir], { env: gitEnv });
+      await execFileAsync(
+        'git',
+        ['--git-dir', options.mirrorDir, 'remote', 'add', 'origin', `https://github.com/${options.repo}.git`],
+        { env: gitEnv },
+      );
+    }
+
+    const refspecs: string[] = [];
+    if (options.baseRef) {
+      refspecs.push(`+refs/heads/${options.baseRef}:refs/remotes/origin/${options.baseRef}`);
+    }
+    if (options.prNumber !== undefined) {
+      refspecs.push(`+refs/pull/${options.prNumber}/head:refs/remotes/origin/pr-${options.prNumber}`);
+    }
+
+    if (refspecs.length > 0) {
+      await execFileAsync(
+        'git',
+        ['--git-dir', options.mirrorDir, 'fetch', '-q', '--prune', 'origin', ...refspecs],
+        { env: gitEnv },
+      ).catch(async () => {
+        const shas = [options.baseSha, options.headSha].filter((s): s is string => Boolean(s));
+        if (shas.length > 0) {
+          await execFileAsync(
+            'git',
+            ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', ...shas],
+            { env: gitEnv },
+          );
+        }
+      });
+    } else {
+      const shas = [options.baseSha, options.headSha].filter((s): s is string => Boolean(s));
+      if (shas.length > 0) {
+        await execFileAsync(
+          'git',
+          ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', ...shas],
+          { env: gitEnv },
+        );
+      }
+    }
+
+    if (options.baseSha && !(await hasCommitObject(options.mirrorDir, options.baseSha))) {
+      await execFileAsync(
+        'git',
+        ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', options.baseSha],
+        { env: gitEnv },
+      );
+    }
+    if (!(await hasCommitObject(options.mirrorDir, options.headSha))) {
+      await execFileAsync(
+        'git',
+        ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', options.headSha],
+        { env: gitEnv },
+      );
+    }
+    if (options.lastReviewedSha && !(await hasCommitObject(options.mirrorDir, options.lastReviewedSha))) {
+      await execFileAsync(
+        'git',
+        ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', options.lastReviewedSha],
+        { env: gitEnv },
+      ).catch(() => undefined);
+    }
+  });
+}
+
 /**
  * Maintains an incremental bare mirror per repository and computes merge-base,
  * patch-ids, code-only diff metrics, and PR-unique incremental line ranges.
@@ -1337,61 +1427,16 @@ export async function ensureRepoMirrorAndInspect(options: {
   const mirrorDir = mirrorPathForRepo(baseDir, options.repo);
 
   return withRepoLock(options.repo, async () => {
-    await withGitAskpass(baseDir, options.token, async (gitEnv) => {
-      const headFile = path.join(mirrorDir, 'HEAD');
-      let initialized = false;
-      try {
-        await fs.access(headFile);
-        initialized = true;
-      } catch {
-        initialized = false;
-      }
-
-      if (!initialized) {
-        await fs.mkdir(mirrorDir, { recursive: true });
-        await execFileAsync('git', ['init', '--bare', '-q', mirrorDir], { env: gitEnv });
-        await execFileAsync(
-          'git',
-          ['--git-dir', mirrorDir, 'remote', 'add', 'origin', `https://github.com/${options.repo}.git`],
-          { env: gitEnv },
-        );
-      }
-
-      const refspecs = [
-        `+refs/heads/${options.baseRef}:refs/remotes/origin/${options.baseRef}`,
-        `+refs/pull/${options.prNumber}/head:refs/remotes/origin/pr-${options.prNumber}`,
-      ];
-      await execFileAsync('git', ['--git-dir', mirrorDir, 'fetch', '-q', '--prune', 'origin', ...refspecs], {
-        env: gitEnv,
-      }).catch(async () => {
-        await execFileAsync(
-          'git',
-          ['--git-dir', mirrorDir, 'fetch', '-q', 'origin', options.baseSha, options.headSha],
-          { env: gitEnv },
-        );
-      });
-
-      if (!(await hasCommitObject(mirrorDir, options.baseSha))) {
-        await execFileAsync(
-          'git',
-          ['--git-dir', mirrorDir, 'fetch', '-q', 'origin', options.baseSha],
-          { env: gitEnv },
-        );
-      }
-      if (!(await hasCommitObject(mirrorDir, options.headSha))) {
-        await execFileAsync(
-          'git',
-          ['--git-dir', mirrorDir, 'fetch', '-q', 'origin', options.headSha],
-          { env: gitEnv },
-        );
-      }
-      if (options.lastReviewedSha && !(await hasCommitObject(mirrorDir, options.lastReviewedSha))) {
-        await execFileAsync(
-          'git',
-          ['--git-dir', mirrorDir, 'fetch', '-q', 'origin', options.lastReviewedSha],
-          { env: gitEnv },
-        ).catch(() => undefined);
-      }
+    await ensureBareMirrorSynced({
+      baseDir,
+      mirrorDir,
+      repo: options.repo,
+      token: options.token,
+      prNumber: options.prNumber,
+      baseRef: options.baseRef,
+      baseSha: options.baseSha,
+      headSha: options.headSha,
+      lastReviewedSha: options.lastReviewedSha,
     });
 
     let mergeBase = options.baseSha;
@@ -1573,6 +1618,10 @@ async function syncCodegraphInSlot(slotDir: string): Promise<boolean> {
 export async function acquirePrWorktreeSlot(options: {
   repo: string;
   headSha: string;
+  prNumber?: number;
+  baseRef?: string;
+  baseSha?: string;
+  token?: string;
   workspaceBaseDir?: string;
   enableCodeGraph?: boolean;
 }): Promise<AcquiredWorktreeSlot> {
@@ -1597,6 +1646,27 @@ export async function acquirePrWorktreeSlot(options: {
 
   try {
     await withRepoLock(options.repo, async () => {
+      if (options.token) {
+        let mirrorReady = false;
+        try {
+          await fs.access(path.join(mirrorDir, 'HEAD'));
+          mirrorReady = await hasCommitObject(mirrorDir, options.headSha);
+        } catch {
+          mirrorReady = false;
+        }
+        if (!mirrorReady) {
+          await ensureBareMirrorSynced({
+            baseDir,
+            mirrorDir,
+            repo: options.repo,
+            token: options.token,
+            prNumber: options.prNumber,
+            baseRef: options.baseRef,
+            baseSha: options.baseSha,
+            headSha: options.headSha,
+          });
+        }
+      }
       await fs.mkdir(path.dirname(slotDir), { recursive: true });
       await execFileAsync('git', ['--git-dir', mirrorDir, 'worktree', 'prune']).catch(
         () => undefined,

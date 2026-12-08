@@ -505,6 +505,63 @@ describe('agent-webhook (@octokit/webhooks)', () => {
       });
       expect(forkRes.status).toBe(202);
       expect(await forkRes.json()).toEqual({ ok: true, status: 'pull_request_not_managed' });
+
+      // 6. Redelivery with same delivery ID after 503 succeeds instead of being dropped as duplicate
+      const retry503Res = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'x-github-event': 'issue_comment',
+          'x-github-delivery': 'd-503',
+          'x-hub-signature-256': signPayload('bulgasari-secret', mentionBody),
+        },
+        body: mentionBody,
+      });
+      expect(retry503Res.status).toBe(202);
+      expect(await retry503Res.json()).toEqual({ ok: true, status: 'queued', kind: 'issue_comment' });
+
+      // 7. issue_opened handles WorkflowExecutionAlreadyStartedError gracefully without crashing
+      const dupErr = Object.assign(new Error('Workflow execution already started'), {
+        name: 'WorkflowExecutionAlreadyStartedError',
+      });
+      start.mockRejectedValueOnce(dupErr);
+      const dupOpenedBody = JSON.stringify({
+        action: 'opened',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'collaborator', type: 'User' },
+        issue: { number: 77, title: 'Collab issue', body: 'details', user: { login: 'collaborator' }, labels: [] },
+      });
+      const dupOpenedServer = createWebhookServer({
+        webhookSecret: 'haechi-secret',
+        bulgasariWebhookSecret: 'bulgasari-secret',
+        controlTaskQueue: 'agent-control',
+        sandboxTaskQueue: 'haechi-sandbox',
+        builderTaskQueue: 'bulgasari-builder',
+        projectOwnerMap: new Map([['isac322/cc-lb', 'isac322']]),
+        temporalClient,
+        trustedLookup: async (_repo, login) => login === 'collaborator' || login === 'isac322',
+      });
+      await new Promise<void>((resolve) => dupOpenedServer.listen(0, '127.0.0.1', resolve));
+      try {
+        const dAddr = dupOpenedServer.address();
+        const dUrl = `http://127.0.0.1:${typeof dAddr === 'object' && dAddr ? dAddr.port : 0}`;
+        const dupRes = await fetch(`${dUrl}/webhooks/github/bulgasaribot`, {
+          method: 'POST',
+          headers: {
+            'x-github-event': 'issues',
+            'x-github-delivery': 'd-opened-dup',
+            'x-hub-signature-256': signPayload('bulgasari-secret', dupOpenedBody),
+          },
+          body: dupOpenedBody,
+        });
+        expect(dupRes.status).toBe(200);
+        expect(await dupRes.json()).toEqual({
+          ok: true,
+          status: 'already_running',
+          kind: 'issue_opened',
+        });
+      } finally {
+        await new Promise<void>((resolve) => dupOpenedServer.close(() => resolve()));
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

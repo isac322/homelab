@@ -45,7 +45,7 @@ PR이 대상이면 blocking은 "머지 전 필수 수정"이다. 실행하지 �
 ## 5. 라운드 상한과 종료
 
 - 반박 라운드는 기본 2회다. 새 증거 없이 같은 논점이 반복되면 즉시 arbiter로 넘긴다.
-- 계획·리뷰 게이트도 같은 상한을 쓴다. 사전 리뷰가 2라운드를 넘으면 남은 쟁점을 정리해 arbiter 판정이나 `isac-decision-brief` 형식의 결과 `questions`(ReviewResult면 body)로 넘기고 기다리지 않는다.
+- 계획·리뷰 게이트도 같은 상한을 쓴다. 사전 리뷰가 2라운드를 넘으면 남은 쟁점을 정리해 arbiter 판정이나 `isac-decision-brief` 형식의 결과 `questions`로 넘기고 기다리지 않는다.
 - 수정 → 재검증 루프(MAC-16)는 상한이 없다. 같은 finding이 2회 연속 닫히지 않으면 owner 교체나 접근 재검토를 arbiter가 정한다.
 
 ## 6. 사용자 보고 형식 (결과의 `summary`)

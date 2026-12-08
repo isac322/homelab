@@ -15,5 +15,7 @@ spec:
     - namespace: agent-builder
       name: backbone
   clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+    - group: ''
+      kind: Namespace
+    - group: 'objectstorage.k8s.io'
+      kind: Bucket

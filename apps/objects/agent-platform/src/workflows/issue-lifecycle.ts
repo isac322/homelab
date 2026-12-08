@@ -144,8 +144,10 @@ export async function issueLifecycleWorkflow(
   let codexLastTurnAtMs = input.codexLastTurnAtMs ?? null;
   let codexLastInputTokens = input.codexLastInputTokens ?? null;
   let isClosed = false;
-  let prDirty = Boolean(input.prNumber && !input.isContinueAsNew && input.triggerKind === 'pr_signal');
-  let checksPending = false;
+  let prDirty =
+    input.prDirty ??
+    Boolean(input.prNumber && !input.isContinueAsNew && input.triggerKind === 'pr_signal');
+  let checksPending = input.checksPending ?? false;
   let activeScope: CancellationScope | null = null;
   let attentionActionRequested: 'retry' | 'dismiss' | null = null;
 
@@ -167,6 +169,13 @@ export async function issueLifecycleWorkflow(
     if (pendingComments.length < MAX_QUEUED_SIGNALS) {
       pendingComments.push(event);
     }
+    if (
+      state.phase === 'needs_attention' &&
+      event.actorTrusted &&
+      /@bulgasaribot\b/i.test(event.body)
+    ) {
+      attentionActionRequested = 'retry';
+    }
   });
 
   setHandler(issueEditedSignal, (event) => {
@@ -187,6 +196,9 @@ export async function issueLifecycleWorkflow(
     }
     if (pendingPrSignals.length < MAX_QUEUED_SIGNALS) {
       pendingPrSignals.push(event);
+    }
+    if (state.phase === 'needs_attention' && event.manual?.actorTrusted) {
+      attentionActionRequested = 'retry';
     }
   });
 
@@ -370,6 +382,20 @@ export async function issueLifecycleWorkflow(
           markerKey: `pr-note:${params.deliveryId}:${pushed.headSha.slice(0, 12)}`,
           body: noteBody,
         });
+      } else if (!state.prNumber) {
+        await enterNeedsAttention(
+          params.mode,
+          'Agent returned status="ready" with no commits ahead of base branch.',
+          state.issueNumber,
+        );
+        return;
+      } else if (res.issue_comment) {
+        await control.postIdempotentCommentActivity({
+          repo: state.repo,
+          issueNumber: state.prNumber,
+          markerKey: `ready-noop:${params.deliveryId}`,
+          body: res.issue_comment,
+        });
       }
 
       await clearAttentionIfActive();
@@ -513,7 +539,7 @@ export async function issueLifecycleWorkflow(
     await clearAttentionIfActive();
     state.phase = 'triaged';
 
-    if (t.next_action === 'implement' && t.implementation_brief) {
+    if (!isClosed && t.next_action === 'implement' && t.implementation_brief) {
       implementationBrief = t.implementation_brief;
       state.phase = 'implementing';
       const implOut = await runCodingStage({
@@ -606,14 +632,16 @@ export async function issueLifecycleWorkflow(
         prDirty = true;
       } else {
         state.phase = 'triage';
-        pendingComments.unshift({
-          deliveryId: `retry-${workflowInfo().historyLength}`,
-          commentId: 0,
-          author: input.projectOwner,
-          actorTrusted: true,
-          title: currentTitle,
-          body: 'Operator requested retry.',
-        });
+        if (pendingComments.length === 0) {
+          pendingComments.unshift({
+            deliveryId: `retry-${workflowInfo().historyLength}`,
+            commentId: 0,
+            author: input.projectOwner,
+            actorTrusted: true,
+            title: currentTitle,
+            body: 'Operator requested retry.',
+          });
+        }
       }
     }
 
@@ -923,6 +951,8 @@ export async function issueLifecycleWorkflow(
         codexLastTurnAtMs,
         codexLastInputTokens,
         attentionState: state.attentionState,
+        checksPending,
+        prDirty,
         pendingComments,
         pendingEdits,
         pendingPrSignals,

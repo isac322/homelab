@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Context } from '@temporalio/activity';
+import { ApplicationFailure, Context } from '@temporalio/activity';
 import { TestWorkflowEnvironment } from '@temporalio/testing';
 import { bundleWorkflowCode, Worker } from '@temporalio/worker';
 import type {
@@ -801,6 +801,170 @@ describe('Temporal Entity Workflows', () => {
       expect(done.phase).toBe('closed');
       expect(actions).toContain(`merge:501:${prState.headSha}`);
       expect(actions).toContain('cleanup:202');
+    });
+  }, 30000);
+
+  it('wakes issueLifecycleWorkflow from needs_attention on trusted @bulgasaribot mention and flags empty ready commits', async () => {
+    let failTriageOnce = true;
+    const appliedLabels: string[][] = [];
+    const comments: string[] = [];
+
+    const builder: BulgasariBuilderActivities = {
+      async runBulgasariCodingActivity(input) {
+        if (input.mode === 'triage' && failTriageOnce) {
+          failTriageOnce = false;
+          throw ApplicationFailure.nonRetryable('simulated triage failure', 'BulgasariNonRetryableError');
+        }
+        return {
+          mode: input.mode,
+          codexThreadId: 'th-attn',
+          turnCount: 1,
+          inputTokens: 50,
+          cachedInputTokens: 0,
+          outputTokens: 20,
+          resumed: false,
+          ...(input.mode === 'triage'
+            ? {
+                triageResult: {
+                  status: 'triaged' as const,
+                  verdict: 'CONFIRMED_CURRENT' as const,
+                  fault_domain: 'product' as const,
+                  duplicate_of: null,
+                  labels: { add: ['repro:reproduced', 'triage:fix-direction-decided'], remove: [] },
+                  comment: 'Confirmed.',
+                  next_action: 'implement' as const,
+                  implementation_brief: 'Implement fix.',
+                  questions: [],
+                  summary: 'Ready.',
+                  blockers: [],
+                  security_advisory: null,
+                },
+              }
+            : {
+                implementResult: {
+                  status: 'ready' as const,
+                  pr: { title: 'fix: noop', body: 'Fixes #303' },
+                  issue_comment: null,
+                  questions: [],
+                  summary: 'Ready without commits.',
+                  blockers: [],
+                  local_checks: [{ command: 'cargo test', exit_code: 0 }],
+                  visual_evidence_manifest: null,
+                },
+              }),
+        };
+      },
+      async packageAndUploadWorkspaceActivity() {
+        return {
+          hasChanges: false,
+          branchName: 'bulgasaribot/issue-303',
+          baseSha: 'b'.repeat(40),
+          headSha: 'b'.repeat(40),
+          remoteHeadSha: null,
+          visualArtifacts: [],
+        };
+      },
+      async cleanupIssueWorkspaceActivity() {
+        return { removedWorktree: true, removedCodexHome: true };
+      },
+      async runBuilderMaintenanceActivity() {
+        return { prunedCaches: false, requestedDockerJanitor: false };
+      },
+    };
+
+    const control: BulgasariControlActivities = {
+      async postCommentReactionActivity() {},
+      async applyIssueLabelsActivity(input) {
+        appliedLabels.push(input.add);
+        return { applied: input.add, removed: input.remove };
+      },
+      async postIdempotentCommentActivity(input) {
+        comments.push(input.body);
+        return { commentId: 1, url: 'https://github.com/isac322/cc-lb/issues/303#1', created: true };
+      },
+      async createSecurityAdvisoryActivity() {
+        return { htmlUrl: 'https://github.com/isac322/cc-lb/security/advisories/GHSA-1', created: true };
+      },
+      async mintStagingUploadTicketsActivity(input) {
+        return {
+          bundleS3Key: `staging/${input.repo}/issue-${input.issueNumber}/${input.runId}/changes.bundle`,
+          bundlePutUrl: 'http://s3/bundle',
+          logS3Key: `staging/${input.repo}/issue-${input.issueNumber}/${input.runId}/turn.jsonl`,
+          logPutUrl: 'http://s3/log',
+          visualPutTickets: [],
+        };
+      },
+      async publishBundleAndPrActivity() {
+        throw new Error('should not push bundle when hasChanges is false');
+      },
+      async publishVisualEvidenceActivity() {
+        return { evidenceUrl: 'http://x', bodyUpdated: false };
+      },
+      async reconcilePrStateActivity() {
+        throw new Error('unused');
+      },
+      async assignAndNotifyPrReadyActivity() {
+        return { notified: false, assigned: false };
+      },
+      async squashMergePrActivity() {
+        return { merged: false, sha: '' };
+      },
+      async signalHaechiRereviewActivity() {},
+      async sweepStaleStagingObjectsActivity() {
+        return { deletedCount: 0 };
+      },
+    };
+
+    const taskQueue = `test-bulgasari-attn-${Date.now()}`;
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      namespace: testEnv.namespace,
+      taskQueue,
+      workflowBundle,
+      activities: { ...builder, ...control },
+    });
+
+    await worker.runUntil(async () => {
+      const handle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
+        taskQueue,
+        workflowId: `issue-attn-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            issueNumber: 303,
+            defaultBranch: 'master',
+            title: 'Retry test',
+            body: 'desc',
+            actor: 'collaborator',
+            actorTrusted: true,
+            projectOwner: 'isac322',
+            builderTaskQueue: taskQueue,
+            controlTaskQueue: taskQueue,
+          },
+        ],
+      });
+
+      await testEnv.sleep('5 seconds');
+      let st = await handle.query(getIssueStateQuery);
+      expect(st.phase).toBe('needs_attention');
+
+      await handle.signal(issueCommentSignal, {
+        deliveryId: 'd-wake',
+        commentId: 12,
+        author: 'isac322',
+        actorTrusted: true,
+        title: 'Retry test',
+        body: '@bulgasaribot try again please',
+      });
+      await testEnv.sleep('500 milliseconds');
+
+      st = await handle.query(getIssueStateQuery);
+      expect(st.phase).toBe('needs_attention');
+      expect(comments.some((c) => c.includes('no commits ahead of base branch'))).toBe(true);
+      expect(appliedLabels.some((a) => a.includes('agent:needs-attention'))).toBe(true);
+
+      await handle.signal(issueClosedSignal);
+      await handle.result();
     });
   }, 30000);
 });

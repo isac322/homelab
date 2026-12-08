@@ -79,7 +79,7 @@ find /dev -xdev -type b -exec rm -f {} + ||
 
 # Precreate the checkouts dir inside the shared home PVC. Kubelet auto-creates
 # a missing subPath directory but as root:root; chown here (non-recursive) so
-# the runner (uid/gid 1000) keeps writing it.
+# bulgasaribot-worker (uid/gid 1000) keeps writing it.
 mkdir -p "$CHECKOUTS"
 # BusyBox `install -d` does not adjust an existing directory, so fix ownership
 # and mode explicitly (non-recursive; contents stay untouched).

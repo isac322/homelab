@@ -187,4 +187,26 @@ describe('Bulgasaribot Intake Classifier', () => {
       expect(untrustedRes.manual?.mergeRequested).toBe(false);
     }
   });
+
+  it('routes issues.closed even when closed by a bot account', async () => {
+    const botClosed = {
+      action: 'closed',
+      repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+      sender: { login: 'github-actions[bot]', type: 'Bot' },
+      issue: { number: 305, title: 'Stale issue', body: 'desc', user: { login: 'isac322' }, labels: [] },
+    };
+    expect(
+      await classifyBulgasariEvent({
+        event: 'issues',
+        deliveryId: 'd-bot-close',
+        payload: botClosed,
+        trusted,
+      }),
+    ).toEqual({
+      kind: 'issue_closed',
+      deliveryId: 'd-bot-close',
+      repo: 'isac322/cc-lb',
+      issueNumber: 305,
+    });
+  });
 });

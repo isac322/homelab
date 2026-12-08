@@ -64,7 +64,7 @@ description: Use in the issue-agent `triage` mode (a new issue, or a new comment
 
 ## 0. 프로젝트 훅과 모드
 
-`gh repo view --json nameWithOwner,visibility`로 대상 저장소를 확인하고, 이 스킬의 `references/projects/<owner>__<repo>.md`가 있으면 먼저 읽는다(공개 저장소만 여기 둔다). 비공개 저장소의 프로젝트 사실은 그 저장소 자체 지침(AGENTS.md, `.agents/skills`)에 있다. 프로젝트 문서는 기본값을 좁히거나 구체화할 수 있지만 `[U]` 규칙과 전역 가드를 완화하지 못한다.
+`gh repo view --json nameWithOwner,visibility`로 대상 저장소를 확인하고, 저장소별 관례는 해당 저장소 자체 지침(`AGENTS.md`, `CLAUDE.md`, `.agents/skills`)을 읽고 따른다(`references/defaults.md`의 기본값은 `[U]` 규칙과 전역 가드를 완화하지 못한다).
 
 게시/초안 모드 판별은 하지 않는다. 라벨·댓글은 항상 TriageResult(`labels`, `comment`)에 초안으로 담고, scratch 사본은 `/tmp/issue-agent/<worktree-name>/`에 둔다.
 
@@ -151,7 +151,7 @@ description: Use in the issue-agent `triage` mode (a new issue, or a new comment
 
 ## 9. 위임과 안전
 
-- **TRI-38** [U] 여러 이슈를 다루면 중복 제거 이후 이슈별 과정(재현, 판정, 원인, 방향, 초안)은 `isac-multi-agent-consensus`의 항목별 담당 방식으로 이슈마다 병렬 위임한다. 게시 주체는 control-worker가다.
+- **TRI-38** [U] 여러 이슈를 다루면 중복 제거 이후 이슈별 과정(재현, 판정, 원인, 방향, 초안)은 `isac-multi-agent-consensus`의 항목별 담당 방식으로 이슈마다 병렬 위임한다. 게시 주체는 control-worker다.
 - **TRI-39** 담당자 브리프, 산출물 계약(`dossier.md`, `result.json`, `comment.md`), 반환 필드와 verdict는 `references/defaults.md` 기본값을 쓴다.
 - **TRI-40** 재현은 일회용 격리 자원에서만 하고, 이슈 워크트리의 추적 파일과 공유·라이브 환경의 기존 자원은 읽기만 한다. 끝나면 만든 자원을 정리했다는 증거를 남긴다. 라이브 변경이 필요한 판별은 코드 추론으로 표시하거나 승인 요청을 `questions`에 넣고 `next_action: await_decision`으로 끝낸다.
 

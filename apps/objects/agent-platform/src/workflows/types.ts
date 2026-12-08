@@ -229,6 +229,8 @@ export interface IssueLifecycleWorkflowInput {
   codexLastTurnAtMs?: number | null;
   codexLastInputTokens?: number | null;
   attentionState?: BulgasariAttentionState;
+  checksPending?: boolean;
+  prDirty?: boolean;
   pendingComments?: IssueCommentSignalEvent[];
   pendingEdits?: IssueEditedSignalEvent[];
   pendingPrSignals?: PrSignalEvent[];

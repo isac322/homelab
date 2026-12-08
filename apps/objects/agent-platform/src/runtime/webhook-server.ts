@@ -398,9 +398,11 @@ async function handleBulgasariWebhookRequest(params: {
     });
   } catch (err) {
     if (err instanceof TrustUnavailableError) {
+      params.recentDeliveries.delete(delivery);
       writeJson(res, 503, { error: 'permission_unavailable', detail: err.message });
       return;
     }
+    params.recentDeliveries.delete(delivery);
     throw err;
   }
 
@@ -415,27 +417,38 @@ async function handleBulgasariWebhookRequest(params: {
 
   if (classified.kind === 'issue_opened') {
     if (tc) {
-      await tc.workflow.start(issueLifecycleWorkflow, {
-        taskQueue: deps.controlTaskQueue,
-        workflowId: `issue-lifecycle:${classified.repo}#${classified.issueNumber}`,
-        workflowIdReusePolicy: 'ALLOW_DUPLICATE',
-        args: [
-          {
-            repo: classified.repo,
-            issueNumber: classified.issueNumber,
-            defaultBranch: classified.defaultBranch,
-            title: classified.title,
-            body: classified.body,
-            actor: classified.actor,
-            actorTrusted: classified.trusted,
-            projectOwner: profile.projectOwner,
-            deliveryId: classified.deliveryId,
-            triggerKind: 'issue_opened',
-            builderTaskQueue,
-            controlTaskQueue: deps.controlTaskQueue,
-          },
-        ],
-      });
+      try {
+        await tc.workflow.start(issueLifecycleWorkflow, {
+          taskQueue: deps.controlTaskQueue,
+          workflowId: `issue-lifecycle:${classified.repo}#${classified.issueNumber}`,
+          workflowIdReusePolicy: 'ALLOW_DUPLICATE',
+          args: [
+            {
+              repo: classified.repo,
+              issueNumber: classified.issueNumber,
+              defaultBranch: classified.defaultBranch,
+              title: classified.title,
+              body: classified.body,
+              actor: classified.actor,
+              actorTrusted: classified.trusted,
+              projectOwner: profile.projectOwner,
+              deliveryId: classified.deliveryId,
+              triggerKind: 'issue_opened',
+              builderTaskQueue,
+              controlTaskQueue: deps.controlTaskQueue,
+            },
+          ],
+        });
+      } catch (err) {
+        const msg = (err as Error).message ?? '';
+        if ((err as Error).name === 'WorkflowExecutionAlreadyStartedError' || msg.includes('already started')) {
+          writeJson(res, 200, { ok: true, status: 'already_running', kind: 'issue_opened' });
+          return;
+        }
+        params.recentDeliveries.delete(delivery);
+        writeJson(res, 503, { error: 'temporal_unavailable', detail: msg });
+        return;
+      }
     }
     writeJson(res, 202, { ok: true, status: 'queued', kind: 'issue_opened' });
     return;
@@ -443,38 +456,44 @@ async function handleBulgasariWebhookRequest(params: {
 
   if (classified.kind === 'issue_comment') {
     if (tc) {
-      await tc.workflow.signalWithStart(issueLifecycleWorkflow, {
-        taskQueue: deps.controlTaskQueue,
-        workflowId: `issue-lifecycle:${classified.repo}#${classified.issueNumber}`,
-        workflowIdReusePolicy: 'ALLOW_DUPLICATE',
-        args: [
-          {
-            repo: classified.repo,
-            issueNumber: classified.issueNumber,
-            defaultBranch: classified.defaultBranch,
-            title: classified.title,
-            body: classified.issueBody,
-            actor: classified.actor,
-            actorTrusted: classified.trusted,
-            projectOwner: profile.projectOwner,
-            deliveryId: classified.deliveryId,
-            triggerKind: 'issue_comment',
-            builderTaskQueue,
-            controlTaskQueue: deps.controlTaskQueue,
-          },
-        ],
-        signal: issueCommentSignal,
-        signalArgs: [
-          {
-            deliveryId: classified.deliveryId,
-            commentId: classified.commentId,
-            author: classified.actor,
-            actorTrusted: classified.trusted,
-            title: classified.title,
-            body: classified.body,
-          },
-        ],
-      });
+      try {
+        await tc.workflow.signalWithStart(issueLifecycleWorkflow, {
+          taskQueue: deps.controlTaskQueue,
+          workflowId: `issue-lifecycle:${classified.repo}#${classified.issueNumber}`,
+          workflowIdReusePolicy: 'ALLOW_DUPLICATE',
+          args: [
+            {
+              repo: classified.repo,
+              issueNumber: classified.issueNumber,
+              defaultBranch: classified.defaultBranch,
+              title: classified.title,
+              body: classified.issueBody,
+              actor: classified.actor,
+              actorTrusted: classified.trusted,
+              projectOwner: profile.projectOwner,
+              deliveryId: classified.deliveryId,
+              triggerKind: 'issue_comment',
+              builderTaskQueue,
+              controlTaskQueue: deps.controlTaskQueue,
+            },
+          ],
+          signal: issueCommentSignal,
+          signalArgs: [
+            {
+              deliveryId: classified.deliveryId,
+              commentId: classified.commentId,
+              author: classified.actor,
+              actorTrusted: classified.trusted,
+              title: classified.title,
+              body: classified.body,
+            },
+          ],
+        });
+      } catch (err) {
+        params.recentDeliveries.delete(delivery);
+        writeJson(res, 503, { error: 'temporal_unavailable', detail: (err as Error).message });
+        return;
+      }
     }
     writeJson(res, 202, { ok: true, status: 'queued', kind: 'issue_comment' });
     return;
@@ -576,12 +595,18 @@ async function handleBulgasariWebhookRequest(params: {
   };
 
   if (classified.managedIssue !== undefined && classified.prNumber !== undefined) {
-    await signalTargetIssue({
-      issueNumber: classified.managedIssue,
-      prNumber: classified.prNumber,
-      branchName: classified.branchName,
-      headSha: classified.headSha,
-    });
+    try {
+      await signalTargetIssue({
+        issueNumber: classified.managedIssue,
+        prNumber: classified.prNumber,
+        branchName: classified.branchName,
+        headSha: classified.headSha,
+      });
+    } catch (err) {
+      params.recentDeliveries.delete(delivery);
+      writeJson(res, 503, { error: 'temporal_unavailable', detail: (err as Error).message });
+      return;
+    }
     writeJson(res, 202, { ok: true, status: 'signaled', kind: 'pr_signal' });
     return;
   }
@@ -591,6 +616,7 @@ async function handleBulgasariWebhookRequest(params: {
     try {
       prMeta = await prLookup(classified.repo, classified.prNumber);
     } catch (err) {
+      params.recentDeliveries.delete(delivery);
       writeJson(res, 503, { error: 'pr_state_unavailable', detail: (err as Error).message });
       return;
     }
@@ -599,12 +625,18 @@ async function handleBulgasariWebhookRequest(params: {
       writeJson(res, 202, { ok: true, status: 'pull_request_not_managed' });
       return;
     }
-    await signalTargetIssue({
-      issueNumber: mappedIssue,
-      prNumber: prMeta.number,
-      branchName: prMeta.headRef,
-      headSha: prMeta.headSha,
-    });
+    try {
+      await signalTargetIssue({
+        issueNumber: mappedIssue,
+        prNumber: prMeta.number,
+        branchName: prMeta.headRef,
+        headSha: prMeta.headSha,
+      });
+    } catch (err) {
+      params.recentDeliveries.delete(delivery);
+      writeJson(res, 503, { error: 'temporal_unavailable', detail: (err as Error).message });
+      return;
+    }
     writeJson(res, 202, { ok: true, status: 'signaled', kind: 'pr_signal' });
     return;
   }
@@ -670,31 +702,40 @@ export function createWebhookServer(deps: WebhookServerDeps): http.Server {
   const recentDeliveries = new Set<string>();
 
   return http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
-    if (req.method === 'GET' && reqUrl.pathname === '/healthz') {
-      writeJson(res, 200, {
-        status: 'ok',
-        role: 'agent-webhook',
-        repos: [...deps.projectOwnerMap.keys()],
-        bulgasariEnabled: Boolean(bulgasariWebhooks),
-      });
-      return;
-    }
+    try {
+      const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+      if (req.method === 'GET' && reqUrl.pathname === '/healthz') {
+        writeJson(res, 200, {
+          status: 'ok',
+          role: 'agent-webhook',
+          repos: [...deps.projectOwnerMap.keys()],
+          bulgasariEnabled: Boolean(bulgasariWebhooks),
+        });
+        return;
+      }
 
-    if (reqUrl.pathname === BULGASARI_WEBHOOK_PATH && bulgasariWebhooks) {
-      await handleBulgasariWebhookRequest({
-        req,
-        res,
-        webhooks: bulgasariWebhooks,
-        deps,
-        recentDeliveries,
-      });
-      return;
-    }
+      if (reqUrl.pathname === BULGASARI_WEBHOOK_PATH && bulgasariWebhooks) {
+        await handleBulgasariWebhookRequest({
+          req,
+          res,
+          webhooks: bulgasariWebhooks,
+          deps,
+          recentDeliveries,
+        });
+        return;
+      }
 
-    const handled = await haechiMiddleware(req, res);
-    if (!handled && !res.writableEnded) {
-      writeJson(res, 404, { error: 'not found' });
+      const handled = await haechiMiddleware(req, res);
+      if (!handled && !res.writableEnded) {
+        writeJson(res, 404, { error: 'not found' });
+      }
+    } catch (err) {
+      console.error('[agent-webhook] unhandled request error:', err);
+      if (!res.headersSent) {
+        writeJson(res, 500, { error: 'internal_error' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
 }
