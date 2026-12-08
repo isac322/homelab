@@ -33,7 +33,6 @@ async function withServer(
   } as unknown as Pick<Client, 'workflow'>;
 
   const server = createWebhookServer({
-    port: 0,
     webhookSecret: 'test-webhook-secret',
     controlTaskQueue: 'agent-control',
     sandboxTaskQueue: 'haechi-sandbox',
@@ -394,7 +393,6 @@ describe('agent-webhook (@octokit/webhooks)', () => {
 
     let throwTrust = false;
     const server = createWebhookServer({
-      port: 0,
       webhookSecret: 'haechi-secret',
       bulgasariWebhookSecret: 'bulgasari-secret',
       controlTaskQueue: 'agent-control',

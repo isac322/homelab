@@ -52,8 +52,6 @@ RUN cd /opt/agent-platform/tools \
 RUN install -d -m 0755 /etc/codex /etc/codex/hooks
 COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md agent-platform/codex/pr-review.md /etc/codex/
 
-RUN useradd --create-home --uid 1000 --shell /bin/bash agent || true
-
 WORKDIR /app
 
 COPY --from=builder /app/package.json ./

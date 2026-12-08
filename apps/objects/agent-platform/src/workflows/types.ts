@@ -20,14 +20,10 @@ import type {
 
 export const CONTINUE_AS_NEW_HISTORY_THRESHOLD = 2500;
 export const DEFAULT_NORMAL_DEBOUNCE_MS = 20_000;
-export const DEFAULT_FORCE_PUSH_DEBOUNCE_MS = 60_000;
 
 export interface SynchronizeEvent {
   headSha: string;
   baseSha: string;
-  forced?: boolean;
-  previousPatchIds?: string[];
-  currentPatchIds?: string[];
 }
 
 export interface MentionEvent {
@@ -41,14 +37,12 @@ export interface ReviewThreadCommentSummary {
   author: string;
   role: 'bot' | 'maintainer' | 'author:untrusted';
   body: string;
-  createdAt: string;
 }
 
 export interface PrReviewThreadSummary {
   threadId: string;
   isResolved: boolean;
   resolvedBy?: string;
-  resolvedByMaintainer: boolean;
   isOutdated: boolean;
   path: string | null;
   line: number | null;
@@ -74,10 +68,8 @@ export interface PrReviewWorkflowInput {
   prNumber: number;
   baseSha: string;
   headSha: string;
-  isDependabot: boolean;
   round?: number;
   normalDebounceMs?: number;
-  forcePushDebounceMs?: number;
   lastReviewedSha?: string;
   lastReviewedAt?: string;
   lastPatchIds?: string[];
@@ -111,7 +103,6 @@ export interface PrReviewWorkflowState {
 export interface PreflightResult {
   shouldReview: boolean;
   skipReason?: 'closed' | 'draft' | 'clean_carryover';
-  carryoverApproved?: boolean;
   projectOwner: string;
   baseRef: string;
   baseSha?: string;
@@ -217,10 +208,8 @@ export interface IssueLifecycleWorkflowInput {
   actor: string;
   actorTrusted: boolean;
   projectOwner: string;
-  visualPaths?: string[];
   deliveryId?: string;
   triggerKind?: 'issue_opened' | 'issue_comment' | 'pr_signal';
-  triggerCommentId?: number;
   builderTaskQueue?: string;
   controlTaskQueue?: string;
   // Carryover state across Continue-As-New:
@@ -243,7 +232,6 @@ export interface IssueLifecycleWorkflowInput {
   pendingComments?: IssueCommentSignalEvent[];
   pendingEdits?: IssueEditedSignalEvent[];
   pendingPrSignals?: PrSignalEvent[];
-  lastPrCheckWaitMs?: number;
 }
 
 export interface IssueLifecycleState {
@@ -252,7 +240,6 @@ export interface IssueLifecycleState {
   phase:
     | 'triage'
     | 'triaged'
-    | 'implement'
     | 'implementing'
     | 'monitoring'
     | 'pr_repair'
@@ -336,12 +323,6 @@ export interface RunBulgasariCodingActivityOutput {
 }
 
 export type {
-  BulgasariRunMode,
-  ImplementResultPayload,
-  ManualPrSignal,
   PrFindingsSnapshot,
-  RepairStreaksState,
   SecurityAdvisoryPayload,
-  TriageResultPayload,
-  VisualMediaType,
 };

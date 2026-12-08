@@ -252,9 +252,7 @@ export function createControlActivities(options: {
         const statusDesc =
           input.verdict.event === 'APPROVE'
             ? 'Approved by haechibot[bot]'
-            : input.verdict.event === 'REQUEST_CHANGES'
-              ? 'Changes requested'
-              : 'Not approved';
+            : 'Changes requested';
         await setReviewCommitStatus({
           repo: input.repo,
           sha: input.headSha,

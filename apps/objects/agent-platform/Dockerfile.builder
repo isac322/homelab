@@ -11,11 +11,10 @@ COPY agent-platform/package.json agent-platform/pnpm-lock.yaml agent-platform/pn
 RUN pnpm install --frozen-lockfile
 
 COPY agent-platform/tsconfig.json ./
-COPY agent-platform/scripts ./scripts
 COPY agent-platform/src ./src
 COPY agent-platform/profiles ./profiles
 
-RUN pnpm build && pnpm build:bundle && pnpm prune --prod
+RUN pnpm build && pnpm prune --prod
 
 FROM docker:29.10.0-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker-cli
 
@@ -111,7 +110,7 @@ COPY --from=ts-builder /app/node_modules ./node_modules
 COPY --from=ts-builder /app/dist ./dist
 COPY --from=ts-builder /app/profiles ./profiles
 
-RUN mkdir -p /workspace /home/agent/checkouts && chown -R 1000:1000 /app /workspace /home/agent
+RUN mkdir -p /home/agent/checkouts && chown -R 1000:1000 /app /home/agent
 
 ENV NODE_ENV=production \
     HOME=/home/agent \

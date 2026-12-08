@@ -1,5 +1,5 @@
 // issue-agent-authz is a legacy (v1) Docker Engine authorization plugin for
-// the issue-agent runner pod's dockerd sidecar. dockerd discovers it through
+// the agent-builder pod's dockerd sidecar. dockerd discovers it through
 // /run/docker/plugins/issue-agent-authz.sock and consults it for every API
 // request (--authorization-plugin=issue-agent-authz). A plugin error or an
 // unreachable socket makes dockerd fail the request, so the policy fails

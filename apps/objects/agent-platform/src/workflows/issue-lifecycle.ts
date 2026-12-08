@@ -973,7 +973,7 @@ function reconOrIssue(state: IssueLifecycleState): number {
 }
 
 /**
- * Scheduled maintenance workflow running daily on Temporal Schedule to prune stale
+ * Scheduled maintenance workflow running every 30 minutes on Temporal Schedule to prune stale
  * S3 staging artifacts and trigger builder cache/dockerd-janitor GC when idle.
  */
 export async function bulgasariMaintenanceWorkflow(): Promise<{

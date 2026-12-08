@@ -91,9 +91,6 @@ describe('P0/P1 Policy, Anti-Goalpost Demotion & Thread Actions', () => {
         {
           threadId: 'PRRT_unauth',
           fingerprint: fp,
-          path: 'src/lib.rs',
-          line: 42,
-          severity: 'P1',
           maintainerParticipated: false,
         },
       ],

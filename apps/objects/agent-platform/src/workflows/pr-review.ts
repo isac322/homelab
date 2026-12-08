@@ -12,7 +12,6 @@ import {
 import type { HaechiActivities } from '../activities/index.js';
 import {
   CONTINUE_AS_NEW_HISTORY_THRESHOLD,
-  DEFAULT_FORCE_PUSH_DEBOUNCE_MS,
   DEFAULT_NORMAL_DEBOUNCE_MS,
   type MentionEvent,
   type PrReviewWorkflowInput,
@@ -63,7 +62,6 @@ export async function prReviewWorkflow(
   input: PrReviewWorkflowInput,
 ): Promise<PrReviewWorkflowState> {
   const normalDebounceMs = input.normalDebounceMs ?? DEFAULT_NORMAL_DEBOUNCE_MS;
-  const forcePushDebounceMs = input.forcePushDebounceMs ?? DEFAULT_FORCE_PUSH_DEBOUNCE_MS;
   const sandboxQueueOpt = input.sandboxTaskQueue ? { taskQueue: input.sandboxTaskQueue } : {};
 
   const preflightActivities = proxyActivities<Pick<HaechiActivities, 'preflightPrActivity'>>({
@@ -190,14 +188,9 @@ export async function prReviewWorkflow(
       const targetMentions = [...pendingMentions];
       const mentionOnly =
         targetMentions.length > 0 &&
-        !target.forced &&
         Boolean(state.lastReviewedSha) &&
         target.headSha === state.lastReviewedSha;
-      const delayMs = target.forced
-        ? forcePushDebounceMs
-        : mentionOnly
-          ? Math.min(normalDebounceMs, 1000)
-          : normalDebounceMs;
+      const delayMs = mentionOnly ? Math.min(normalDebounceMs, 1000) : normalDebounceMs;
 
       pendingSync = null;
       pendingMentions = [];
@@ -241,16 +234,16 @@ export async function prReviewWorkflow(
         const eligiblePreviousPatchIds =
           targetMentions.length > 0
             ? []
-            : target.previousPatchIds ?? (state.lastVerdictEvent === 'APPROVE' ? lastPatchIds : []);
+            : state.lastVerdictEvent === 'APPROVE'
+              ? lastPatchIds
+              : [];
 
         const preflight = await preflightActivities.preflightPrActivity({
           repo: state.repo,
           prNumber: state.prNumber,
           baseSha: targetBaseSha,
           headSha: targetHeadSha,
-          isDependabot: input.isDependabot,
           previousPatchIds: eligiblePreviousPatchIds,
-          currentPatchIds: target.currentPatchIds,
           lastReviewedSha: state.lastReviewedSha,
           lastReviewedAt: state.lastReviewedAt,
           mentions: targetMentions,

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Startup/liveness probe for the issue-agent dockerd sidecar. Exits 0 only when
+# Startup/liveness probe for the agent-builder dockerd sidecar. Exits 0 only when
 # the daemon answers `docker info` on the pod-local unix socket AND the node's
 # native DRM pair (/dev/dri/card0 + /dev/dri/renderD128) is present, belongs to
 # one DRM device, and is bound to a known display driver. Installed in the
-# issue-agent-dockerd image as /opt/issue-agent/bin/dockerd-probe; invoked by
+# agent-platform-dockerd image as /opt/issue-agent/bin/dockerd-probe; invoked by
 # kubelet exec probes with no arguments. Every failure prints its reason to
 # stderr (kubectl describe / probe events).
 #

@@ -1,5 +1,5 @@
 // issue-agent-chown-sweep: root-side filesystem helper for dockerd-janitor in
-// the issue-agent dockerd sidecar. Every operation is anchored to directory fds
+// the agent-builder dockerd sidecar. Every operation is anchored to directory fds
 // opened O_DIRECTORY|O_NOFOLLOW and names one path component at a time, so an
 // agent that rewrites the (agent-writable) checkouts tree mid-walk cannot make
 // root touch anything through a symlink.

@@ -27,7 +27,6 @@ import {
   validateAndNormalizeImplementResult,
   validateAndNormalizeTriageResult,
 } from '../bulgasari/contracts.js';
-export { CODEX_IMPLEMENT_OUTPUT_SCHEMA, CODEX_TRIAGE_OUTPUT_SCHEMA };
 import type { ManualPrSignal, PrFindingsSnapshot } from '../bulgasari/workflow-utils.js';
 
 export const CodexPrReviewOutputSchema = z.object({
@@ -211,7 +210,6 @@ export async function prepareIsolatedCodexHome(params: {
   etcCodexDir?: string;
   enableCodeGraph?: boolean;
   modelBaseUrl?: string;
-  serviceTier?: string;
 }): Promise<string> {
   const etcDir = params.etcCodexDir ?? process.env.ETC_CODEX_DIR ?? '/etc/codex';
   let codexHome: string;
@@ -236,7 +234,7 @@ export async function prepareIsolatedCodexHome(params: {
   }
 
   let configuredBase = applyModelBaseUrl(baseConfig, params.modelBaseUrl);
-  const serviceTier = (params.serviceTier ?? process.env.CODEX_SERVICE_TIER ?? 'fast').trim();
+  const serviceTier = (process.env.CODEX_SERVICE_TIER ?? 'fast').trim();
   if (serviceTier) {
     const tierLine = `service_tier = ${JSON.stringify(serviceTier)}`;
     if (/^\s*service_tier\s*=.*$/m.test(configuredBase)) {
@@ -273,12 +271,11 @@ const BUILDER_PASSTHROUGH_ENV_KEYS = [
   'SCCACHE_CACHE_SIZE',
   'CMAKE_C_COMPILER_LAUNCHER',
   'CMAKE_CXX_COMPILER_LAUNCHER',
-  'YARN_VERSION',
 ] as const;
 
 /**
  * Constructs a minimal allowlisted environment for the spawned Codex process so cluster
- * secrets (S3 keys, Hindsight tokens, webhook secrets) never enter child process env.
+ * secrets (S3 keys, GitHub tokens, webhook secrets) never enter child process env.
  */
 export function buildCodexProcessEnv(params: {
   codexHome: string;

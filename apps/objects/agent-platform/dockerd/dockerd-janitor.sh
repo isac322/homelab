@@ -1,12 +1,12 @@
 #!/bin/sh
-# Docker janitor for agent-sandbox/agent-builder pods. Runs as root inside the
+# Docker janitor for agent-builder pods. Runs as root inside the
 # dockerd sidecar (agent-platform-dockerd image), started and restarted by
 # dockerd-start in the daemon's mount namespace; it never signals dockerd.
 # Installed as /opt/issue-agent/bin/dockerd-janitor (no arguments).
 #
 # $CHECKOUTS is agent-writable, so root never touches it through a shell
 # pathname: every filesystem change below it goes through
-# issue-agent-chown-sweep (runner/chown-sweep), which walks from an
+# issue-agent-chown-sweep (dockerd/chown-sweep), which walks from an
 # O_DIRECTORY|O_NOFOLLOW fd of the checkouts root and opens, stats and chowns
 # one component at a time relative to directory fds, never following a link.
 #
@@ -41,7 +41,7 @@
 #
 # Docker calls use the daemon socket and pass the authz plugin like any client
 # (GET /containers/json, POST /containers/prune, /images/prune, /build/prune
-# are all allowed by runner/authz/policy.go).
+# are all allowed by dockerd/authz/policy.go).
 set -u
 
 CHECKOUTS="${ISSUE_AGENT_CHECKOUTS:-/home/agent/checkouts}"
