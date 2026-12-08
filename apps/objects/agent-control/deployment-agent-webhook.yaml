@@ -33,7 +33,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: webhook
-          image: ghcr.io/isac322/agent-platform:sha-e1c3c7afe7ea@sha256:0d231abe6bacb45bb61a3fb4184aa75acec41b061a879395aee7a093b695be66
+          image: ghcr.io/isac322/agent-platform:sha-a15ef92978cd@sha256:1136383f2a40c9a8b2ad6a90dbb7fb40124b7442a3a48f4153d5ae1c9a60d977
           ports:
             - name: http
               containerPort: 8080
