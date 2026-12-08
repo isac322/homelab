@@ -65,16 +65,20 @@ describe('Temporal Entity Workflows', () => {
     });
     let sha1Aborted = false;
 
+    const patchIdsByHeadSha: Record<string, string[]> = {
+      'sha-2': ['patch-2'],
+      'sha-3-rebased': ['patch-2'],
+    };
     const mockHaechiActivities: HaechiActivities = {
       async preflightPrActivity(input) {
-        if (input.previousPatchIds?.length && input.previousPatchIds.join(',') === input.currentPatchIds?.join(',')) {
+        const currentPatchIds = patchIdsByHeadSha[input.headSha] ?? ['patch-1'];
+        if (input.previousPatchIds?.length && input.previousPatchIds.join(',') === currentPatchIds.join(',')) {
           return {
             shouldReview: false,
             skipReason: 'clean_carryover',
-            carryoverApproved: true,
             projectOwner: 'isac322',
             baseRef: 'master',
-            currentPatchIds: input.currentPatchIds ?? [],
+            currentPatchIds,
           };
         }
         return {
@@ -83,7 +87,7 @@ describe('Temporal Entity Workflows', () => {
           baseRef: 'master',
           baseSha: input.baseSha || 'resolved-base-sha',
           headSha: input.headSha || 'resolved-head-sha',
-          currentPatchIds: input.currentPatchIds ?? ['patch-1'],
+          currentPatchIds,
           reviewTier: 'deep',
           reasoningEffort: 'high',
           enableCodeGraph: true,
@@ -158,9 +162,7 @@ describe('Temporal Entity Workflows', () => {
             prNumber: 999,
             baseSha: 'base-0',
             headSha: 'sha-1',
-            isDependabot: false,
             normalDebounceMs: 50,
-            forcePushDebounceMs: 100,
           },
         ],
       });
@@ -169,7 +171,6 @@ describe('Temporal Entity Workflows', () => {
       await handle.signal(synchronizeSignal, {
         baseSha: 'base-0',
         headSha: 'sha-2',
-        currentPatchIds: ['patch-2'],
       });
 
       await testEnv.sleep('5 seconds');
@@ -183,8 +184,6 @@ describe('Temporal Entity Workflows', () => {
       await handle.signal(synchronizeSignal, {
         baseSha: 'base-1',
         headSha: 'sha-3-rebased',
-        previousPatchIds: ['patch-2'],
-        currentPatchIds: ['patch-2'],
       });
 
       await testEnv.sleep('5 seconds');
@@ -279,9 +278,7 @@ describe('Temporal Entity Workflows', () => {
             prNumber: 888,
             baseSha: '',
             headSha: '',
-            isDependabot: false,
             normalDebounceMs: 20,
-            forcePushDebounceMs: 20,
           },
         ],
         signal: mentionSignal,
@@ -380,9 +377,7 @@ describe('Temporal Entity Workflows', () => {
             prNumber: 777,
             baseSha: 'b1',
             headSha: 'h1',
-            isDependabot: false,
             normalDebounceMs: 20,
-            forcePushDebounceMs: 20,
             round: 4,
             lastReviewedSha: 'h1',
             lastVerdictEvent: 'APPROVE',
@@ -413,9 +408,7 @@ describe('Temporal Entity Workflows', () => {
             prNumber: 778,
             baseSha: 'b1',
             headSha: 'h-err',
-            isDependabot: false,
             normalDebounceMs: 20,
-            forcePushDebounceMs: 20,
           },
         ],
       });
@@ -747,7 +740,6 @@ describe('Temporal Entity Workflows', () => {
             actorTrusted: true,
             projectOwner: 'isac322',
             triggerKind: 'issue_comment',
-            triggerCommentId: 77,
             builderTaskQueue: taskQueue,
             controlTaskQueue: taskQueue,
           },

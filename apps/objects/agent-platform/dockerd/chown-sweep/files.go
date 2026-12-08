@@ -66,7 +66,7 @@ func (j janitorFiles) openDir(create bool) (int, error) {
 	return fd, nil
 }
 
-// status is the janitor's per-loop report (GET /janitor/status serves it).
+// status is the janitor's per-loop disk-usage and prune report.
 type status struct {
 	CheckedAt       int64   `json:"checked_at"`
 	DockerUsedPct   int64   `json:"docker_used_pct"`

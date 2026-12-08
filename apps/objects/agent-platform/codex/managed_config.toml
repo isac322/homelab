@@ -36,5 +36,4 @@ include_only = [
   "GIT_TERMINAL_PROMPT",
   "CODEX_HOME",
   "CODEGRAPH_NO_DOWNLOAD",
-  "NODE_VERSION",
 ]

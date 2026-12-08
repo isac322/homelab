@@ -57,8 +57,6 @@ spec:
               value: /workspace
             - name: HOME
               value: /workspace/home
-            - name: CODEX_HOME
-              value: /workspace/codex-home
             - name: GITHUB_TOKEN_FILE
               value: /run/agent-platform/github/token
             - name: GH_CONFIG_DIR

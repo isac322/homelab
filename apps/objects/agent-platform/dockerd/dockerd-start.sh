@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts the pod-local Docker daemon for the issue-agent runner pod. Runs as
-# root in the issue-agent-dockerd image (Dockerfile.dockerd) as a native
+# Starts the pod-local Docker daemon for agent-builder pods. Runs as
+# root in the agent-platform-dockerd image (dockerd/Dockerfile) as a native
 # sidecar; every unmet precondition fails closed before dockerd launches.
 # Installed as /opt/issue-agent/bin/dockerd-start (image ENTRYPOINT, no args).
 set -eu
@@ -89,7 +89,7 @@ chown 1000:1000 "$CHECKOUTS" && chmod 0700 "$CHECKOUTS" ||
 mkdir -p "$SOCKDIR"
 rm -f "$SOCK" # stale socket inode from a previous daemon run
 
-# Docker API authorization (legacy plugin, runner/authz). Started here, after
+# Docker API authorization (legacy plugin, dockerd/authz). Started here, after
 # any re-exec above, so its view of bind sources is dockerd's mount namespace.
 # Its socket lives in this container's own /run, which no other container
 # mounts. dockerd fails every request while the plugin is unreachable, so a
@@ -137,7 +137,7 @@ done
 # --authorization-plugin=issue-agent-authz: every API request is checked by
 #   the plugin started above (discovered via /run/docker/plugins).
 # --config-file=/etc/docker/daemon.json: BuildKit entitlements network-host,
-#   device and security-insecure are disabled (Dockerfile.dockerd).
+#   device and security-insecure are disabled (dockerd/Dockerfile).
 exec /usr/local/bin/dind docker-init -- dockerd \
   --host="unix://$SOCK" \
   --group=1000 \

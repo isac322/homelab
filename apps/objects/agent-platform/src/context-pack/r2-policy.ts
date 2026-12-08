@@ -44,7 +44,6 @@ export interface ClassifiedFinding {
   blocking: boolean;
   suppressInlineCreation: boolean;
   displayTitle: string;
-  policyNote: string;
 }
 
 export interface NormalizedThreadAction {
@@ -55,7 +54,7 @@ export interface NormalizedThreadAction {
   fingerprint?: string;
 }
 
-export type ReviewEventDecision = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+export type ReviewEventDecision = 'APPROVE' | 'REQUEST_CHANGES';
 
 export interface LineRange {
   start: number;
@@ -72,10 +71,6 @@ export interface IncrementalDiffScope {
 export interface OpenBlockingThreadRef {
   threadId: string;
   fingerprint: string;
-  path: string | null;
-  line: number | null;
-  severity: 'P0' | 'P1';
-  title?: string;
   maintainerParticipated: boolean;
 }
 
@@ -89,7 +84,6 @@ export interface EvaluateReviewVerdictInput {
   waivedFingerprints?: string[];
   incrementalScope?: IncrementalDiffScope;
   ownerNotified?: boolean;
-  blockingThresholdForEscalation?: number;
 }
 
 export interface EvaluatedReviewVerdict {
@@ -219,7 +213,7 @@ export function isFindingInIncrementalDiff(
  * - Never halts on hold; emits a single `@projectOwner` mention once at or past round threshold.
  */
 export function evaluateReviewVerdict(input: EvaluateReviewVerdictInput): EvaluatedReviewVerdict {
-  const escalateRoundThreshold = input.blockingThresholdForEscalation ?? 3;
+  const escalateRoundThreshold = 3;
   const waivedSet = new Set(input.waivedFingerprints ?? []);
   const openThreads = input.openBlockingThreads ?? [];
   const openThreadById = new Map(openThreads.map((t) => [t.threadId, t]));
@@ -285,7 +279,6 @@ export function evaluateReviewVerdict(input: EvaluateReviewVerdictInput): Evalua
         blocking: false,
         suppressInlineCreation: true,
         displayTitle: finding.title,
-        policyNote: `${finding.severity} advisory only`,
       });
       continue;
     }
@@ -317,7 +310,6 @@ export function evaluateReviewVerdict(input: EvaluateReviewVerdictInput): Evalua
         blocking: false,
         suppressInlineCreation: true,
         displayTitle: prefixed,
-        policyNote: 'Round 2+ P1 outside incremental diff demoted to non-blocking advisory',
       });
       continue;
     }
@@ -332,7 +324,6 @@ export function evaluateReviewVerdict(input: EvaluateReviewVerdictInput): Evalua
       blocking: true,
       suppressInlineCreation: matchesExistingOpenThread,
       displayTitle: finding.title,
-      policyNote: `${finding.severity} blocks merge`,
     });
   }
 

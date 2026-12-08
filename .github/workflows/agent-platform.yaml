@@ -79,7 +79,7 @@ jobs:
           docker run --rm --user 1000:1000 --entrypoint node "${IMAGE}:${TAG}" -e "import('@openai/codex-sdk').then(m => { new m.Codex(); console.log('codex-sdk ok'); })"
           docker run --rm --user 1000:1000 --entrypoint sh "${IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && test -f /etc/codex/pr-review.md && test -f /app/dist/workflow-bundle.js"
           docker run --rm --user 1000:1000 -w /app --entrypoint node "${BUILDER_IMAGE}:${TAG}" -e "import('@openai/codex-sdk').then(m => { new m.Codex(); console.log('codex-sdk ok'); })"
-          docker run --rm --user 1000:1000 --entrypoint sh "${BUILDER_IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && rustup --version && go version && sccache --version && docker --version && test -f /etc/codex/skills/isac-issue-to-pr/SKILL.md && test -f /app/dist/workflow-bundle.js"
+          docker run --rm --user 1000:1000 --entrypoint sh "${BUILDER_IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && rustup --version && go version && sccache --version && docker --version && test -f /etc/codex/skills/isac-issue-to-pr/SKILL.md"
           docker run --rm --entrypoint dockerd "${DOCKERD_IMAGE}:${TAG}" --validate --config-file=/etc/docker/daemon.json
 
       - name: Publish images

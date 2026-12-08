@@ -1,7 +1,7 @@
 {
   "name": "agent-platform-tools",
   "private": true,
-  "description": "Codex MCP servers and hook commands baked into the runner image (npm ci from package-lock.json).",
+  "description": "Codex MCP servers baked into agent-platform images (npm ci from package-lock.json).",
   "dependencies": {
     "@colbymchenry/codegraph": "1.6.3"
   }

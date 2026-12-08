@@ -53,9 +53,8 @@ export async function loadS3ConfigFromEnv(): Promise<S3StoreConfig> {
 }
 
 export interface JsonObjectStore {
-  readonly bucket: string;
   putJson(key: string, value: unknown): Promise<string>;
-  createPresignedPutUrl(key: string, contentType: string, expiresInSeconds?: number): Promise<{ url: string; uri: string }>;
+  createPresignedPutUrl(key: string, contentType: string, expiresInSeconds?: number): Promise<{ url: string }>;
   downloadToFile(key: string, destPath: string, maxBytes: number): Promise<{ bytes: number; sha256: string }>;
   deleteObject(key: string): Promise<void>;
   sweepPrefixOlderThan(prefix: string, maxAgeMs: number): Promise<number>;
@@ -73,8 +72,6 @@ export function createS3JsonStore(config: S3StoreConfig): JsonObjectStore {
   });
 
   return {
-    bucket: config.bucket,
-
     async putJson(key: string, value: unknown): Promise<string> {
       const normalizedKey = key.replace(/^\/+/, '');
       await client.send(
@@ -92,7 +89,7 @@ export function createS3JsonStore(config: S3StoreConfig): JsonObjectStore {
       key: string,
       contentType: string,
       expiresInSeconds = 900,
-    ): Promise<{ url: string; uri: string }> {
+    ): Promise<{ url: string }> {
       const normalizedKey = key.replace(/^\/+/, '');
       const cmd = new PutObjectCommand({
         Bucket: config.bucket,
@@ -100,7 +97,7 @@ export function createS3JsonStore(config: S3StoreConfig): JsonObjectStore {
         ContentType: contentType,
       });
       const url = await getSignedUrl(client, cmd, { expiresIn: expiresInSeconds });
-      return { url, uri: `s3://${config.bucket}/${normalizedKey}` };
+      return { url };
     },
 
     async downloadToFile(

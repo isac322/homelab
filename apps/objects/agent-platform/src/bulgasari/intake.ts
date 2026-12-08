@@ -1,15 +1,12 @@
 import {
-  BOT_MARKER_PREFIX,
   BULGASARI_BOT_LOGIN,
   DO_NOT_MERGE_RE,
-  HAECHI_BOT_LOGIN,
   KNOWN_TRIGGER_BOTS,
   OPEN_DISCUSSION_LABEL,
   buildManualPrSignal,
   isAgentMarkerText,
   isMergeRequested,
   mentionsBot,
-  reviewCommand,
 } from './contracts.js';
 import {
   type ManualPrSignal,
@@ -139,27 +136,6 @@ function extractManagedBranchFromPr(
   return { branchName: ref, issueNumber };
 }
 
-export class SlidingWindowRateLimiter {
-  private readonly timestamps: number[] = [];
-
-  constructor(
-    private readonly limit = 10,
-    private readonly windowMs = 3600_000,
-  ) {}
-
-  allow(nowMs = Date.now()): boolean {
-    const cutoff = nowMs - this.windowMs;
-    while (this.timestamps.length > 0 && this.timestamps[0]! <= cutoff) {
-      this.timestamps.shift();
-    }
-    if (this.timestamps.length >= this.limit) {
-      return false;
-    }
-    this.timestamps.push(nowMs);
-    return true;
-  }
-}
-
 export async function classifyBulgasariEvent(params: {
   event: string;
   deliveryId: string;
@@ -167,10 +143,8 @@ export async function classifyBulgasariEvent(params: {
   trusted: TrustedLookupFn;
   projectOwnerResolver?: (repo: string) => string;
   botLogin?: string;
-  reviewerLogin?: string;
 }): Promise<ClassifiedBulgasariEvent> {
   const botLogin = params.botLogin ?? BULGASARI_BOT_LOGIN;
-  const reviewerLogin = params.reviewerLogin ?? HAECHI_BOT_LOGIN;
   const payload = asObj(params.payload);
   if (!payload) {
     return { kind: 'ignored', reason: 'malformed', httpStatus: 400 };
@@ -336,10 +310,7 @@ export async function classifyBulgasariEvent(params: {
         !isBotSenderLogin(login, sender?.type) &&
         !isSelf
       ) {
-        const command = reviewCommand(botLogin);
-        const repairMention =
-          mentionsBot(body, botLogin) &&
-          (reviewerLogin !== null || command === null || !body.toLowerCase().includes(command));
+        const repairMention = mentionsBot(body, botLogin);
         if (repairMention) {
           const prAuthor = typeof asObj(pr.user)?.login === 'string' ? (asObj(pr.user)!.login as string) : null;
           const isAuthor = prAuthor !== null && login.toLowerCase() === prAuthor.toLowerCase();
@@ -610,5 +581,3 @@ export async function classifyBulgasariEvent(params: {
 
   return { kind: 'ignored', reason: 'event_ignored', httpStatus: 202 };
 }
-
-export { BOT_MARKER_PREFIX };

@@ -50,7 +50,7 @@ type Policy struct {
 	Resolve func(string) (string, error)
 }
 
-// DefaultPolicy returns the production policy for the issue-agent runner pod.
+// DefaultPolicy returns the production policy for agent-builder pods.
 func DefaultPolicy() *Policy {
 	return &Policy{
 		BindRoots: []string{"/home/agent/checkouts", "/tmp/issue-agent"},

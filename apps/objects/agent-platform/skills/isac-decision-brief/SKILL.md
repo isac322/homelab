@@ -5,7 +5,7 @@ description: Use inside the issue agent's turns whenever a question, approval re
 
 ## Automation adaptation
 
-이 사본은 homelab issue agent(agent-platform (Temporal + Codex SDK))용으로 원본 `isac-decision-brief`를 기계적으로 고친 것이다. 에이전트는 무인 실행되고 채팅 상대가 없다. 턴 끝에 `structured outputSchema JSON` 결과를 내고, GitHub 쓰기는 control-worker가 결과를 받아 control-worker로 한다. 바뀐 것:
+이 사본은 homelab issue agent(agent-platform (Temporal + Codex SDK))용으로 원본 `isac-decision-brief`를 기계적으로 고친 것이다. 에이전트는 무인 실행되고 채팅 상대가 없다. 턴 끝에 `structured outputSchema JSON` 결과를 내고, GitHub 쓰기는 control-worker가 결과를 받아 적용한다. 바뀐 것:
 
 - "묻는다"는 채팅으로 묻고 기다리는 것이 아니다. 질문을 결과의 `questions`(항목당 500자 이하, 최대 5개)와 초안 GitHub 텍스트에 함께 담고, 해당 next_action/status로 턴을 끝낸다. 사용자의 답은 다음 이슈 코멘트(다음 메시지)로 온다.
 - 질문은 GitHub에 게시되므로 `references/examples.md` 머리말대로 `isac-github-publishing`을 따라 영어로 쓴다. 구조(현상 → 원인 → 선택지 → 권장안)는 그대로다.

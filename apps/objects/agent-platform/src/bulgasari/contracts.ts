@@ -543,12 +543,6 @@ export function mentionsBot(body: string, botLogin: string | null | undefined): 
   return re.test(body);
 }
 
-export function reviewCommand(botLogin: string | null | undefined): string | null {
-  if (!botLogin) return null;
-  const slug = botLogin.replace(/\[bot\]$/i, '');
-  return `@${slug} review`.toLowerCase();
-}
-
 export const DO_NOT_MERGE_RE =
   /\b(?:do\s+not\s+merge|don't\s+merge|cancel\s+(?:auto[- ]?)?merge|stop\s+(?:auto[- ]?)?merge)\b|머지\s*하지\s*마|머지\s*취소|병합\s*하지\s*마/i;
 

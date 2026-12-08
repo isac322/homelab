@@ -6,7 +6,6 @@ import { Webhooks, createNodeMiddleware } from '@octokit/webhooks';
 import { Client, Connection } from '@temporalio/client';
 import {
   type ClassifiedBulgasariEvent,
-  SlidingWindowRateLimiter,
   type TrustedLookupFn,
   TrustUnavailableError,
   classifyBulgasariEvent,
@@ -89,7 +88,6 @@ export interface PullRequestLookupResult {
 }
 
 export interface WebhookServerDeps {
-  port: number;
   webhookSecret: string;
   bulgasariWebhookSecret?: string;
   controlTaskQueue: string;
@@ -139,7 +137,6 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
           prNumber: params.prNumber,
           baseSha: params.baseSha ?? '',
           headSha: params.headSha ?? '',
-          isDependabot: params.prAuthor.toLowerCase().includes('dependabot'),
           sandboxTaskQueue: deps.sandboxTaskQueue,
         },
       ],
@@ -163,7 +160,6 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
         number: number;
         draft?: boolean;
         state?: string;
-        user?: { login?: string; type?: string } | null;
         base?: { sha?: string };
         head?: { sha?: string };
       };
@@ -181,7 +177,6 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
     }
 
     if (!deps.temporalClient) return;
-    const authorLogin = pr.user?.login ?? 'unknown';
     await deps.temporalClient.workflow.signalWithStart(prReviewWorkflow, {
       taskQueue: deps.controlTaskQueue,
       workflowId: `pr-review:${repo}#${pr.number}`,
@@ -191,7 +186,6 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
           prNumber: pr.number,
           baseSha: pr.base.sha,
           headSha: pr.head.sha,
-          isDependabot: authorLogin.toLowerCase().includes('dependabot'),
           sandboxTaskQueue: deps.sandboxTaskQueue,
         },
       ],
@@ -313,7 +307,6 @@ async function handleBulgasariWebhookRequest(params: {
   webhooks: Webhooks;
   deps: WebhookServerDeps;
   recentDeliveries: Set<string>;
-  untrustedLimiter: SlidingWindowRateLimiter;
 }): Promise<void> {
   const { req, res, deps } = params;
   if (req.method !== 'POST') {
@@ -421,10 +414,6 @@ async function handleBulgasariWebhookRequest(params: {
   const tc = deps.temporalClient;
 
   if (classified.kind === 'issue_opened') {
-    if (!classified.trusted && !params.untrustedLimiter.allow()) {
-      writeJson(res, 202, { ok: true, status: 'untrusted_rate_limited' });
-      return;
-    }
     if (tc) {
       await tc.workflow.start(issueLifecycleWorkflow, {
         taskQueue: deps.controlTaskQueue,
@@ -440,7 +429,6 @@ async function handleBulgasariWebhookRequest(params: {
             actor: classified.actor,
             actorTrusted: classified.trusted,
             projectOwner: profile.projectOwner,
-            visualPaths: profile.visualPaths,
             deliveryId: classified.deliveryId,
             triggerKind: 'issue_opened',
             builderTaskQueue,
@@ -469,10 +457,8 @@ async function handleBulgasariWebhookRequest(params: {
             actor: classified.actor,
             actorTrusted: classified.trusted,
             projectOwner: profile.projectOwner,
-            visualPaths: profile.visualPaths,
             deliveryId: classified.deliveryId,
             triggerKind: 'issue_comment',
-            triggerCommentId: classified.commentId,
             builderTaskQueue,
             controlTaskQueue: deps.controlTaskQueue,
           },
@@ -564,7 +550,6 @@ async function handleBulgasariWebhookRequest(params: {
           actor: classified.manual?.author ?? 'github',
           actorTrusted: classified.manual?.actorTrusted ?? false,
           projectOwner: profile.projectOwner,
-          visualPaths: profile.visualPaths,
           deliveryId: classified.deliveryId,
           triggerKind: 'pr_signal',
           prNumber: target.prNumber,
@@ -683,7 +668,6 @@ export function createWebhookServer(deps: WebhookServerDeps): http.Server {
     ? new Webhooks({ secret: deps.bulgasariWebhookSecret })
     : null;
   const recentDeliveries = new Set<string>();
-  const untrustedLimiter = new SlidingWindowRateLimiter(10, 3600_000);
 
   return http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? '/', 'http://localhost');
@@ -704,7 +688,6 @@ export function createWebhookServer(deps: WebhookServerDeps): http.Server {
         webhooks: bulgasariWebhooks,
         deps,
         recentDeliveries,
-        untrustedLimiter,
       });
       return;
     }
@@ -763,7 +746,6 @@ export async function startWebhookServerFromEnv(): Promise<void> {
 
   const temporalClient = await connectTemporalClient(temporalAddress, namespace);
   const server = createWebhookServer({
-    port,
     webhookSecret,
     bulgasariWebhookSecret: bulgasariWebhookSecret || undefined,
     controlTaskQueue,

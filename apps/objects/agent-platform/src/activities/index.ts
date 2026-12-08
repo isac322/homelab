@@ -18,9 +18,7 @@ export interface HaechiActivities {
     prNumber: number;
     baseSha: string;
     headSha: string;
-    isDependabot: boolean;
     previousPatchIds?: string[];
-    currentPatchIds?: string[];
     lastReviewedSha?: string;
     lastReviewedAt?: string;
     mentions?: MentionEvent[];

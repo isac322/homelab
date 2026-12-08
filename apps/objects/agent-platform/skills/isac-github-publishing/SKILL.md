@@ -14,7 +14,7 @@ description: Use in the issue-agent automation whenever you draft GitHub-facing 
 - 사용자에게 한국어로 하는 최종 보고 → 결과의 `summary`(짧은 영어). 실질 내용은 다른 결과 필드가 담는다(순서, GHP-02).
 - 게시 후 다시 읽어 대조하는 단계 → control-worker가 게시 결과(URL, idempotent marker)를 기록한다. 에이전트는 결과에 넣기 전 대조만 한다(GHP-15).
 - 제자리 수정(본문·기존 댓글 편집)은 결과 필드가 없으므로 권고로 표현한다: 새 댓글 필드에 정정·보강 내용을 넣고, 제자리 수정이 낫다는 판단은 `summary`에 권고로 적는다(GHP-11, GHP-13).
-- `isac-skill-correction` 관련 문장은 삭제했다(설치되지 않음). `humanizer` 스킬도 이 러너에 설치돼 있지 않다: 설치된 `writing-clearly-and-concisely`와 `comment-writer`를 적용하고, 이 스킬과 `references/style.md`에 적힌 humanizer 규칙(em dash·en dash 금지)은 그대로 지킨다.
+- `isac-skill-correction` 관련 문장은 삭제했다(설치되지 않음). 설치된 `writing-clearly-and-concisely`, `humanizer`, `comment-writer`를 적용하고 `references/style.md`의 규칙(em dash·en dash 금지)을 지킨다.
 
 단계 → 결과 필드:
 

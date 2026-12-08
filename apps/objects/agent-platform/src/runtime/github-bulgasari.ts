@@ -34,8 +34,7 @@ const SECRET_SCAN_PATTERNS = [
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
 ];
 
-// Serialize all bare-mirror & git-push mutations per repo so haechibot and bulgasaribot
-// activity executions never contend on the same control-worker repo mirror.
+// Serialize all bare-mirror & git-push mutations per repo on control-worker.
 const repoLocks = new Map<string, Promise<void>>();
 
 export async function withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
@@ -203,7 +202,7 @@ export async function postCommentReaction(params: {
   repo: string;
   targetType: 'issue_comment' | 'pull_request_review_comment';
   commentId: number;
-  content: 'eyes' | 'rocket' | '+1';
+  content: 'eyes';
   token: string;
 }): Promise<void> {
   const endpoint =
@@ -1075,11 +1074,10 @@ export async function getFullPrReconciliationState(params: {
   repo: string;
   prNumber: number;
   token: string;
-  reviewStatusContext?: string;
 }): Promise<FullPrReconciliationState> {
   const [owner, name] = params.repo.split('/', 2);
   if (!owner || !name) throw new Error(`Invalid repo slug "${params.repo}"`);
-  const reviewContext = params.reviewStatusContext ?? DEFAULT_REVIEW_STATUS_CONTEXT;
+  const reviewContext = DEFAULT_REVIEW_STATUS_CONTEXT;
 
   let after: string | null = null;
   let prNode: Record<string, unknown> | null = null;

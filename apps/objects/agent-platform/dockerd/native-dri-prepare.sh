@@ -1,7 +1,7 @@
 #!/bin/sh
 # Projects the node's native DRM pair into the dockerd sidecar's /dev/dri.
 # Internal to dockerd-start (no arguments, no options); installed in the
-# issue-agent-dockerd image as /opt/issue-agent/bin/native-dri-prepare.
+# agent-platform-dockerd image as /opt/issue-agent/bin/native-dri-prepare.
 #
 # The manifest mounts the pod's dri emptyDir at RAW with the host's card0 and
 # renderD128 CharDevice hostPaths as submounts. A privileged container's

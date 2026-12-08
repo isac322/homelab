@@ -120,18 +120,14 @@ async function executeGraphql<T>(
 export interface PullRequestSummary {
   nodeId: string;
   number: number;
-  title: string;
   state: string;
   draft: boolean;
   authorLogin: string;
-  isDependabot: boolean;
   baseSha: string;
   headSha: string;
   baseRef: string;
   headRef: string;
   headRepoFullName: string;
-  updatedAt: string;
-  htmlUrl: string;
 }
 
 export function isBotLogin(login: string): boolean {
@@ -153,11 +149,8 @@ export async function getPullRequestMetadata(
   const pr = (await prRes.json()) as {
     node_id?: string;
     number: number;
-    title: string;
     state: string;
     draft: boolean;
-    updated_at: string;
-    html_url: string;
     user: { login: string; type?: string };
     base: { sha: string; ref: string };
     head: { sha: string; ref: string; repo?: { full_name?: string } | null };
@@ -167,18 +160,14 @@ export async function getPullRequestMetadata(
   return {
     nodeId: pr.node_id ?? '',
     number: pr.number,
-    title: pr.title,
     state: pr.state,
     draft: Boolean(pr.draft),
     authorLogin,
-    isDependabot: authorLogin.toLowerCase().includes('dependabot'),
     baseSha: pr.base.sha,
     headSha: pr.head.sha,
     baseRef: pr.base.ref,
     headRef: pr.head.ref,
     headRepoFullName: pr.head.repo?.full_name ?? '',
-    updatedAt: pr.updated_at,
-    htmlUrl: pr.html_url,
   };
 }
 
@@ -581,7 +570,6 @@ export async function fetchPullRequestReviewContext(params: {
         author: c.author,
         role,
         body: c.body.slice(0, MAX_COMMENT_BODY_CHARS),
-        createdAt: c.createdAt,
       };
     });
 
@@ -608,7 +596,6 @@ export async function fetchPullRequestReviewContext(params: {
       threadId: raw.id,
       isResolved: effectivelyResolved,
       resolvedBy: raw.resolvedBy ?? undefined,
-      resolvedByMaintainer,
       isOutdated: raw.isOutdated,
       path: raw.path,
       line: raw.line,
@@ -631,9 +618,6 @@ export async function fetchPullRequestReviewContext(params: {
       openBlockingThreads.push({
         threadId: raw.id,
         fingerprint: parsedMeta.fingerprint,
-        path: raw.path,
-        line: raw.line,
-        severity: parsedMeta.severity,
         maintainerParticipated,
       });
     }
@@ -682,7 +666,6 @@ export async function fetchPullRequestReviewContext(params: {
       author: login,
       role,
       body: fullBody.slice(0, MAX_COMMENT_BODY_CHARS),
-      createdAt: ic.created_at ?? '',
     });
   }
 
@@ -1258,8 +1241,6 @@ export function parseUnifiedZeroDiffRanges(diffOutput: string): {
 }
 
 export interface InspectedPrMirror {
-  mirrorDir: string;
-  mergeBase: string;
   patchIds: string[];
   patchIdsComplete: boolean;
   changedFiles: string[];
@@ -1282,7 +1263,6 @@ async function computeDiffStats(
   additions: number;
   deletions: number;
   diffText: string;
-  unifiedZeroDiff: string;
 }> {
   const { stdout: namesRaw } = await execFileAsync(
     'git',
@@ -1336,7 +1316,6 @@ async function computeDiffStats(
     additions,
     deletions,
     diffText: unifiedZeroDiff.slice(0, MAX_DIFF_SCAN_BYTES),
-    unifiedZeroDiff,
   };
 }
 
@@ -1532,8 +1511,6 @@ export async function ensureRepoMirrorAndInspect(options: {
     }
 
     return {
-      mirrorDir,
-      mergeBase,
       patchIds,
       patchIdsComplete,
       changedFiles: fullStats.changedFiles,
@@ -1551,7 +1528,6 @@ export async function ensureRepoMirrorAndInspect(options: {
 
 export interface AcquiredWorktreeSlot {
   repoRoot: string;
-  slotIndex: number;
   codegraphSynced: boolean;
   release(): Promise<void>;
 }
@@ -1676,7 +1652,6 @@ export async function acquirePrWorktreeSlot(options: {
 
     return {
       repoRoot: slotDir,
-      slotIndex,
       codegraphSynced,
       release,
     };

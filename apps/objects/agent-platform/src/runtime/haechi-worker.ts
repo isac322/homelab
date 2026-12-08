@@ -105,7 +105,6 @@ export function createSandboxHaechiActivities(options: {
         return {
           shouldReview: false,
           skipReason: 'clean_carryover',
-          carryoverApproved: true,
           projectOwner: profile.projectOwner,
           baseRef: snapshot.baseRef,
           baseSha: snapshot.baseSha,

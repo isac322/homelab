@@ -7,7 +7,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 
 이 사본은 homelab GitHub 이슈 자동화(agent-platform (Temporal + Codex SDK))용으로 기계적으로 고친 것이다. 규칙 ID와 나머지 문장은 원본 그대로다.
 
-- 실행 환경: issue worktree 하나가 유일한 checkout이고 브랜치는 the assigned issue branch이다. GitHub 토큰은 읽기 전용이다(`gh` 조회, `git fetch origin`은 된다). 에이전트는 GitHub에 아무것도 쓰지 않는다: push, `gh pr create/edit`, 댓글, 라벨, 리뷰, 이슈 닫기, 머지를 시도하지 않는다. 브랜치에 로컬 커밋만 하고, 턴 끝에 메시지가 준 nonce와 스키마로 `structured outputSchema JSON` 한 줄(ImplementResult)을 낸다. control-worker가 push(`git.push`, fast-forward만)와 PR 생성·갱신(`github.pr_upsert`), 이슈 댓글을 수행한다.
+- 실행 환경: issue worktree 하나가 유일한 checkout이고 브랜치는 the assigned issue branch이다. GitHub 토큰은 읽기 전용이다(`gh` 조회, `git fetch origin`은 된다). 에이전트는 GitHub에 아무것도 쓰지 않는다: push, `gh pr create/edit`, 댓글, 라벨, 리뷰, 이슈 닫기, 머지를 시도하지 않는다. 브랜치에 로컬 커밋만 하고, 턴 끝에 스키마에 맞는 `structured outputSchema JSON`(ImplementResult)을 낸다. control-worker가 push와 PR 생성·갱신, 이슈 댓글을 수행한다.
 - 권한: `implement`/`followup` 모드 메시지가 이 이슈의 구현과 로컬 커밋 요청이다. 사용자에게 묻거나 승인을 기다려야 하는 지점(`isac-decision-brief` 포함)은 채팅으로 기다리지 않고 질문을 `questions`에, 설명을 `issue_comment`에 넣고 `status: "needs_info"`로 턴을 끝낸다. 외부 요인으로 진행할 수 없으면 `status: "blocked"`와 `blockers`를 쓴다.
 - 턴 마감: 단계 메시지가 이 턴의 절대 UTC 마감 시각을 준다(Temporal activity가 모드별 예산으로 정한다). 커밋하고 결과 줄을 낼 시간을 15분 이상 남긴다. 마감 안에 끝낼 수 없으면 마감을 넘겨 계속 돌지 않고, 마감 전에 그때까지 커밋한 상태와 남은 일을 `blocked`(`blockers`)로 보고한다.
 - 게시 모드/초안 모드: 항상 초안이다. GitHub에 올릴 글은 결과 필드에 쓰고 자동화가 게시한다. scratch 산출물은 `/tmp/issue-agent/<worktree-name>/`에 두고 커밋하지 않는다.

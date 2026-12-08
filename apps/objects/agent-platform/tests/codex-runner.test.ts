@@ -4,11 +4,11 @@ import path from 'node:path';
 import type { ThreadEvent } from '@openai/codex-sdk';
 import { describe, expect, it } from 'vitest';
 import type { RepoProfile } from '../src/config/profiles.js';
+import { CODEX_TRIAGE_OUTPUT_SCHEMA } from '../src/bulgasari/contracts.js';
 import {
   applyModelBaseUrl,
   buildCodexProcessEnv,
   CODEX_PR_REVIEW_OUTPUT_SCHEMA,
-  CODEX_TRIAGE_OUTPUT_SCHEMA,
   prepareIsolatedCodexHome,
   runBulgasariCodexTask,
   runCodexPrReview,
@@ -204,7 +204,6 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
           {
             threadId: 'PRRT_open',
             isResolved: false,
-            resolvedByMaintainer: false,
             isOutdated: false,
             path: 'migrations/0185.sql',
             line: 5,
@@ -215,8 +214,8 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
             maintainerParticipated: true,
             hasUnansweredHumanReply: true,
             comments: [
-              { author: 'haechibot[bot]', role: 'bot', body: '**[P1] Bad migration**', createdAt: 't1' },
-              { author: 'isac322', role: 'maintainer', body: 'Runbook specifies forward-only.', createdAt: 't2' },
+              { author: 'haechibot[bot]', role: 'bot', body: '**[P1] Bad migration**' },
+              { author: 'isac322', role: 'maintainer', body: 'Runbook specifies forward-only.' },
             ],
           },
         ],
