@@ -34,7 +34,6 @@ async function withServer(
 
   const server = createWebhookServer({
     port: 0,
-    shadowMode: true,
     webhookSecret: 'test-webhook-secret',
     controlTaskQueue: 'agent-control',
     sandboxTaskQueue: 'haechi-sandbox',
@@ -62,7 +61,6 @@ describe('agent-webhook (@octokit/webhooks)', () => {
       expect(await health.json()).toEqual({
         status: 'ok',
         role: 'agent-webhook',
-        shadowMode: true,
         repos: ['isac322/cc-lb'],
         bulgasariEnabled: false,
       });
@@ -397,7 +395,6 @@ describe('agent-webhook (@octokit/webhooks)', () => {
     let throwTrust = false;
     const server = createWebhookServer({
       port: 0,
-      shadowMode: false,
       webhookSecret: 'haechi-secret',
       bulgasariWebhookSecret: 'bulgasari-secret',
       controlTaskQueue: 'agent-control',

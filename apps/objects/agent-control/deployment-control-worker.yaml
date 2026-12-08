@@ -54,8 +54,6 @@ spec:
               value: default
             - name: CONTROL_TASK_QUEUE
               value: agent-control
-            - name: SHADOW_MODE
-              value: "false"
             - name: S3_ENDPOINT
               value: http://versitygw.object-storage.svc:7070
             - name: S3_BUCKET

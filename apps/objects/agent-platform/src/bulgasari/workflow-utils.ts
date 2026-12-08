@@ -82,7 +82,7 @@ export interface ManualPrSignal {
   cancelMerge: boolean;
 }
 
-const MANAGED_BRANCH_RE = /^(?:bulgasaribot\/issue-|hapi-issue-)([0-9]+)$/;
+const MANAGED_BRANCH_RE = /^bulgasaribot\/issue-([0-9]+)$/;
 
 export function parseIssueNumberFromManagedBranch(branch: string | null | undefined): number | null {
   if (!branch) return null;
@@ -125,7 +125,7 @@ export type AutoRepairPlanDecision =
   | { kind: 'queue'; streaks: RepairStreaksState };
 
 /**
- * Deterministic 1:1 port of `_plan_auto_repair` from legacy `bridge.py`:
+ * Deterministic auto-repair planning state machine:
  * - Tracks per-cause streaks (`base`, `checks`, `review`) independently so passing CI
  *   does NOT clear an unresolved `review` streak.
  * - Resets `checks` streak when the sorted set of failing check names changes.

@@ -1,5 +1,5 @@
-# Restrict Temporal server :7233 to agent-control pods (unrestricted) and agent-sandbox pods
-# (L7 gRPC Activity-only allowlist enforced by agent-sandbox-egress CiliumNetworkPolicy).
+# Restrict Temporal server :7233 to agent-control pods (unrestricted) and agent-sandbox / agent-builder pods
+# (L7 gRPC Activity-only allowlists enforced by CiliumNetworkPolicy).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

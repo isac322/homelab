@@ -5,7 +5,7 @@ description: Use in the issue-agent automation whenever you draft GitHub-facing 
 
 ## Automation adaptation
 
-이 사본은 issue-agent 자동화(agent-platform (Temporal + Codex SDK))용으로 기계적으로만 바꿨다. 에이전트는 읽기 전용 GitHub 토큰만 가지며 GitHub에 어떤 쓰기도 하지 않는다. 모든 게시는 턴 끝의 `structured outputSchema JSON` 한 줄에 담긴 결과를 control-worker가 control-worker로 적용한다.
+이 사본은 issue-agent 자동화(agent-platform (Temporal + Codex SDK))용으로 기계적으로만 바꿨다. 에이전트는 읽기 전용 GitHub 토큰만 가지며 GitHub에 어떤 쓰기도 하지 않는다. 모든 게시는 턴 끝의 `structured outputSchema JSON` 한 줄에 담긴 결과를 control-worker가 적용한다.
 
 바꾼 것:
 
@@ -40,7 +40,7 @@ GitHub에 쓰는 모든 행위의 공통 절차. 각 호출 스킬(`isac-issue-t
 
 ## 순서
 
-1. 모드 확정(GHP-01) → 2. 게시 주체 확인(GHP-15) → 3. 초안 작성(GHP-02~07, `references/style.md`) → 4. 결과에 넣기 직전 상태 재확인·중복 확인·sanitize 체크리스트(GHP-08~10) → 5. 초안과 라벨 요청을 결과 필드에 기록(GHP-11, GHP-14; 게시는 n8n) → 6. 결과 필드를 승인된 초안과 대조한 뒤 `summary`에 요청한 라벨, 라벨 매핑, 권고(제자리 수정·종결 등)를 짧게 적는다(GHP-12, GHP-15).
+1. 모드 확정(GHP-01) → 2. 게시 주체 확인(GHP-15) → 3. 초안 작성(GHP-02~07, `references/style.md`) → 4. 결과에 넣기 직전 상태 재확인·중복 확인·sanitize 체크리스트(GHP-08~10) → 5. 초안과 라벨 요청을 결과 필드에 기록(GHP-11, GHP-14; 게시는 control-worker) → 6. 결과 필드를 승인된 초안과 대조한 뒤 `summary`에 요청한 라벨, 라벨 매핑, 권고(제자리 수정·종결 등)를 짧게 적는다(GHP-12, GHP-15).
 
 ## 모드
 
@@ -69,12 +69,12 @@ GitHub에 쓰는 모든 행위의 공통 절차. 각 호출 스킬(`isac-issue-t
 
 ## 라벨
 
-- **GHP-14** 어떤 카탈로그 라벨을 요청할지 고르는 조회·의미 매핑 규칙은 이 스킬이 소유하고(`references/labels-mechanics.md`), 라벨 이름·설명·색·배타성·부착 기준은 호출 스킬이 소유한다. 라벨은 `TriageResult.labels.add`/`labels.remove`에 자동화 카탈로그 이름으로만 요청한다. 에이전트는 라벨을 만들거나 붙이거나 떼지 않는다. 없는 카탈로그 라벨은 bridge가 카탈로그 description·색으로 만들고, 기존 저장소 라벨은 그대로 재사용하며, 상호배타 그룹은 bridge가 강제한다. 기존 라벨의 rename·recolor·delete는 요청하지 않는다.
+- **GHP-14** 어떤 카탈로그 라벨을 요청할지 고르는 조회·의미 매핑 규칙은 이 스킬이 소유하고(`references/labels-mechanics.md`), 라벨 이름·설명·색·배타성·부착 기준은 호출 스킬이 소유한다. 라벨은 `TriageResult.labels.add`/`labels.remove`에 자동화 카탈로그 이름으로만 요청한다. 에이전트는 라벨을 만들거나 붙이거나 떼지 않는다. 없는 카탈로그 라벨은 control-worker가 카탈로그 description·색으로 만들고, 기존 저장소 라벨은 그대로 재사용하며, 상호배타 그룹은 control-worker가 강제한다. 기존 라벨의 rename·recolor·delete는 요청하지 않는다.
 
 ## 게시 주체
 
-- **GHP-15** GitHub에는 지정된 게시 주체 하나만 쓴다. 이 자동화에서 게시 주체는 n8n(bridge를 통한 GitHub App)뿐이다. 메인 에이전트와 서브에이전트, 헬퍼는 모두 초안만 만들고, 메인 에이전트가 최종 초안을 결과 필드에 넣는다. 결과에 넣기 전에는 초안 작성자가 아닌 독립 검토자가 초안의 주장을 실행 결과와 대조한다(단독 작업이면 메인 에이전트가 수행). 게시 후 대조와 게시 기록은 자동화가 맡는다.
+- **GHP-15** GitHub에는 지정된 게시 주체 하나만 쓴다. 이 자동화에서 게시 주체는 control-worker(GitHub App)뿐이다. 메인 에이전트와 서브에이전트, 헬퍼는 모두 초안만 만들고, 메인 에이전트가 최종 초안을 결과 필드에 넣는다. 결과에 넣기 전에는 초안 작성자가 아닌 독립 검토자가 초안의 주장을 실행 결과와 대조한다(단독 작업이면 메인 에이전트가 수행). 게시 후 대조와 게시 기록은 자동화가 맡는다.
 
 - **GHP-16** For GUI or web-facing changes, return `visual_evidence_manifest` as a worktree-relative POSIX path to a machine-generated JSON manifest, or `null` when no visual evidence is required. The manifest is a list whose items contain exactly `id`, `role` (`before`, `after`, or `control`), `relpath`, `sha256`, `bytes`, `media_type`, `source_sha`, and a concise English `caption`. Compute hashes and byte counts from actual files in code; never transcribe them into the result. Keep manifest and media paths relative to the current worktree; never use absolute paths, `..`, base64, or external storage.
-- **GHP-17** n8n submits visual evidence through the bridge only after the PR exists at the confirmed head. The publisher stores validated bytes in a deterministic evidence ref in the same private repository using the GitHub App installation `contents:write` token, then the bridge updates the PR body through its visual-evidence marker. Do not upload evidence from the agent or use user attachments.
+- **GHP-17** control-worker submits visual evidence only after the PR exists at the confirmed head, storing validated bytes from S3 staging in a deterministic evidence ref in the same private repository using the GitHub App installation `contents:write` token, then updating the PR body through its visual-evidence marker. Do not upload evidence from the agent or use user attachments.
 - **GHP-18** Keep implementation discussion, review replies, and visual evidence separate. The PR body section links each image to its GitHub blob view and links the evidence ref for videos; videos open from the evidence link and images open in GitHub. Preserve prior visual sections and keep repeat publication idempotent.

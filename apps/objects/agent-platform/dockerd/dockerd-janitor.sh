@@ -1,6 +1,6 @@
 #!/bin/sh
-# Docker janitor for the issue-agent runner pod. Runs as root inside the
-# dockerd sidecar (issue-agent-dockerd image), started and restarted by
+# Docker janitor for agent-sandbox/agent-builder pods. Runs as root inside the
+# dockerd sidecar (agent-platform-dockerd image), started and restarted by
 # dockerd-start in the daemon's mount namespace; it never signals dockerd.
 # Installed as /opt/issue-agent/bin/dockerd-janitor (no arguments).
 #
@@ -12,22 +12,22 @@
 #
 # Every ISSUE_AGENT_JANITOR_INTERVAL seconds (default 300):
 #  1. Ownership: containers that bind-mount a worktree write into it as root,
-#     and the publisher (uid 1000) cannot remove such trees (/cleanup answers
-#     foreign_owner). `issue-agent-chown-sweep sweep` chowns every entry below
+#     and the worker (uid 1000) cannot remove such trees.
+#     `issue-agent-chown-sweep sweep` chowns every entry below
 #     $CHECKOUTS/<owner>/<repo>-worktrees/ not owned by 1000:1000 (symlinks
 #     themselves, same filesystem only).
-#  2. Prune, under a maintenance lease: the bridge, after a cleanup sweep that
+#  2. Prune, under a maintenance lease: the worker, after a cleanup sweep that
 #     finds nothing able to use Docker, stops dispatching until lease_until and
-#     asks for a prune (publisher POST /janitor/prune-request writes
+#     asks for a prune (writing
 #     $CHECKOUTS/.issue-agent-janitor/prune-request = {requested_at,
 #     lease_until}). The janitor prunes only while at least MIN_LEASE seconds
 #     of that lease remain (every Docker call below is bounded so the whole
 #     prune ends within it), no container is running and /var/lib/docker is
 #     above ISSUE_AGENT_JANITOR_PRUNE_PCT; above ISSUE_AGENT_JANITOR_FULL_PCT
 #     after the age-filtered prune, every unused image and build cache entry
-#     goes. The served lease is recorded as last_prune_lease so the bridge can
+#     goes. The served lease is recorded as last_prune_lease so the worker can
 #     end its maintenance window early. No request, no prune.
-#  3. Pressure prune, without a lease: under continuous activity the bridge
+#  3. Pressure prune, without a lease: under continuous activity the worker
 #     never grants one, so when /var/lib/docker is above
 #     ISSUE_AGENT_JANITOR_PRESSURE_PCT (default 85) the janitor removes only
 #     what no running work can be using: images no container references that
@@ -36,9 +36,8 @@
 #     older than 12 h (BuildKit skips records in use). Volumes, containers and
 #     the lease bookkeeping are left alone; the result is only logged.
 #  4. Status: $CHECKOUTS/.issue-agent-janitor/status = {checked_at,
-#     docker_used_pct, last_prune_at, last_prune_lease, last_prune_result},
-#     served to the bridge by publisher GET /janitor/status. These fields
-#     describe lease prunes only.
+#     docker_used_pct, last_prune_at, last_prune_lease, last_prune_result}.
+#     These fields describe lease prunes only.
 #
 # Docker calls use the daemon socket and pass the authz plugin like any client
 # (GET /containers/json, POST /containers/prune, /images/prune, /build/prune
@@ -57,14 +56,14 @@ FS_HELPER=/opt/issue-agent/bin/issue-agent-chown-sweep
 # A prune starts only with this much lease left. The Docker timeouts below sum
 # to 530 s (ps 30 + container prune 60 + 4 image/builder prunes x 110).
 MIN_LEASE=600
-# A lease further out than this is not one the bridge issued (it asks for
+# A lease further out than this is not one the worker issued (it asks for
 # 1200 s): drop it rather than prune at some later, unguarded moment.
 MAX_LEASE=3600
 PS_TIMEOUT=30
 CONTAINER_PRUNE_TIMEOUT=60
 PRUNE_TIMEOUT=110
 
-# This container's own /run: lost with the container. The bridge then simply
+# This container's own /run: lost with the container. The worker then simply
 # waits out its lease instead of releasing it early.
 STATE_DIR=/run/issue-agent-janitor
 LAST_PRUNE="$STATE_DIR/last-prune"
@@ -176,7 +175,7 @@ maybe_prune() {
   fi
   now="$(date +%s)"
   if [ "$before" -le "$PRUNE_PCT" ]; then
-    # Nothing to do under this lease: report it served so the bridge resumes.
+    # Nothing to do under this lease: report it served so the worker resumes.
     record_prune "$now" "$lease" ok
     drop_request "$DOCKER_DATA at ${before}% (threshold ${PRUNE_PCT}%)"
     return 0

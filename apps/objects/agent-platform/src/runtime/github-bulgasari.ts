@@ -24,7 +24,7 @@ import type {
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
 const SHA_RE = /^[0-9a-f]{40}$/i;
-const MANAGED_PUSH_BRANCH_RE = /^(?:bulgasaribot\/issue-|hapi-issue-)[0-9]+$/;
+const MANAGED_PUSH_BRANCH_RE = /^bulgasaribot\/issue-[0-9]+$/;
 const PR_HEAD_WAIT_MS = 15_000;
 const PR_HEAD_WAIT_INTERVAL_MS = 2_000;
 const PENDING_STATUS_STATES = new Set(['PENDING', 'EXPECTED']);
@@ -706,7 +706,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
 
     const prNumber = pr.number as number;
     if (!created) {
-      // Wait up to 15s for PR head propagation; if stale, bounce with force-with-lease like publisher.py.
+      // Wait up to 15s for PR head propagation; if stale, bounce with force-with-lease.
       const prHeadSha = (pr.head as { sha?: string } | undefined)?.sha ?? '';
       if (prHeadSha !== params.expectedHeadSha) {
         const waitUntil = Date.now() + PR_HEAD_WAIT_MS;
@@ -922,10 +922,10 @@ export async function publishVisualEvidenceBranchAndPatchPr(params: {
       const ct = await runHardenedGit({
         args: ['--git-dir', mirrorDir, 'commit-tree', treeSha, '-p', params.headSha, '-F', '-'],
         extraEnv: {
-          GIT_AUTHOR_NAME: 'issue-agent[bot]',
-          GIT_AUTHOR_EMAIL: 'issue-agent[bot]@users.noreply.github.com',
-          GIT_COMMITTER_NAME: 'issue-agent[bot]',
-          GIT_COMMITTER_EMAIL: 'issue-agent[bot]@users.noreply.github.com',
+          GIT_AUTHOR_NAME: 'bulgasaribot[bot]',
+          GIT_AUTHOR_EMAIL: '333478113+bulgasaribot[bot]@users.noreply.github.com',
+          GIT_COMMITTER_NAME: 'bulgasaribot[bot]',
+          GIT_COMMITTER_EMAIL: '333478113+bulgasaribot[bot]@users.noreply.github.com',
         },
         stdinText: `${msgLines.join('\n')}\n`,
       });

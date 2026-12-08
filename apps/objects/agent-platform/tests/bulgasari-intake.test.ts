@@ -42,7 +42,7 @@ describe('Bulgasaribot Intake Classifier', () => {
     });
     expect(res.kind).toBe('issue_opened');
 
-    // issues.reopened is ignored identically to legacy bridge.py
+    // issues.reopened is ignored
     expect(
       await classifyBulgasariEvent({
         event: 'issues',
@@ -123,14 +123,14 @@ describe('Bulgasaribot Intake Classifier', () => {
     ).rejects.toThrow(TrustUnavailableError);
   });
 
-  it('routes managed hapi-issue-* and bulgasaribot/issue-* PR events and forbids merge toggle on edited reviews', async () => {
+  it('routes managed bulgasaribot/issue-* PR events and forbids merge toggle on edited reviews', async () => {
     const prReviewEdited = {
       action: 'edited',
       repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
       sender: { login: 'isac322', type: 'User' },
       pull_request: {
         number: 77,
-        head: { ref: 'hapi-issue-12', sha: 'a'.repeat(40), repo: { full_name: 'isac322/cc-lb' } },
+        head: { ref: 'bulgasaribot/issue-12', sha: 'a'.repeat(40), repo: { full_name: 'isac322/cc-lb' } },
         user: { login: 'bulgasaribot[bot]' },
       },
       review: { id: 80, body: '@bulgasaribot merge it', state: 'COMMENTED' },
@@ -145,7 +145,7 @@ describe('Bulgasaribot Intake Classifier', () => {
       kind: 'pr_signal',
       prNumber: 77,
       managedIssue: 12,
-      branchName: 'hapi-issue-12',
+      branchName: 'bulgasaribot/issue-12',
     });
     if (editedRes.kind === 'pr_signal') {
       expect(editedRes.manual?.mergeRequested).toBe(false);

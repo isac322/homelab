@@ -251,7 +251,7 @@ describe('Temporal Entity Workflows', () => {
       async publishReviewActivity(input) {
         return {
           reviewId: input.idempotencyKey,
-          status: 'shadow-recorded:APPROVE',
+          status: 'published:APPROVE',
           publishedAt: '2026-12-07T00:05:00Z',
         };
       },

@@ -1,4 +1,4 @@
-# Tier 3 General Web/App — Temporal Web UI (protected via bhyoo-gateway Basic Auth in Phase 1).
+# Tier 3 General Web/App — Temporal Web UI (internal WireGuard-only bhyoo-gateway).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

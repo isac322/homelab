@@ -1,6 +1,6 @@
 ---
 name: isac-issue-to-pr
-description: Use in the GitHub issue automation's `implement` and `followup` modes (Codex in a issue worktree on branch the assigned issue branch, read-only GitHub token) to turn a triaged issue into a locally committed, test-proven fix on that branch and return an ImplementResult (`ready` with English `pr.title`/`pr.body`, or `no_change`/`needs_info`/`blocked`); n8n pushes the branch head and publishes it as the pull request.
+description: Use in the GitHub issue automation's `implement` and `followup` modes (Codex in a issue worktree on branch the assigned issue branch, read-only GitHub token) to turn a triaged issue into a locally committed, test-proven fix on that branch and return an ImplementResult (`ready` with English `pr.title`/`pr.body`, or `no_change`/`needs_info`/`blocked`); control-worker pushes the branch head and publishes it as the pull request.
 ---
 
 ## Automation adaptation
@@ -9,10 +9,10 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 
 - 실행 환경: issue worktree 하나가 유일한 checkout이고 브랜치는 the assigned issue branch이다. GitHub 토큰은 읽기 전용이다(`gh` 조회, `git fetch origin`은 된다). 에이전트는 GitHub에 아무것도 쓰지 않는다: push, `gh pr create/edit`, 댓글, 라벨, 리뷰, 이슈 닫기, 머지를 시도하지 않는다. 브랜치에 로컬 커밋만 하고, 턴 끝에 메시지가 준 nonce와 스키마로 `structured outputSchema JSON` 한 줄(ImplementResult)을 낸다. control-worker가 push(`git.push`, fast-forward만)와 PR 생성·갱신(`github.pr_upsert`), 이슈 댓글을 수행한다.
 - 권한: `implement`/`followup` 모드 메시지가 이 이슈의 구현과 로컬 커밋 요청이다. 사용자에게 묻거나 승인을 기다려야 하는 지점(`isac-decision-brief` 포함)은 채팅으로 기다리지 않고 질문을 `questions`에, 설명을 `issue_comment`에 넣고 `status: "needs_info"`로 턴을 끝낸다. 외부 요인으로 진행할 수 없으면 `status: "blocked"`와 `blockers`를 쓴다.
-- 턴 마감: 단계 메시지가 이 턴의 절대 UTC 마감 시각을 준다(bridge가 모드별 예산으로 정한다). 커밋하고 결과 줄을 낼 시간을 15분 이상 남긴다. 마감 안에 끝낼 수 없으면 마감을 넘겨 계속 돌지 않고, 마감 전에 그때까지 커밋한 상태와 남은 일을 `blocked`(`blockers`)로 보고한다.
+- 턴 마감: 단계 메시지가 이 턴의 절대 UTC 마감 시각을 준다(Temporal activity가 모드별 예산으로 정한다). 커밋하고 결과 줄을 낼 시간을 15분 이상 남긴다. 마감 안에 끝낼 수 없으면 마감을 넘겨 계속 돌지 않고, 마감 전에 그때까지 커밋한 상태와 남은 일을 `blocked`(`blockers`)로 보고한다.
 - 게시 모드/초안 모드: 항상 초안이다. GitHub에 올릴 글은 결과 필드에 쓰고 자동화가 게시한다. scratch 산출물은 `/tmp/issue-agent/<worktree-name>/`에 두고 커밋하지 않는다.
 - 단계 → 결과 필드:
-  - 0단계·I2P-11, I2P-45: 브랜치는 최신 `origin/<default>`(`git fetch origin`) 위에 만든다. 이미 있는 브랜치는 `git merge origin/<default>`로 최신화한다(rebase·force 금지 — n8n push가 fast-forward여야 한다).
+  - 0단계·I2P-11, I2P-45: 브랜치는 최신 `origin/<default>`(`git fetch origin`) 위에 만든다. 이미 있는 브랜치는 `git merge origin/<default>`로 최신화한다(rebase·force 금지 — control-worker push가 fast-forward여야 한다).
   - 흐름 10, I2P-41~45, `references/pr-body-template.md`: PR 생성·수정 → `pr.title`, `pr.body`(영어, I2P-42에 따라 `Fixes #<n>` 또는 `Related to #<n>` 포함), `status: "ready"`. 모든 변경을 브랜치에 커밋한 뒤 반환한다. control-worker가 브랜치 head를 push하고 PR을 열거나 갱신한다.
   - 흐름 11, I2P-46~50 (CI): `ready` 전에 저장소의 빠른 게이트(format·lint, build·compile, unit test, 바뀐 범위에 맞춘 빠른 test — 워크플로 파일의 job과 그 job이 부르는 Makefile/justfile 타깃에서 찾는다)를 로컬 worktree에서 같은 방식으로 돌려 green으로 만들고, 돌린 명령과 종료 코드를 `local_checks`에 적는다. `ready`의 `local_checks`가 비었거나 0이 아닌 종료 코드가 있으면 결과가 거부된다. e2e·multi-distro matrix 같은 오래 걸리는 suite는 CI가 돌리므로 기본으로 로컬에서 돌리지 않고 `pr.body`와 `summary`에 "left to CI"로 적는다. 필요할 때만(그 suite의 CI 실패 재현·수정, 그 suite harness 자체의 변경) 영향받는 leg나 test만 돌린다. followup 메시지가 CI 실패를 알리면 followup 모드에서 고친다.
   - 흐름 12, I2P-51: 독립 리뷰는 턴 안에서 서브에이전트로 한다. 게시된 PR에 대한 별도 봇 리뷰는 자동화의 review 경로(`isac-pr-review`)가 한다.
@@ -41,13 +41,13 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 
 `gh repo view --json nameWithOwner,visibility,defaultBranchRef`로 대상과 기본 브랜치를 확인한다. 이하 `main`은 그 기본 브랜치를 뜻한다. 이 스킬의 `references/projects/<owner>__<repo>.md`가 있으면 먼저 읽는다(공개 저장소만 둔다). 비공개 저장소의 프로젝트 사실은 그 저장소 자체 지침(AGENTS.md, `.agents/skills`)에 있다. 프로젝트 문서는 기본값을 좁히거나 구체화할 뿐 `[U]` 규칙과 전역 가드를 완화하지 못한다. 작업은 issue worktree의 the assigned issue branch 브랜치에서 한다. 새 브랜치는 `git fetch origin` 후 최신 `origin/main` 위에 만들고, 이미 있으면 `git merge origin/main`으로 최신화한다(rebase·force 금지).
 
-이 자동화에서는 항상 초안 모드다(`isac-github-publishing`의 초안 규칙). GitHub에 올릴 글은 결과 필드(`pr.title`, `pr.body`, `issue_comment`)에 쓰고 control-worker가 게시한다. QA list·수정안 같은 scratch 산출물은 `/tmp/issue-agent/<worktree-name>/`에 두고 커밋하지 않는다. Visual evidence는 scratch 산출물이 아니며 publisher가 공유 worktree에서 읽으므로 `/tmp`에 두지 않는다.
+이 자동화에서는 항상 초안 모드다(`isac-github-publishing`의 초안 규칙). GitHub에 올릴 글은 결과 필드(`pr.title`, `pr.body`, `issue_comment`)에 쓰고 control-worker가 게시한다. QA list·수정안 같은 scratch 산출물은 `/tmp/issue-agent/<worktree-name>/`에 두고 커밋하지 않는다. Visual evidence는 scratch 산출물이 아니며 control-worker가 staging에서 읽어 업로드하므로 worktree 아래에 둔다.
 
 ## 시각 증거
 
 - `ImplementResult`에는 `visual_evidence_manifest`를 항상 넣는다. 기계 생성 JSON manifest의 worktree 기준 POSIX 상대 경로이며, 시각 증거가 필요 없으면 `null`을 반환한다. 최종 결과에 증거 항목이나 해시를 다시 쓰지 않는다.
 - GUI·KWin·웹의 사용자 가시 변경은 저장소의 기존 harness가 지원하는 경우 실제 before/after media를 캡처해야 한다. 저장소에 이미 있는 capture command를 사용하고, 임시 대체 경로를 만들지 않는다.
-- 증거 파일과 manifest는 publisher와 공유하는 현재 worktree 아래에만 둔다. manifest 경로와 항목의 `relpath`는 worktree 아래 상대 경로여야 하며 절대 경로나 `..`를 쓰지 않는다. 증거를 raw repository media로 커밋하지 않는다.
+- 증거 파일과 manifest는 현재 worktree 아래에만 둔다. manifest 경로와 항목의 `relpath`는 worktree 아래 상대 경로여야 하며 절대 경로나 `..`를 쓰지 않는다. 증거를 raw repository media로 커밋하지 않는다.
 - manifest 파일은 JSON list다. 각 항목의 `sha256`와 `bytes`는 실제 파일에서 코드로 계산하고 재입력하지 않는다. 각 manifest 항목은 정확히 다음 계약을 따른다:
   `{"id":"<=64 safe id","role":"before|after|control","relpath":"relative path under the current worktree","sha256":"64-hex","bytes":positive int,"media_type":"image/png|image/jpeg|image/gif|image/webp|video/mp4|video/webm|video/quicktime","source_sha":"40-hex","caption":"English <=500"}`
 - 필요한 capture를 실행할 수 없으면 `status: "blocked"`와 구체적인 blocker를 반환한다. 필요한 media 없이 시각 검증을 완료했다고 보고하지 않는다.
@@ -137,7 +137,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 - **I2P-42** [U] `pr.body`에 `Fixes #N`을 쓴다. QA나 coverage audit이 부분 해결을 보이면, 또는 일부러 닫지 않을 때는 `Related to #N`을 쓰고 `summary`에 그 사실과 이유를 명시한다.
 - **I2P-43** PR을 재작업할 때 결함 귀속(main / 이전 PR head / 이 브랜치)을 정확히 적고, 사용자가 준 공개 문구는 그대로 쓴다.
 - **I2P-44** [U] 브랜치, 로컬 커밋, `pr.title`/`pr.body`를 한 흐름으로 만들어 `status: "ready"`로 반환한다. push와 PR 생성·수정은 control-worker가 한다. 에이전트는 push, `gh pr create/edit`, fork를 시도하지 않는다. `ready` 전에 모든 변경을 the assigned issue branch 브랜치에 커밋한다: 자동화는 턴이 끝난 뒤 그 브랜치의 head를 push하므로 커밋하지 않은 변경은 PR에 들어가지 않는다. 결과에 커밋 SHA(`head_sha`)를 적지 않는다(적으면 결과가 거부된다).
-- **I2P-45** PR의 순 diff(`git diff origin/main...HEAD`)는 의도한 변경으로 제한한다. 최신화는 `git fetch origin` 후 `git merge origin/main`으로 하고, 이력은 다시 쓰지 않는다(rebase·amend·force 금지 — n8n push는 fast-forward만 한다). 커밋 메시지는 저장소 컨벤션을 따르고, 없으면 Conventional Commits를 쓴다.
+- **I2P-45** PR의 순 diff(`git diff origin/main...HEAD`)는 의도한 변경으로 제한한다. 최신화는 `git fetch origin` 후 `git merge origin/main`으로 하고, 이력은 다시 쓰지 않는다(rebase·amend·force 금지 — control-worker push는 fast-forward만 한다). 커밋 메시지는 저장소 컨벤션을 따르고, 없으면 Conventional Commits를 쓴다.
 
 ## CI
 

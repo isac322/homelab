@@ -1,8 +1,6 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { Codex, type SandboxMode, type ThreadEvent } from '@openai/codex-sdk';
 import { z } from 'zod';
 import type { RepoProfile } from '../config/profiles.js';
@@ -31,8 +29,6 @@ import {
 } from '../bulgasari/contracts.js';
 export { CODEX_IMPLEMENT_OUTPUT_SCHEMA, CODEX_TRIAGE_OUTPUT_SCHEMA };
 import type { ManualPrSignal, PrFindingsSnapshot } from '../bulgasari/workflow-utils.js';
-
-const execFileAsync = promisify(execFile);
 
 export const CodexPrReviewOutputSchema = z.object({
   summary: z.string().min(1),
@@ -98,74 +94,6 @@ export const CODEX_PR_REVIEW_OUTPUT_SCHEMA = {
         },
       },
     },
-  },
-} as const;
-
-export const IssueTaskModeSchema = z.enum(['triage', 'implement', 'pr_repair']);
-export type IssueTaskMode = z.infer<typeof IssueTaskModeSchema>;
-
-export const CodingRunResultSchema = z.object({
-  engine: z.literal('codex-sdk').default('codex-sdk'),
-  mode: IssueTaskModeSchema,
-  securityAdvisory: z.boolean().default(false),
-  triageOutcome: z
-    .enum([
-      'reproduced',
-      'not_reproduced',
-      'needs_info',
-      'duplicate',
-      'intended_behavior',
-      'needs_structural_approval',
-    ])
-    .nullable()
-    .optional(),
-  summary: z.string().min(1),
-  changedFiles: z.array(z.string()).default([]),
-  checksExecuted: z
-    .array(
-      z.object({
-        command: z.string(),
-        exitCode: z.number().int(),
-      }),
-    )
-    .default([]),
-  passedAllChecks: z.boolean(),
-});
-
-export type CodingRunResult = z.infer<typeof CodingRunResultSchema>;
-
-export const CODEX_ISSUE_TASK_OUTPUT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['securityAdvisory', 'triageOutcome', 'summary', 'checksExecuted', 'passedAllChecks'],
-  properties: {
-    securityAdvisory: { type: 'boolean' },
-    triageOutcome: {
-      type: ['string', 'null'],
-      enum: [
-        'reproduced',
-        'not_reproduced',
-        'needs_info',
-        'duplicate',
-        'intended_behavior',
-        'needs_structural_approval',
-        null,
-      ],
-    },
-    summary: { type: 'string' },
-    checksExecuted: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['command', 'exitCode'],
-        properties: {
-          command: { type: 'string' },
-          exitCode: { type: 'integer' },
-        },
-      },
-    },
-    passedAllChecks: { type: 'boolean' },
   },
 } as const;
 
@@ -644,115 +572,6 @@ export async function runCodexPrReview(
   }
 }
 
-export interface RunCodexIssueTaskOptions {
-  issueNumber: number;
-  title: string;
-  body: string;
-  mode: IssueTaskMode;
-  profile: RepoProfile;
-  repoRoot: string;
-  codexBaseDir?: string;
-  homeDir?: string;
-  ghConfigDir?: string;
-  etcCodexDir?: string;
-  modelBaseUrl?: string;
-  modelApiKey?: string;
-  signal?: AbortSignal;
-  onProgress?: (eventType: string) => void;
-  codexFactory?: CodexFactory;
-}
-
-export async function runCodexIssueTask(
-  options: RunCodexIssueTaskOptions,
-): Promise<CodingRunResult> {
-  const homeDir = options.homeDir ?? process.env.HOME ?? os.tmpdir();
-  const baseDir = options.codexBaseDir ?? os.tmpdir();
-  await fs.mkdir(homeDir, { recursive: true });
-  const codexHome = await prepareIsolatedCodexHome({
-    baseDir,
-    repoRoot: options.repoRoot,
-    etcCodexDir: options.etcCodexDir,
-    enableCodeGraph: true,
-    modelBaseUrl: options.modelBaseUrl ?? process.env.MODEL_BASE_URL,
-  });
-
-  const env = buildCodexProcessEnv({
-    codexHome,
-    homeDir,
-    ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
-    modelApiKey: options.modelApiKey ?? process.env.MODEL_API_KEY,
-  });
-
-  try {
-    const model = process.env.CODEX_MODEL ?? 'gpt-6.2-sol';
-    const codex = options.codexFactory
-      ? options.codexFactory(env)
-      : new Codex({ env });
-
-    const sandboxMode =
-      (process.env.CODEX_SANDBOX_MODE as SandboxMode | undefined) ?? 'danger-full-access';
-
-    const thread = codex.startThread({
-      model,
-      modelReasoningEffort: 'high',
-      workingDirectory: options.repoRoot,
-      sandboxMode,
-      approvalPolicy: 'never',
-      webSearchMode: 'live',
-      networkAccessEnabled: true,
-    });
-
-    const prompt = [
-      `Handle GitHub issue #${options.issueNumber} in ${options.profile.repo} (mode: ${options.mode}, project owner: ${options.profile.projectOwner}).`,
-      `Title: ${options.title}`,
-      '',
-      options.body,
-      '',
-      'Follow repository conventions from AGENTS.md / CLAUDE.md inside the repository root.',
-    ].join('\n');
-
-    const { events } = await thread.runStreamed(prompt, {
-      outputSchema: CODEX_ISSUE_TASK_OUTPUT_SCHEMA,
-      signal: options.signal,
-    });
-
-    const finalText = await consumeStreamedTurn(events, options.onProgress);
-    const parsed = JSON.parse(finalText) as {
-      securityAdvisory?: boolean;
-      triageOutcome?: CodingRunResult['triageOutcome'];
-      summary?: string;
-      checksExecuted?: Array<{ command: string; exitCode: number }>;
-      passedAllChecks?: boolean;
-    };
-
-    let gitChanged: string[] = [];
-    try {
-      const { stdout } = await execFileAsync('git', ['diff', '--name-only'], {
-        cwd: options.repoRoot,
-      });
-      gitChanged = stdout
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    } catch {
-      gitChanged = [];
-    }
-
-    return CodingRunResultSchema.parse({
-      engine: 'codex-sdk',
-      mode: options.mode,
-      securityAdvisory: parsed.securityAdvisory ?? false,
-      triageOutcome: parsed.triageOutcome ?? null,
-      summary: parsed.summary ?? 'Codex issue task completed.',
-      changedFiles: gitChanged,
-      checksExecuted: parsed.checksExecuted ?? [],
-      passedAllChecks: parsed.passedAllChecks ?? false,
-    });
-  } finally {
-    await fs.rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
-  }
-}
-
 export interface RunBulgasariCodexTaskOptions {
   runId: string;
   repo: string;
@@ -940,7 +759,7 @@ export async function runBulgasariCodexTask(
   try {
     validated = validateRaw(telemetry.finalText);
   } catch (validationErr) {
-    // 1 cheap in-thread schema correction turn (port of bridge.py _request_correction)
+    // 1 cheap in-thread schema correction turn
     const correctionPrompt = buildBulgasariCorrectionPrompt({
       runId: options.runId,
       mode: options.mode,

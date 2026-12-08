@@ -29,7 +29,7 @@ var (
 	errInvalid = errors.New("invalid")
 )
 
-// janitorFiles writes files that uid:gid (the publisher) must be able to
+// janitorFiles writes files that uid:gid (the agent worker) must be able to
 // read and replace.
 type janitorFiles struct {
 	checkouts string
@@ -163,7 +163,7 @@ func (j janitorFiles) writeStatus(st status) error {
 	return nil
 }
 
-// pruneRequest is the publisher's {"requested_at", "lease_until"} file.
+// pruneRequest is the worker's {"requested_at", "lease_until"} file.
 type pruneRequest struct {
 	RequestedAt int64 `json:"requested_at"`
 	LeaseUntil  int64 `json:"lease_until"`

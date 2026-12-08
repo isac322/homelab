@@ -5,11 +5,11 @@ description: Use inside the issue agent's triage, implement/followup, and review
 
 ## Automation adaptation
 
-이 사본은 homelab issue agent(agent-platform (Temporal + Codex SDK))용으로 원본 `isac-multi-agent-consensus`를 기계적으로 고친 것이다. 에이전트는 읽기 전용 GitHub 토큰으로 무인 실행되고, 턴 끝에 `structured outputSchema JSON` 결과(TriageResult / ImplementResult / ReviewResult)를 낸다. GitHub 쓰기는 모두 control-worker가 결과를 받아 control-worker로 한다. 바뀐 것:
+이 사본은 homelab issue agent(agent-platform (Temporal + Codex SDK))용으로 원본 `isac-multi-agent-consensus`를 기계적으로 고친 것이다. 에이전트는 읽기 전용 GitHub 토큰으로 무인 실행되고, 턴 끝에 `structured outputSchema JSON` 결과(TriageResult / ImplementResult / ReviewResult)를 낸다. GitHub 쓰기는 모두 control-worker가 결과를 받아 적용한다. 바뀐 것:
 
 - 사용자에게 올리는 질문(`isac-decision-brief`)은 채팅으로 묻고 기다리지 않는다. 결과의 `questions`와 초안 GitHub 텍스트(TriageResult.comment, ImplementResult.issue_comment, ReviewResult.body)에 담고, 해당 next_action/status(`await_decision`, `await_info`, `needs_info`)로 턴을 끝낸다. ReviewResult에는 `questions` 필드가 없으므로 body에만 둔다.
 - 한국어 최종 보고는 결과의 `summary`(짧은 영어)가 된다. 실질 내용은 다른 결과 필드에 담는다.
-- 게시 주체는 control-worker가다. 에이전트와 토론 역할은 GitHub에 쓰지 않는다.
+- 게시 주체는 control-worker다. 에이전트와 토론 역할은 GitHub에 쓰지 않는다.
 - `isac-skill-correction` 안내 문장과 호출 목록 항목은 지웠다.
 
 | 원본 단계 | 결과 필드 |

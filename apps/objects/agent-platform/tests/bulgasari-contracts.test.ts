@@ -31,7 +31,7 @@ import { runHardenedGit } from '../src/runtime/github-bulgasari.js';
 const execFileAsync = promisify(execFile);
 
 describe('Bulgasaribot Contracts & Decision Logic', () => {
-  it('enforces LABEL_CATALOG allowlist, exclusive groups, and bridge-only needs-attention', () => {
+  it('enforces LABEL_CATALOG allowlist, exclusive groups, and control-plane-only needs-attention', () => {
     expect(validateLabelChange(['repro:reproduced', 'bug'], [])).toBeNull();
     expect(validateLabelChange(['unknown-label'], [])).toContain('not in catalog');
     expect(validateLabelChange(['repro:reproduced', 'repro:blocked'], [])).toContain('same exclusive group');
@@ -164,8 +164,8 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
     ).toThrow(/confined/);
   });
 
-  it('parses bilingual merge commands, cancel commands, and dual branch prefixes', () => {
-    expect(parseIssueNumberFromManagedBranch('hapi-issue-135')).toBe(135);
+  it('parses bilingual merge commands, cancel commands, and managed branch prefixes', () => {
+    expect(parseIssueNumberFromManagedBranch('hapi-issue-135')).toBeNull();
     expect(parseIssueNumberFromManagedBranch('bulgasaribot/issue-42')).toBe(42);
     expect(parseIssueNumberFromManagedBranch('feature/other')).toBeNull();
 

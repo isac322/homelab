@@ -1,4 +1,4 @@
-# Phase 1 Shadow Mode haechibot-worker pinned to macmini with node-local emptyDir (43Gi)
+# haechibot-worker pinned to macmini with node-local emptyDir (43Gi)
 # per homelab#385.
 # Runs native Codex CLI directly against MODEL_BASE_URL and connects to Temporal :7233 under Cilium L7 gRPC allowlist.
 apiVersion: apps/v1

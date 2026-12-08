@@ -1,3 +1,3 @@
-module github.com/isac322/homelab/apps/objects/issue-agent/runner/authz
+module github.com/isac322/homelab/apps/objects/agent-platform/dockerd/authz
 
 go 1.27.4

@@ -30,7 +30,7 @@ export interface HaechiActivities {
 
   publishReviewActivity(
     input: PublishReviewInput,
-  ): Promise<{ reviewId: string; status: string; publishedAt?: string; shadowReportUri?: string }>;
+  ): Promise<{ reviewId: string; status: string; publishedAt?: string }>;
 
   setReviewStatusActivity(input: {
     repo: string;
@@ -38,7 +38,6 @@ export interface HaechiActivities {
     state: 'pending' | 'success' | 'failure' | 'error';
     description: string;
     targetUrl?: string;
-    shadowMode?: boolean;
   }): Promise<void>;
 }
 

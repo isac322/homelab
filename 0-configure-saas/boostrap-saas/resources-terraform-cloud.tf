@@ -223,7 +223,7 @@ resource "tfe_variable" "hermes_yjyou_telegram_token" {
 resource "tfe_variable" "github_app_private_key_bulgasaribot" {
   key          = "github_app_private_key_bulgasaribot"
   value_wo     = var.github_app_private_key_bulgasaribot
-  description  = "Private key of the bulgasaribot GitHub App (issue-agent)"
+  description  = "Private key of the bulgasaribot GitHub App (agent-platform)"
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id
@@ -232,7 +232,7 @@ resource "tfe_variable" "github_app_private_key_bulgasaribot" {
 resource "tfe_variable" "github_app_private_key_haechibot" {
   key          = "github_app_private_key_haechibot"
   value_wo     = var.github_app_private_key_haechibot
-  description  = "Private key of the haechibot GitHub App (issue-agent PR reviews)"
+  description  = "Private key of the haechibot GitHub App (agent-platform PR reviews)"
   category     = "terraform"
   sensitive    = true
   workspace_id = tfe_workspace.backbone.id

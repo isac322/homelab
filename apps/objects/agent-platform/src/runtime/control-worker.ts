@@ -64,40 +64,6 @@ export function sanitizeVisualArtifactPath(workDir: string, rawId: string): stri
   return candidate;
 }
 
-export interface ShadowReport {
-  id: string;
-  recordedAt: string;
-  repo: string;
-  prNumber: number;
-  headSha: string;
-  round: number;
-  shadowMode: boolean;
-  verdictEvent: string;
-  escalateToOwner: boolean;
-  escalationMention?: string;
-  modelSummary: string;
-  summary: string;
-  blockingCount: number;
-  nonBlockingCount: number;
-  blockingFindings: Array<{
-    severity: string;
-    lens: string;
-    path: string | null;
-    line: number | null;
-    title: string;
-    evidence: string;
-    suggestion: string;
-  }>;
-  nonBlockingFindings: Array<{
-    severity: string;
-    lens: string;
-    path: string | null;
-    line: number | null;
-    displayTitle: string;
-    evidence: string;
-  }>;
-}
-
 async function ensureTemporalNamespace(
   connection: NativeConnection,
   namespace: string,
@@ -243,7 +209,6 @@ function formatLiveReviewPayload(input: {
 
 export function createControlActivities(options: {
   store: JsonObjectStore | null;
-  shadowMode: boolean;
   githubTokenFile?: string;
   bulgasariTokenFile?: string;
   mirrorsRoot?: string;
@@ -256,10 +221,6 @@ export function createControlActivities(options: {
 
   return {
     async setReviewStatusActivity(input) {
-      const effectiveShadow = input.shadowMode ?? options.shadowMode;
-      if (effectiveShadow) {
-        return;
-      }
       const token = await readTokenFromFile(options.githubTokenFile);
       await setReviewCommitStatus({
         repo: input.repo,
@@ -272,62 +233,6 @@ export function createControlActivities(options: {
     },
 
     async publishReviewActivity(input) {
-      const effectiveShadow = input.shadowMode ?? options.shadowMode;
-      const nowIso = new Date().toISOString();
-
-      if (effectiveShadow) {
-        const report: ShadowReport = {
-          id: input.idempotencyKey,
-          recordedAt: nowIso,
-          repo: input.repo,
-          prNumber: input.prNumber,
-          headSha: input.headSha,
-          round: input.round,
-          shadowMode: true,
-          verdictEvent: input.verdict.event,
-          escalateToOwner: input.verdict.escalateToOwner,
-          escalationMention: input.verdict.escalationMention,
-          modelSummary: input.modelSummary ?? 'gpt-6.2-sol',
-          summary: input.summary,
-          blockingCount: input.verdict.blockingFindings.length,
-          nonBlockingCount: input.verdict.nonBlockingFindings.length,
-          blockingFindings: input.verdict.blockingFindings.map((f) => ({
-            severity: f.finding.severity,
-            lens: f.finding.lens,
-            path: f.finding.path,
-            line: f.finding.line,
-            title: f.displayTitle,
-            evidence: f.finding.evidence,
-            suggestion: f.finding.suggestion,
-          })),
-          nonBlockingFindings: input.verdict.nonBlockingFindings.map((f) => ({
-            severity: f.finding.severity,
-            lens: f.finding.lens,
-            path: f.finding.path,
-            line: f.finding.line,
-            displayTitle: f.displayTitle,
-            evidence: f.finding.evidence,
-          })),
-        };
-
-        let shadowReportUri = `memory://${input.repo}/pr-${input.prNumber}/${input.headSha}-r${input.round}.json`;
-        if (options.store) {
-          const key = `shadow-reports/${input.repo}/pr-${input.prNumber}/${input.headSha.slice(0, 12)}-r${input.round}.json`;
-          shadowReportUri = await options.store.putJson(key, report);
-        }
-
-        console.log(
-          `[control-worker] shadow report recorded: ${shadowReportUri} verdict=${report.verdictEvent} blocking=${report.blockingCount} nonBlocking=${report.nonBlockingCount}`,
-        );
-
-        return {
-          reviewId: `shadow-${input.idempotencyKey}`,
-          status: `shadow-recorded:${report.verdictEvent}`,
-          publishedAt: nowIso,
-          shadowReportUri,
-        };
-      }
-
       const token = await readTokenFromFile(options.githubTokenFile);
       const { body, comments } = formatLiveReviewPayload(input);
       const submitted = await submitPullRequestReview({
@@ -360,6 +265,7 @@ export function createControlActivities(options: {
         });
       }
 
+      const nowIso = new Date().toISOString();
       if (options.store) {
         const auditKey = `published-reviews/${input.repo}/pr-${input.prNumber}/${input.headSha.slice(0, 12)}-r${input.round}.json`;
         await options.store
@@ -615,7 +521,6 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   const temporalAddress = process.env.TEMPORAL_ADDRESS ?? 'temporal.agent-control.svc:7233';
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
   const taskQueue = process.env.CONTROL_TASK_QUEUE ?? 'agent-control';
-  const shadowMode = (process.env.SHADOW_MODE ?? 'false').toLowerCase() === 'true';
   const healthPort = Number.parseInt(process.env.HEALTH_PORT ?? '8084', 10);
 
   let store: JsonObjectStore | null = null;
@@ -649,7 +554,6 @@ export async function startControlWorkerFromEnv(): Promise<void> {
 
   const activities = createControlActivities({
     store,
-    shadowMode,
     githubTokenFile: process.env.GITHUB_WRITE_TOKEN_FILE ?? process.env.GITHUB_TOKEN_FILE,
     bulgasariTokenFile: process.env.BULGASARI_GITHUB_WRITE_TOKEN_FILE,
     mirrorsRoot: process.env.CONTROL_MIRRORS_DIR ?? '/tmp/control-mirrors',
@@ -667,7 +571,7 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   const healthServer = http.createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', role: 'control-worker', taskQueue, shadowMode }));
+      res.end(JSON.stringify({ status: 'ok', role: 'control-worker', taskQueue }));
       return;
     }
     res.writeHead(404);
@@ -676,7 +580,7 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   await new Promise<void>((resolve) => healthServer.listen(healthPort, '0.0.0.0', resolve));
 
   console.log(
-    `[control-worker] polling queue="${taskQueue}" ns="${namespace}" at ${temporalAddress} (shadowMode=${shadowMode})`,
+    `[control-worker] polling queue="${taskQueue}" ns="${namespace}" at ${temporalAddress}`,
   );
   await worker.run();
 }

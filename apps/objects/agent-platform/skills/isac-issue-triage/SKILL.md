@@ -22,7 +22,7 @@ description: Use in the issue-agent `triage` mode (a new issue, or a new comment
 | 판정(TRI-12, `issue-validation` verdict) | `verdict` |
 | 결함 영역(TRI-51) | `fault_domain` |
 | 중복 정본(TRI-41, `duplicate`) | `duplicate_of` (verdict DUPLICATE일 때만 정본 번호) |
-| 라벨 부착·교체·제거(TRI-28/29, `references/labels.md`) | `labels.add` / `labels.remove` — 카탈로그 이름만. `agent:needs-attention`은 절대 넣지 않는다(bridge 전용). 같은 그룹 값을 넣으면 bridge가 그룹의 이전 값을 뗀다 |
+| 라벨 부착·교체·제거(TRI-28/29, `references/labels.md`) | `labels.add` / `labels.remove` — 카탈로그 이름만. `agent:needs-attention`은 절대 넣지 않는다(control-worker 전용). 같은 그룹 값을 넣으면 control-worker가 그룹의 이전 값을 뗀다 |
 | 분석·재현 안 됨·중복·상태 갱신 댓글(TRI-30/31, `references/comment-template.md`) | `comment` (영어 markdown 하나, 댓글이 없으면 `null`) |
 | `references/labels.md`의 "다음 단계" 열 | `next_action` (아래 표) |
 | `isac-issue-to-pr` 인계 내용(수정 설계 + 회귀 테스트 계약 + 범위) | `implementation_brief` (`next_action: implement`일 때만) |
@@ -131,7 +131,7 @@ description: Use in the issue-agent `triage` mode (a new issue, or a new comment
 ## 6. 라벨
 
 - **TRI-28** [U] 재현 여부와 사용자의 5축을 `labels.add`/`labels.remove`로 낸다: ① `repro:reproduced` / `repro:not-reproduced` / `repro:blocked`(상호배타) ② `triage:root-cause-identified` ③ `triage:needs-info` ④ `triage:fix-direction-decided` ⑤ `triage:needs-structural-change`(④와 배타). 각 라벨은 `references/labels.md`의 기준을 증거가 충족할 때만 넣는다. 기존 `bug`/`enhancement`/`duplicate`를 재사용하고 `invalid`/`wontfix`/`question`은 넣지 않는다. `agent:needs-attention`은 넣지도 빼지도 않는다.
-- **TRI-29** 라벨과 댓글은 서로 맞아야 한다(`references/labels.md`의 일치 규칙). 라벨은 bridge 카탈로그 이름만 쓰며, 조회·생성은 control-worker가 한다.
+- **TRI-29** 라벨과 댓글은 서로 맞아야 한다(`references/labels.md`의 일치 규칙). 라벨은 control-worker 카탈로그 이름만 쓰며, 조회·생성은 control-worker가 한다.
 
 ## 7. 댓글
 

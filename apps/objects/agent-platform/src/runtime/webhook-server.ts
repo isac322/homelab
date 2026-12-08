@@ -90,7 +90,6 @@ export interface PullRequestLookupResult {
 
 export interface WebhookServerDeps {
   port: number;
-  shadowMode: boolean;
   webhookSecret: string;
   bulgasariWebhookSecret?: string;
   controlTaskQueue: string;
@@ -142,7 +141,6 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
           headSha: params.headSha ?? '',
           isDependabot: params.prAuthor.toLowerCase().includes('dependabot'),
           sandboxTaskQueue: deps.sandboxTaskQueue,
-          shadowMode: deps.shadowMode,
         },
       ],
       signal: mentionSignal,
@@ -195,7 +193,6 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
           headSha: pr.head.sha,
           isDependabot: authorLogin.toLowerCase().includes('dependabot'),
           sandboxTaskQueue: deps.sandboxTaskQueue,
-          shadowMode: deps.shadowMode,
         },
       ],
       signal: synchronizeSignal,
@@ -694,7 +691,6 @@ export function createWebhookServer(deps: WebhookServerDeps): http.Server {
       writeJson(res, 200, {
         status: 'ok',
         role: 'agent-webhook',
-        shadowMode: deps.shadowMode,
         repos: [...deps.projectOwnerMap.keys()],
         bulgasariEnabled: Boolean(bulgasariWebhooks),
       });
@@ -744,7 +740,6 @@ export async function startWebhookServerFromEnv(): Promise<void> {
   }
 
   const port = Number.parseInt(process.env.WEBHOOK_PORT ?? '8080', 10);
-  const shadowMode = (process.env.SHADOW_MODE ?? 'false').toLowerCase() === 'true';
   const temporalAddress = process.env.TEMPORAL_ADDRESS ?? 'temporal.agent-control.svc:7233';
   const namespace = process.env.TEMPORAL_NAMESPACE ?? 'default';
   const controlTaskQueue = process.env.CONTROL_TASK_QUEUE ?? 'agent-control';
@@ -769,7 +764,6 @@ export async function startWebhookServerFromEnv(): Promise<void> {
   const temporalClient = await connectTemporalClient(temporalAddress, namespace);
   const server = createWebhookServer({
     port,
-    shadowMode,
     webhookSecret,
     bulgasariWebhookSecret: bulgasariWebhookSecret || undefined,
     controlTaskQueue,
@@ -783,7 +777,7 @@ export async function startWebhookServerFromEnv(): Promise<void> {
 
   await new Promise<void>((resolve) => server.listen(port, '0.0.0.0', resolve));
   console.log(
-    `[agent-webhook] listening on :${port} (shadowMode=${shadowMode}, bulgasari=${Boolean(bulgasariWebhookSecret)})`,
+    `[agent-webhook] listening on :${port} (bulgasari=${Boolean(bulgasariWebhookSecret)})`,
   );
 }
 

@@ -75,7 +75,7 @@ def converged(resource, condition):
 
 
 def post(host, path, secret, valid=True):
-    # Ping is handled without creating an issue-agent job or changing a Git repo.
+    # Ping is handled without starting a Temporal workflow or changing a Git repo.
     body = b'{"zen":"homelab public webhook verification"}'
     signature = hmac.new(secret, body, hashlib.sha256).hexdigest() if valid else "0" * 64
     request = urllib.request.Request(
