@@ -1,5 +1,34 @@
-# Restrict Temporal server :7233 to agent-control pods (unrestricted) and agent-sandbox / agent-builder pods
-# (L7 gRPC Activity-only allowlists enforced by CiliumNetworkPolicy).
+# Control-plane isolation policy: default-deny all ingress/egress with explicit allowlists.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-control-dns-egress
+spec:
+  endpointSelector: {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+---
+# Restrict Temporal server :7233 to agent-control pods (unrestricted), kubelet host probes,
+# and agent-sandbox / agent-builder pods (L7 gRPC Activity-only allowlists).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -10,6 +39,12 @@ spec:
       app.kubernetes.io/name: temporal
       app.kubernetes.io/component: server
   ingress:
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "7233"
+              protocol: TCP
     - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
@@ -23,10 +58,75 @@ spec:
               protocol: TCP
     - fromEndpoints:
         - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
+      toPorts:
+        - ports:
+            - port: "6933"
+              protocol: TCP
+            - port: "6934"
+              protocol: TCP
+            - port: "6935"
+              protocol: TCP
+            - port: "6939"
+              protocol: TCP
+            - port: "7234"
+              protocol: TCP
+            - port: "7235"
+              protocol: TCP
+            - port: "7239"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
             k8s:io.kubernetes.pod.namespace: prometheus
+            k8s:operator.prometheus.io/name: shared
       toPorts:
         - ports:
             - port: "9090"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: temporal-server-egress
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: temporal
+      app.kubernetes.io/component: server
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            cnpg.io/cluster: cnpg-temporal
+            cnpg.io/podRole: instance
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
+      toPorts:
+        - ports:
+            - port: "6933"
+              protocol: TCP
+            - port: "6934"
+              protocol: TCP
+            - port: "6935"
+              protocol: TCP
+            - port: "6939"
+              protocol: TCP
+            - port: "7233"
+              protocol: TCP
+            - port: "7234"
+              protocol: TCP
+            - port: "7235"
+              protocol: TCP
+            - port: "7239"
               protocol: TCP
 ---
 apiVersion: cilium.io/v2
@@ -38,6 +138,12 @@ spec:
     matchLabels:
       app.kubernetes.io/name: agent-webhook
   ingress:
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: flareway-system
@@ -46,6 +152,40 @@ spec:
       toPorts:
         - ports:
             - port: "8080"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-webhook-egress
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: agent-webhook
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
+      toPorts:
+        - ports:
+            - port: "7233"
+              protocol: TCP
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except:
+            - 10.0.0.0/8
+            - 100.64.0.0/10
+            - 127.0.0.0/8
+            - 169.254.0.0/16
+            - 172.16.0.0/12
+            - 192.168.0.0/16
+            - 224.0.0.0/4
+            - 240.0.0.0/4
+      toPorts:
+        - ports:
+            - port: "443"
               protocol: TCP
 ---
 apiVersion: cilium.io/v2
@@ -60,7 +200,169 @@ spec:
   ingress:
     - fromEntities:
         - ingress
+        - host
       toPorts:
         - ports:
             - port: "8080"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: temporal-ui-egress
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: temporal
+      app.kubernetes.io/component: ui
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
+      toPorts:
+        - ports:
+            - port: "7233"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: control-worker-policy
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: control-worker
+      app.kubernetes.io/component: worker
+  ingress:
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8084"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
+      toPorts:
+        - ports:
+            - port: "7233"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+            app.kubernetes.io/name: versitygw
+            app.kubernetes.io/instance: versitygw
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except:
+            - 10.0.0.0/8
+            - 100.64.0.0/10
+            - 127.0.0.0/8
+            - 169.254.0.0/16
+            - 172.16.0.0/12
+            - 192.168.0.0/16
+            - 224.0.0.0/4
+            - 240.0.0.0/4
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: cnpg-temporal-policy
+spec:
+  endpointSelector:
+    matchLabels:
+      cnpg.io/cluster: cnpg-temporal
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            cnpg.io/cluster: cnpg-temporal
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: cnpg-system
+            app.kubernetes.io/name: cloudnative-pg
+            app.kubernetes.io/instance: cnpg-operator
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+            - port: "8000"
+              protocol: TCP
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: prometheus
+            k8s:operator.prometheus.io/name: shared
+      toPorts:
+        - ports:
+            - port: "9187"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            cnpg.io/cluster: cnpg-temporal
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: object-storage
+            app.kubernetes.io/name: versitygw
+            app.kubernetes.io/instance: versitygw-hdd
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: temporal-pg-reindex-egress
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: temporal
+      app.kubernetes.io/component: maintenance
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            cnpg.io/cluster: cnpg-temporal
+            cnpg.io/podRole: instance
+      toPorts:
+        - ports:
+            - port: "5432"
               protocol: TCP

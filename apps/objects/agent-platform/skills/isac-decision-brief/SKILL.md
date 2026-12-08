@@ -15,7 +15,7 @@ description: Use inside the issue agent's turns whenever a question, approval re
 
 | 원본 단계 | 결과 필드 |
 |---|---|
-| 승인·결정 질문 (DBR-02, DBR-05, DBR-06–DBR-12) | `questions` + 초안 GitHub 텍스트 (TriageResult.comment / ImplementResult.issue_comment / ReviewResult.body). TriageResult `next_action: await_decision` 또는 `await_info`, ImplementResult `status: needs_info`. ReviewResult에는 `questions`가 없으므로 body에만 둔다 |
+| 승인·결정 질문 (DBR-02, DBR-05, DBR-06–DBR-12) | `questions` + 초안 GitHub 텍스트 (TriageResult.comment / ImplementResult.issue_comment). TriageResult `next_action: await_decision` 또는 `await_info`, ImplementResult `status: needs_info` |
 | 조건이 깨졌을 때의 보고 (DBR-13, DBR-21) | 위와 같음 |
 | 수동 단계 인계 (DBR-14) | `questions` + 초안 GitHub 텍스트 |
 | 자격증명 요청·blocker (DBR-15–DBR-18) | `questions` + 초안 GitHub 텍스트, 필요한 접근은 `blockers`에도 |

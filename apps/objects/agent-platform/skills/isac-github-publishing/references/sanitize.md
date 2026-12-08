@@ -1,6 +1,6 @@
 # Sanitize — 공개 본문 위생
 
-`isac-github-publishing`의 GHP-08 세부 절차. 이슈·댓글·리뷰 댓글·PR 제목·본문·라벨·릴리스 노트와 커밋되는 코드·문서 등 **GitHub에 올라가는 모든 텍스트**에 적용한다(이 자동화에서는 control-worker가 게시하는 모든 결과 필드: `comment`, `issue_comment`, `pr.title`/`pr.body`, `body`, `comments[].body`, `thread_replies[].body`, `questions`, `summary`, `blockers`). 대상 저장소의 공개 여부와 무관하게 적용한다(비공개 저장소도 나중에 공개되거나 외부인이 읽을 수 있다). 사용자와의 비공개 대화(채팅 보고)에는 이 절차를 적용하지 않고 실제 이름을 써도 된다.
+`isac-github-publishing`의 GHP-08 세부 절차. 이슈·댓글·PR 제목·본문·라벨·릴리스 노트와 커밋되는 코드·문서 등 **GitHub에 올라가는 모든 텍스트**에 적용한다(이 자동화에서는 control-worker가 게시하는 모든 결과 필드: `comment`, `issue_comment`, `pr.title`/`pr.body`, `questions`, `summary`, `blockers`). 대상 저장소의 공개 여부와 무관하게 적용한다(비공개 저장소도 나중에 공개되거나 외부인이 읽을 수 있다). 사용자와의 비공개 대화(채팅 보고)에는 이 절차를 적용하지 않고 실제 이름을 써도 된다.
 
 ## 금지 항목 (공개 본문에 넣지 않는다)
 

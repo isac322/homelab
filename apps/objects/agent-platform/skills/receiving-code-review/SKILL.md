@@ -1,19 +1,19 @@
 ---
 name: receiving-code-review
-description: Use in the GitHub issue automation's `followup` mode to evaluate a new issue comment on an issue already being implemented and turn each item into an accepted, adapted, clarified, or rejected disposition reported through the ImplementResult fields.
+description: Use in the GitHub issue automation's `followup` and `pr_repair` modes to evaluate a new comment or review finding on an issue already being implemented and turn each item into an accepted, adapted, clarified, or rejected disposition reported through the ImplementResult fields.
 ---
 
 ## Automation adaptation
 
-이 사본은 homelab GitHub 이슈 자동화(`isac-issue-to-pr`의 `followup` 모드)용으로 기계적으로 고친 것이다. 나머지 문장은 원본 그대로다.
+이 사본은 homelab GitHub 이슈 자동화(`isac-issue-to-pr`의 `followup`/`pr_repair` 모드)용으로 기계적으로 고친 것이다. 나머지 문장은 원본 그대로다.
 
 - 에이전트의 GitHub 토큰은 읽기 전용이다. 스레드 답글(`gh api .../replies`), 스레드 resolve, push, 리뷰어 재요청을 하지 않는다. control-worker가 결과를 보고 게시·push한다.
 - 단계 → 결과 필드:
   - 8. Respond의 답변 → `issue_comment`(항목별 disposition과 근거). 코드를 바꿨으면 `pr.body`를 현재 diff에 맞게 고치고 `pr.title`과 함께 반환한다.
-  - 6. Implement의 결과 → the assigned issue branch 브랜치의 로컬 커밋과 `status: "ready"`. 모든 변경을 커밋한 뒤 반환한다. 자동화가 브랜치 head를 push한다.
+  - 6. Implement의 결과 → 할당된 이슈 브랜치의 로컬 커밋과 `status: "ready"`. 모든 변경을 커밋한 뒤 반환한다. 자동화가 브랜치 head를 push한다.
   - 구현 없이 답만 하는 경우 → `status: "no_change"`와 `issue_comment`.
   - 질문(2. Understand, 4. Verify the claim, Clarification needed, 막힌 cluster) → `questions`와 `issue_comment`, `status: "needs_info"`. 채팅으로 기다리지 않고 턴을 끝낸다.
-- 자동화의 리뷰 봇(`haechibot[bot]`)이 `REQUEST_CHANGES`로 남긴 "prove or fix" 의심(반박되지 않은 `P0`–`P2`)에서 Reject는 댓글만으로 하지 않는다. prove는 의심이 사실이라면 실패할 테스트나 probe를 브랜치에 커밋하는 것이고(4. Verify the claim의 재현을 커밋으로 남긴다), 그 테스트·probe가 실패하면 의심이 사실이므로 Accept/Adapt로 고친다. 어느 쪽이든 커밋이 생기므로 `status: "ready"`로 반환하고, 자동화가 새 head를 push하면 리뷰 봇이 다시 리뷰한다. 상세는 `isac-issue-to-pr`의 Automation adaptation에 있다.
+- 자동화의 리뷰 봇(`haechibot[bot]`)이 `REQUEST_CHANGES`로 남긴 "prove or fix" 의심(반박되지 않은 `P0`–`P1`)은 오탐임을 코드/문서로 입증해 `status: "no_change"` + 근거(`issue_comment`)로 반박(`withdraw`)하거나, 결함이 맞으면 수정 커밋 또는 실패하는 재현 probe 테스트 커밋 후 `status: "ready"`로 반환한다. 상세는 `isac-issue-to-pr`의 Automation adaptation에 있다.
 
 # Receiving Code Review
 

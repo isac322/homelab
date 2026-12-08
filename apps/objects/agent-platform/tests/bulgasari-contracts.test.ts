@@ -28,7 +28,11 @@ import {
 } from '../src/bulgasari/workflow-utils.js';
 import { buildJanitorPruneRequest, isLostTurnRetry } from '../src/runtime/bulgasari-worker.js';
 import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
-import { runHardenedGit, scanAddedBlobsForSecrets } from '../src/runtime/github-bulgasari.js';
+import {
+  isPrReconciliationMergeReady,
+  runHardenedGit,
+  scanAddedBlobsForSecrets,
+} from '../src/runtime/github-bulgasari.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -373,5 +377,28 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('requires CLEAN state with zero failed checks, change requests, or open threads for PR merge readiness', () => {
+    const base = {
+      known: true,
+      state: 'OPEN',
+      draft: false,
+      mergeable: 'MERGEABLE',
+      mergeState: 'CLEAN',
+      checksPending: false,
+      failedCheckCount: 0,
+      reviewStatusFailed: false,
+      changeRequestCount: 0,
+      reviewThreadCount: 0,
+    };
+    expect(isPrReconciliationMergeReady(base)).toBe(true);
+    expect(isPrReconciliationMergeReady({ ...base, mergeState: 'UNSTABLE', failedCheckCount: 1 })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, mergeState: 'UNSTABLE', reviewStatusFailed: true })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, mergeState: 'CLEAN', changeRequestCount: 1 })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, mergeState: 'CLEAN', reviewThreadCount: 1 })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, mergeState: 'CLEAN', reviewStatusFailed: true })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, mergeState: 'CLEAN', checksPending: true })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, mergeState: 'HAS_HOOKS' })).toBe(false);
   });
 });

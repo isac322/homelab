@@ -414,14 +414,31 @@ export async function classifyBulgasariEvent(params: {
     };
   }
 
+  const issue = asObj(payload.issue);
+  const number = issue?.number;
+  const title = issue?.title;
+
+  // Issue closure cleanup must fire even when a bot (e.g. automation/stale bot) closes the issue.
+  if (params.event === 'issues' && action === 'closed') {
+    if (!issue || !isPositiveInt(number) || typeof title !== 'string') {
+      return { kind: 'ignored', reason: 'malformed', httpStatus: 400 };
+    }
+    if ('pull_request' in issue && issue.pull_request != null) {
+      return { kind: 'ignored', reason: 'pull_request', httpStatus: 202 };
+    }
+    return {
+      kind: 'issue_closed',
+      deliveryId: params.deliveryId,
+      repo,
+      issueNumber: number,
+    };
+  }
+
   // Remaining events require human user sender (never bots).
   if (isBotSenderLogin(login, sender?.type) || isSelf) {
     return { kind: 'ignored', reason: 'bot_sender', httpStatus: 202 };
   }
 
-  const issue = asObj(payload.issue);
-  const number = issue?.number;
-  const title = issue?.title;
   if (!issue || !isPositiveInt(number) || typeof title !== 'string') {
     return { kind: 'ignored', reason: 'malformed', httpStatus: 400 };
   }
@@ -433,14 +450,6 @@ export async function classifyBulgasariEvent(params: {
   if (params.event === 'issues') {
     if (onPr) {
       return { kind: 'ignored', reason: 'pull_request', httpStatus: 202 };
-    }
-    if (action === 'closed') {
-      return {
-        kind: 'issue_closed',
-        deliveryId: params.deliveryId,
-        repo,
-        issueNumber: number,
-      };
     }
     if (action !== 'opened' && action !== 'edited') {
       return { kind: 'ignored', reason: 'action_ignored', httpStatus: 202 };

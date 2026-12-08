@@ -159,6 +159,7 @@ export function createSandboxHaechiActivities(options: {
       ctx.heartbeat({ stage: 'initializing', repo: input.repo, prNumber: input.prNumber });
 
       const profile = await loadRepoProfile(input.repo, options.profilesDir);
+      const token = await readTokenFromFile(options.githubTokenFile);
       const reviewTier = input.reviewTier ?? 'fast';
       const reasoningEffort = input.reasoningEffort ?? (reviewTier === 'deep' ? 'high' : 'medium');
       const wantsCodeGraph = input.enableCodeGraph ?? reviewTier === 'deep';
@@ -166,6 +167,10 @@ export function createSandboxHaechiActivities(options: {
       const slot = await acquirePrWorktreeSlot({
         repo: input.repo,
         headSha: input.headSha,
+        prNumber: input.prNumber,
+        baseRef: input.baseRef,
+        baseSha: input.baseSha,
+        token,
         workspaceBaseDir: options.workspaceBaseDir,
         enableCodeGraph: wantsCodeGraph,
       });

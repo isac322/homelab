@@ -20,6 +20,7 @@ import type {
   PrFindingsSnapshot,
   PrReviewThreadSummaryForRepair,
 } from '../bulgasari/workflow-utils.js';
+import { listPullReviewsPaginated } from './github.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
@@ -849,7 +850,7 @@ export async function publishVisualEvidenceBranchAndPatchPr(params: {
       }
       if (item.source_sha !== params.headSha) {
         await runHardenedGit({
-          args: ['--git-dir', mirrorDir, 'fetch', '--quiet', '--no-tags', '--', url, `${item.source_sha}:refs/remotes/origin/src-${item.id}`],
+          args: ['--git-dir', mirrorDir, 'fetch', '--quiet', '--no-tags', '--', url, `+${item.source_sha}:refs/remotes/origin/src-${item.id}`],
           token: params.token,
         });
         const anc = await runHardenedGit({
@@ -1070,6 +1071,32 @@ export interface FullPrReconciliationState {
   findings: PrFindingsSnapshot;
 }
 
+export function isPrReconciliationMergeReady(params: {
+  known: boolean;
+  state: string;
+  draft: boolean;
+  mergeable: string;
+  mergeState: string;
+  checksPending: boolean;
+  failedCheckCount: number;
+  reviewStatusFailed: boolean;
+  changeRequestCount: number;
+  reviewThreadCount: number;
+}): boolean {
+  return (
+    params.known &&
+    params.state === 'OPEN' &&
+    !params.draft &&
+    params.mergeable === 'MERGEABLE' &&
+    params.mergeState === 'CLEAN' &&
+    !params.checksPending &&
+    params.failedCheckCount === 0 &&
+    !params.reviewStatusFailed &&
+    params.changeRequestCount === 0 &&
+    params.reviewThreadCount === 0
+  );
+}
+
 export async function getFullPrReconciliationState(params: {
   repo: string;
   prNumber: number;
@@ -1158,12 +1185,6 @@ export async function getFullPrReconciliationState(params: {
     (mergeable === 'MERGEABLE' || mergeable === 'CONFLICTING') &&
     mergeState !== '' &&
     mergeState !== 'UNKNOWN';
-  const ready =
-    known &&
-    prStateStr === 'OPEN' &&
-    !isDraft &&
-    mergeable === 'MERGEABLE' &&
-    (mergeState === 'CLEAN' || mergeState === 'UNSTABLE');
 
   const checksPending = checks.some((c) =>
     'context' in c
@@ -1171,10 +1192,16 @@ export async function getFullPrReconciliationState(params: {
       : String(c.status ?? '') !== 'COMPLETED',
   );
 
+  let reviewStatusFailed = false;
   const failedChecks: PrFailedCheck[] = [];
   for (const c of checks) {
-    if (c.context === reviewContext) continue;
     const state = String(c.state ?? '');
+    if (c.context === reviewContext) {
+      if (state === 'FAILURE' || state === 'ERROR') {
+        reviewStatusFailed = true;
+      }
+      continue;
+    }
     const conclusion = String(c.conclusion ?? '');
     if (
       state === 'FAILURE' ||
@@ -1191,20 +1218,8 @@ export async function getFullPrReconciliationState(params: {
     }
   }
 
-  // Latest reviews per author on head
-  const reviewsRes = await fetch(
-    `${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.prNumber}/reviews?per_page=100`,
-    { headers: githubHeaders(params.token) },
-  );
-  const reviews = reviewsRes.ok
-    ? ((await reviewsRes.json()) as Array<{
-        id: number;
-        state?: string;
-        commit_id?: string;
-        body?: string;
-        user?: { login?: string };
-      }>)
-    : [];
+  // Latest reviews per author on head (paginated)
+  const reviews = await listPullReviewsPaginated(params.repo, params.prNumber, params.token);
 
   const latestByAuthor = new Map<string, (typeof reviews)[number]>();
   for (const r of reviews) {
@@ -1230,22 +1245,27 @@ export async function getFullPrReconciliationState(params: {
     }
   }
 
-  // Unresolved non-outdated review threads
-  const threadsRes = await fetch(GITHUB_GRAPHQL_URL, {
-    method: 'POST',
-    headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      query: PR_THREADS_QUERY,
-      variables: { owner, name, number: params.prNumber, after: null },
-    }),
-  });
+  // Unresolved non-outdated review threads (paginated + GraphQL error checked)
   const reviewThreads: PrReviewThreadSummaryForRepair[] = [];
-  if (threadsRes.ok) {
+  let threadAfter: string | null = null;
+  for (;;) {
+    const threadsRes = await fetch(GITHUB_GRAPHQL_URL, {
+      method: 'POST',
+      headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: PR_THREADS_QUERY,
+        variables: { owner, name, number: params.prNumber, after: threadAfter },
+      }),
+    });
+    if (!threadsRes.ok) {
+      throw new Error(`GraphQL PR_THREADS_QUERY HTTP ${threadsRes.status}`);
+    }
     const tJson = (await threadsRes.json()) as {
       data?: {
         repository?: {
           pullRequest?: {
             reviewThreads?: {
+              pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
               nodes?: Array<{
                 id: string;
                 isResolved: boolean;
@@ -1264,8 +1284,13 @@ export async function getFullPrReconciliationState(params: {
           };
         };
       };
+      errors?: Array<{ message?: string }>;
     };
-    for (const node of tJson.data?.repository?.pullRequest?.reviewThreads?.nodes ?? []) {
+    if (tJson.errors?.length) {
+      throw new Error(`GraphQL PR_THREADS_QUERY error: ${tJson.errors.map((e) => e.message).join('; ')}`);
+    }
+    const threadsConn = tJson.data?.repository?.pullRequest?.reviewThreads;
+    for (const node of threadsConn?.nodes ?? []) {
       if (node.isResolved || node.isOutdated) continue;
       reviewThreads.push({
         id: node.id,
@@ -1278,7 +1303,24 @@ export async function getFullPrReconciliationState(params: {
         })),
       });
     }
+    if (!threadsConn?.pageInfo?.hasNextPage || !threadsConn.pageInfo.endCursor) {
+      break;
+    }
+    threadAfter = threadsConn.pageInfo.endCursor;
   }
+
+  const ready = isPrReconciliationMergeReady({
+    known,
+    state: prStateStr,
+    draft: isDraft,
+    mergeable,
+    mergeState,
+    checksPending,
+    failedCheckCount: failedChecks.length,
+    reviewStatusFailed,
+    changeRequestCount: changeRequests.length,
+    reviewThreadCount: reviewThreads.length,
+  });
 
   return {
     prNumber: params.prNumber,

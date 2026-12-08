@@ -24,6 +24,7 @@ import {
   type TriageResultPayload,
   buildBulgasariCorrectionPrompt,
   buildBulgasariTaskPrompt,
+  isProviderTransientError,
   validateAndNormalizeImplementResult,
   validateAndNormalizeTriageResult,
 } from '../bulgasari/contracts.js';
@@ -705,8 +706,9 @@ export async function runBulgasariCodexTask(
       });
       return await consumeStreamedTurnWithTelemetry(events, options.onProgress);
     } catch (err) {
-      if (resumed && !options.signal?.aborted) {
-        // Fallback to fresh thread if remote/local resume failed.
+      const msg = (err as Error).message ?? String(err);
+      if (resumed && !options.signal?.aborted && !isProviderTransientError(msg)) {
+        // Fallback to fresh thread if remote/local resume state itself failed.
         resumed = false;
         thread = codex.startThread(threadOpts);
         const freshPrompt = buildBulgasariTaskPrompt({
@@ -740,6 +742,7 @@ export async function runBulgasariCodexTask(
   };
 
   let telemetry = await runWithFallback(prompt);
+  const activeThreadId = telemetry.threadId ?? (resumed ? (options.resumeThreadId ?? null) : null);
   let totalInput = telemetry.inputTokens;
   let totalCached = telemetry.cachedInputTokens;
   let totalOutput = telemetry.outputTokens;
@@ -780,7 +783,7 @@ export async function runBulgasariCodexTask(
     ...(options.mode === 'triage'
       ? { triageResult: validated as TriageResultPayload }
       : { implementResult: validated as ImplementResultPayload }),
-    codexThreadId: telemetry.threadId ?? options.resumeThreadId ?? null,
+    codexThreadId: telemetry.threadId ?? activeThreadId,
     turnCount: resumed ? (options.priorTurnCount ?? 1) + 1 : 1,
     inputTokens: totalInput,
     cachedInputTokens: totalCached,

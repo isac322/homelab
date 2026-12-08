@@ -310,6 +310,10 @@ export async function prReviewWorkflow(
           })
           .catch(() => undefined);
 
+        if (requeueIfInterrupted()) {
+          continue;
+        }
+
         const scope = new CancellationScope();
         activeScope = scope;
         let reviewOutput;

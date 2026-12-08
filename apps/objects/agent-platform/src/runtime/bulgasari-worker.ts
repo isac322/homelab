@@ -29,6 +29,7 @@ const SHA_RE = /^[0-9a-f]{40}$/i;
 const SAFE_VISUAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 let activeCodingActivities = 0;
+let activeJanitorLeaseUntil = 0;
 const builderRepoLocks = new Map<string, Promise<void>>();
 
 async function withBuilderRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
@@ -37,13 +38,14 @@ async function withBuilderRepoLock<T>(repo: string, fn: () => Promise<T>): Promi
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
-  builderRepoLocks.set(repo, prev.then(() => current, () => current));
+  const chained = prev.then(() => current, () => current);
+  builderRepoLocks.set(repo, chained);
   await prev;
   try {
     return await fn();
   } finally {
     release();
-    if (builderRepoLocks.get(repo) === current) {
+    if (builderRepoLocks.get(repo) === chained) {
       builderRepoLocks.delete(repo);
     }
   }
@@ -220,13 +222,43 @@ async function ensurePersistentIssueWorktree(params: {
     }
   });
 
-  // Sync CodeGraph index best-effort
-  await execFileAsync('codegraph', ['unlock'], { cwd: paths.worktreePath, timeout: 15_000 }).catch(
-    () => undefined,
-  );
-  await execFileAsync('codegraph', ['sync', '-q'], { cwd: paths.worktreePath, timeout: 90_000 }).catch(
-    () => undefined,
-  );
+  // Sync CodeGraph index best-effort (init if absent, matching haechi-worker)
+  try {
+    await execFileAsync('codegraph', ['unlock', paths.worktreePath], {
+      cwd: paths.worktreePath,
+      timeout: 15_000,
+    }).catch(() => undefined);
+    let hasIndex = false;
+    try {
+      await fs.access(path.join(paths.worktreePath, '.codegraph'));
+      hasIndex = true;
+    } catch {
+      hasIndex = false;
+    }
+    if (hasIndex) {
+      try {
+        await execFileAsync('codegraph', ['sync', '-q', paths.worktreePath], {
+          cwd: paths.worktreePath,
+          timeout: 90_000,
+        });
+        hasIndex = true;
+      } catch {
+        await execFileAsync('codegraph', ['uninit', '-f', paths.worktreePath], {
+          cwd: paths.worktreePath,
+          timeout: 30_000,
+        }).catch(() => undefined);
+        hasIndex = false;
+      }
+    }
+    if (!hasIndex) {
+      await execFileAsync('codegraph', ['init', '--yes', '--local-only', paths.worktreePath], {
+        cwd: paths.worktreePath,
+        timeout: 120_000,
+      });
+    }
+  } catch {
+    // CodeGraph indexing is best-effort
+  }
 
   return {
     worktreePath: paths.worktreePath,
@@ -282,13 +314,14 @@ async function readAndValidateVisualManifest(params: {
   const rel = validateRelativeConfinedPath(params.manifestPath);
   if (!rel) return [];
   const realRoot = await fs.realpath(params.worktreePath);
-  const fullManifest = await fs.realpath(path.join(realRoot, rel));
-  if (fullManifest !== path.join(realRoot, rel) && !fullManifest.startsWith(`${realRoot}${path.sep}`)) {
-    throw new Error('visual_evidence_manifest resolves outside worktree');
-  }
-  const lst = await fs.lstat(fullManifest);
-  if (!lst.isFile() || lst.isSymbolicLink() || lst.size > MAX_VISUAL_MANIFEST_BYTES) {
+  const rawManifest = path.join(realRoot, rel);
+  const rawManifestLst = await fs.lstat(rawManifest);
+  if (!rawManifestLst.isFile() || rawManifestLst.isSymbolicLink() || rawManifestLst.size > MAX_VISUAL_MANIFEST_BYTES) {
     throw new Error('visual_evidence_manifest is missing, symlink, or exceeds 256KiB');
+  }
+  const fullManifest = await fs.realpath(rawManifest);
+  if (fullManifest !== rawManifest && !fullManifest.startsWith(`${realRoot}${path.sep}`)) {
+    throw new Error('visual_evidence_manifest resolves outside worktree');
   }
   const parsed = JSON.parse(await fs.readFile(fullManifest, 'utf8')) as unknown;
   if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_VISUAL_ARTIFACTS) {
@@ -356,15 +389,16 @@ async function readAndValidateVisualManifest(params: {
       }
     }
 
-    const absArtifact = await fs.realpath(path.join(realRoot, relpath));
+    const rawArtifact = path.join(realRoot, relpath);
+    const rawAst = await fs.lstat(rawArtifact);
+    if (!rawAst.isFile() || rawAst.isSymbolicLink() || rawAst.size !== bytes) {
+      throw new Error(`Visual artifact ${id} missing, symlink, or byte size mismatch`);
+    }
+    const absArtifact = await fs.realpath(rawArtifact);
     if (!absArtifact.startsWith(`${realRoot}${path.sep}`)) {
       throw new Error(`Visual artifact ${id} resolves outside worktree`);
     }
     if (seenPaths.has(absArtifact)) throw new Error(`Duplicate visual artifact path ${relpath}`);
-    const ast = await fs.lstat(absArtifact);
-    if (!ast.isFile() || ast.isSymbolicLink() || ast.size !== bytes) {
-      throw new Error(`Visual artifact ${id} missing, symlink, or byte size mismatch`);
-    }
     if (!(await verifyVisualMagicHeader(mediaType as VisualMediaType, absArtifact))) {
       throw new Error(`Visual artifact ${id} magic bytes mismatch for ${mediaType}`);
     }
@@ -400,6 +434,26 @@ export function createBulgasariBuilderActivities(options: {
   return {
     async runBulgasariCodingActivity(input) {
       const ctx = Context.current();
+      const janitorStatusFile = path.join(options.checkoutsDir, '.issue-agent-janitor', 'status');
+      while (activeJanitorLeaseUntil > Math.floor(Date.now() / 1000)) {
+        if (ctx.cancellationSignal.aborted) {
+          throw new Error('Cancelled while waiting for dockerd-janitor lease');
+        }
+        ctx.heartbeat({ stage: 'waiting-docker-janitor', mode: input.mode, issueNumber: input.issueNumber });
+        try {
+          const st = JSON.parse(await fs.readFile(janitorStatusFile, 'utf8')) as {
+            last_prune_lease?: number | null;
+          };
+          if (st.last_prune_lease === activeJanitorLeaseUntil) {
+            break;
+          }
+        } catch {
+          // status unreadable yet; keep waiting up to lease_until
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      activeJanitorLeaseUntil = 0;
+
       activeCodingActivities += 1;
       const hbTimer = setInterval(() => {
         if (!ctx.cancellationSignal.aborted) {
@@ -551,6 +605,7 @@ export function createBulgasariBuilderActivities(options: {
         const bundleRange = remoteHeadSha
           ? `${remoteHeadSha}..refs/heads/${input.branchName}`
           : `${baseSha}..refs/heads/${input.branchName}`;
+        await fs.mkdir(paths.scratchDir, { recursive: true });
         const tmpBundle = path.join(paths.scratchDir, `handoff-${headSha.slice(0, 12)}.bundle`);
         try {
           await runGitAuth(['bundle', 'create', tmpBundle, `^${baseSha}`, `refs/heads/${input.branchName}`], {
@@ -703,9 +758,11 @@ export function createBulgasariBuilderActivities(options: {
           ageSec < 900 &&
           (statusObj.docker_used_pct ?? 0) >= 70
         ) {
+          const req = buildJanitorPruneRequest();
+          activeJanitorLeaseUntil = req.lease_until;
           await fs.writeFile(
             path.join(janitorDir, 'prune-request'),
-            JSON.stringify(buildJanitorPruneRequest()),
+            JSON.stringify(req),
             'utf8',
           );
           requestedDockerJanitor = true;

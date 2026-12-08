@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Exercise the runner's Unix-socket Docker daemon and shared bind-mount paths.
-# Run inside the runner. An optional Krema checkout exercises the real E2E harness.
+# Exercise the bulgasaribot-worker's Unix-socket Docker daemon and shared bind-mount paths.
+# Run inside bulgasaribot-worker. An optional Krema checkout exercises the real E2E harness.
 # --policy additionally asserts the daemon's authorization policy
 # (issue-agent-authz) and BuildKit entitlements.
 set -euo pipefail
 umask 077
 
 usage() {
-  printf 'Usage: issue-agent-docker-smoke [--policy] [--krema-worktree ABSOLUTE_PATH]\n' >&2
+  printf 'Usage: docker-smoke [--policy] [--krema-worktree ABSOLUTE_PATH]\n' >&2
   exit 2
 }
 krema=''
@@ -26,7 +26,7 @@ while [[ $# -gt 0 ]]; do
 done
 docker() { /usr/local/bin/docker "$@"; }
 [[ ${DOCKER_HOST:-} == unix://* ]] || { echo 'DOCKER_HOST must select the dedicated Unix socket' >&2; exit 1; }
-[[ $(/usr/bin/id -u) == 1000 ]] || { echo 'Run as the non-root runner user (UID 1000)' >&2; exit 1; }
+[[ $(/usr/bin/id -u) == 1000 ]] || { echo 'Run as the non-root worker user (UID 1000)' >&2; exit 1; }
 root=${ISSUE_AGENT_CHECKOUTS:?ISSUE_AGENT_CHECKOUTS must name the daemon-shared checkout directory}
 [[ $root == /* && -d $root ]] || usage
 # The daemon policy only allows bind sources below the checkouts directory and
@@ -55,7 +55,7 @@ printf 'Docker smoke input: %s\n' "$(/usr/bin/basename "$context")" >"$context/i
 printf 'FROM %s\nCOPY --chown=1000:1000 input /built-input\n' "$fixture" >"$context/Dockerfile"
 docker build --tag "$image" "$context"
 # Both bind paths must exist in the daemon's namespace, with the same contents
-# and writable permissions the actual runner sees. Compare the built image's
+# and writable permissions bulgasaribot-worker sees. Compare the built image's
 # input too, so a successful CLI connection alone cannot satisfy the smoke.
 docker run --rm --user 1000:1000 \
   --mount "type=bind,src=$context,dst=/source,readonly" \

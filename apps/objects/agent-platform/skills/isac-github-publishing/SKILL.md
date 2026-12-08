@@ -1,16 +1,16 @@
 ---
 name: isac-github-publishing
-description: Use in the issue-agent automation whenever you draft GitHub-facing text (analysis comments, issue notes, PR titles/bodies, review bodies, inline review comments, thread replies) or choose catalog labels for the structured outputSchema JSON fields that control-worker publishes.
+description: Use in the issue-agent automation whenever you draft GitHub-facing text (analysis comments, issue notes, PR titles/bodies) or choose catalog labels for the structured outputSchema JSON fields that control-worker publishes.
 ---
 
 ## Automation adaptation
 
-이 사본은 issue-agent 자동화(agent-platform (Temporal + Codex SDK))용으로 기계적으로만 바꿨다. 에이전트는 읽기 전용 GitHub 토큰만 가지며 GitHub에 어떤 쓰기도 하지 않는다. 모든 게시는 턴 끝의 `structured outputSchema JSON` 한 줄에 담긴 결과를 control-worker가 적용한다.
+이 사본은 issue-agent 자동화(agent-platform (Temporal + Codex SDK))용으로 기계적으로만 바꿨다. 에이전트는 읽기 전용 GitHub 토큰만 가지며 GitHub에 어떤 쓰기도 하지 않는다. 모든 게시는 턴 끝의 `structured outputSchema JSON` 결과 필드를 control-worker가 받아 적용한다.
 
 바꾼 것:
 
 - 게시 모드/초안 모드 구분 → 항상 초안 모드다. 에이전트는 초안을 결과 필드에 넣고, 자동화가 게시한다(GHP-01, GHP-15).
-- 댓글 게시·본문 수정·이슈 생성·종결·라벨 생성·교체·PR 생성·리뷰 제출·스레드 답글·push → 해당 결과 필드에 내용과 의도를 넣는다. 에이전트는 그 쓰기를 시도하지 않는다(GHP-09~GHP-15, `references/labels-mechanics.md`).
+- 댓글 게시·본문 수정·이슈 생성·종결·라벨 생성·교체·PR 생성·push → 해당 결과 필드에 내용과 의도를 넣는다. 에이전트는 그 쓰기를 시도하지 않는다(GHP-09~GHP-15, `references/labels-mechanics.md`).
 - 사용자에게 한국어로 하는 최종 보고 → 결과의 `summary`(짧은 영어). 실질 내용은 다른 결과 필드가 담는다(순서, GHP-02).
 - 게시 후 다시 읽어 대조하는 단계 → control-worker가 게시 결과(URL, idempotent marker)를 기록한다. 에이전트는 결과에 넣기 전 대조만 한다(GHP-15).
 - 제자리 수정(본문·기존 댓글 편집)은 결과 필드가 없으므로 권고로 표현한다: 새 댓글 필드에 정정·보강 내용을 넣고, 제자리 수정이 낫다는 판단은 `summary`에 권고로 적는다(GHP-11, GHP-13).
@@ -18,21 +18,18 @@ description: Use in the issue-agent automation whenever you draft GitHub-facing 
 
 단계 → 결과 필드:
 
-| 산출물 | triage (TriageResult) | implement / followup (ImplementResult) | review (ReviewResult) |
-|---|---|---|---|
-| 분석·상태 댓글 | `comment` | `issue_comment` | — |
-| 질문 | `questions` + `comment` 본문 | `questions` (+ `issue_comment`) | — |
-| 라벨 | `labels.add` / `labels.remove` (카탈로그 이름만) | — | — |
-| 중복 | `verdict: DUPLICATE` + `duplicate_of` | — | — |
-| PR 제목·본문 | — | `pr.title` / `pr.body` | — |
-| 코드 보강 | — | 워크트리 브랜치 로컬 커밋 (`ready` 전에 모두 커밋, 브랜치 head push는 자동화) | — |
-| 리뷰 본문·판정 | — | — | `body` / `event` / `head_sha` |
-| 인라인 리뷰 댓글 | — | — | `comments[]` |
-| 기존 스레드 답글·resolve | — | — | `thread_replies[]` |
-| 최종 보고 | `summary` | `summary` | `summary` |
-| 막힘(도구·인프라·자격증명) | `status: blocked` + `blockers` | `status: blocked` + `blockers` | `status: blocked` + `blockers` |
+| 산출물 | triage (TriageResult) | implement / followup / pr_repair (ImplementResult) |
+|---|---|---|
+| 분석·상태 댓글 | `comment` | `issue_comment` |
+| 질문 | `questions` + `comment` 본문 | `questions` (+ `issue_comment`) |
+| 라벨 | `labels.add` / `labels.remove` (카탈로그 이름만) | — |
+| 중복 | `verdict: DUPLICATE` + `duplicate_of` | — |
+| PR 제목·본문 | — | `pr.title` / `pr.body` |
+| 코드 보강 | — | 워크트리 브랜치 로컬 커밋 (`ready` 전에 모두 커밋, 브랜치 head push는 자동화) |
+| 최종 보고 | `summary` | `summary` |
+| 막힘(도구·인프라·자격증명) | `status: blocked` + `blockers` | `status: blocked` + `blockers` |
 
-새 이슈 생성, 이슈·PR 종결, 재오픈, 기존 본문·댓글 편집, 라벨 카탈로그 밖 라벨에는 결과 필드가 없다. 필요하면 현재 모드의 댓글 필드(리뷰면 `body`)에 초안을 넣고 `summary`에 권고로 적는다. 사람이 판단해 적용한다.
+새 이슈 생성, 이슈·PR 종결, 재오픈, 기존 본문·댓글 편집, 라벨 카탈로그 밖 라벨에는 결과 필드가 없다. 필요하면 현재 모드의 댓글 필드에 초안을 넣고 `summary`에 권고로 적는다. 사람이 판단해 적용한다.
 
 # GitHub Publishing
 
