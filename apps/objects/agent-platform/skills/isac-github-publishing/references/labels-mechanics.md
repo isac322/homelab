@@ -3,7 +3,7 @@
 `isac-github-publishing`의 GHP-14 세부 절차. **메커닉만** 소유한다.
 
 - 이슈 라벨의 이름·description·색·배타성·부착 기준, 붙이지 않는 기본 라벨, 라벨과 코멘트의 정합: `isac-issue-triage` 스킬 소유.
-- PR 리뷰 판정은 라벨이 아니라 리뷰 이벤트로 남긴다: `isac-pr-review` 스킬 소유(`ReviewResult.event`).
+- PR 리뷰 판정은 라벨이 아니라 리뷰 이벤트로 남긴다: haechibot review 경로(`pr-review.md`) 소유.
 
 자동화 적응: 에이전트는 라벨을 만들거나 붙이거나 떼지 않는다. 어떤 카탈로그 라벨을 원하는지 `TriageResult.labels.add`/`labels.remove`에 이름으로 요청하면, control-worker가 없는 카탈로그 라벨을 카탈로그 description·색으로 만들고, 기존 저장소 라벨은 그대로 재사용하며, 상호배타 그룹을 강제한다. 요청할 수 있는 이름은 자동화 라벨 카탈로그뿐이다: `repro:reproduced`, `repro:not-reproduced`, `repro:blocked`, `triage:root-cause-identified`, `triage:needs-info`, `triage:fix-direction-decided`, `triage:needs-structural-change`, `bug`, `enhancement`, `documentation`, `duplicate`. `agent:needs-attention`은 control-worker 전용이라 요청하지 않는다.
 

@@ -42,7 +42,7 @@
 
 ## 머지 해석
 
-머지 승인, head 변경 시 재승인, admin bypass, 브랜치 삭제는 전역 pull-request-merge 가드가 소유한다. 이 자동화에서 에이전트는 머지하지 않는다(`ready` 결과로 끝난다). 다음 운영 기본값은 결과 작성에만 쓴다.
+머지 승인, head 변경 시 재승인, admin bypass, 브랜치 삭제는 전역 머지 승인 가드와 control-worker가 소유한다. 이 자동화에서 에이전트는 머지하지 않는다(`ready` 결과로 끝난다). 다음 운영 기본값은 결과 작성에만 쓴다.
 
 - 브랜치 보호나 저장소 설정이 머지를 막을 것으로 보이면 `summary`에 적는다.
 - 충돌 해결과 최신화(`git merge origin/main`)를 모두 끝내고 그 결과까지 커밋한 뒤 `ready`를 반환한다. 자동화는 그때의 브랜치 head를 push한다.
@@ -55,4 +55,4 @@
 - 표: `| Issue | Cause | Fix | PR | Status (fixed-in-PR / merged / released / deployed) |`
 - 이어서 검증 결과(실행한 명령, old/new, 동등 환경), 검증하지 않은 것, 남은 한계.
 - 전체 goal 점검은 내 PR 하나로 끝내지 않는다: 전체 이슈 목록, 열린 PR과 head/base SHA, 라벨과 댓글, 중복 관계, 다른 PR로 정당화된 제외 항목을 감사한다.
-- `summary`에 cleanup 내역(`/tmp/issue-agent/<worktree-name>/` scratch, 컨테이너, 임시 원격 리소스)과 총 소요 시간을 넣는다. issue worktree는 지우지 않는다. 삭제 전 확인은 전역 destructive-operations 규칙을, 원격 리소스 정리 절차는 `isac-live-qa`를 따른다.
+- `summary`에 cleanup 내역(`/tmp/issue-agent/<worktree-name>/` scratch, 컨테이너, 임시 원격 리소스)과 총 소요 시간을 넣는다. issue worktree는 지우지 않는다. 삭제 전 확인은 전역 destructive-operations 규칙을 따르며, 일회용 컨테이너·네트워크·임시 원격 자원은 소유권이 확인된 것만 의존 순서대로 정리하고 확인 불가 자원은 지우지 않고 `summary`에 남긴다.

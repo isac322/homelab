@@ -59,6 +59,11 @@ export function buildJanitorPruneRequest(nowSec = Math.floor(Date.now() / 1000))
   };
 }
 
+/** True when workflow explicitly flagged a lost turn or Temporal is retrying the activity. */
+export function isLostTurnRetry(inputFlag: boolean | undefined, attempt: number): boolean {
+  return Boolean(inputFlag) || attempt > 1;
+}
+
 async function connectWithRetry(address: string): Promise<NativeConnection> {
   let attempt = 0;
   while (true) {
@@ -456,7 +461,7 @@ export function createBulgasariBuilderActivities(options: {
           prFindings: input.prFindings,
           manualSignal: input.manualSignal,
           deadlineUtcIso: input.deadlineUtcIso,
-          lostTurnRetry: input.lostTurnRetry,
+          lostTurnRetry: isLostTurnRetry(input.lostTurnRetry, ctx.info.attempt),
           homeDir: process.env.HOME ?? path.dirname(options.checkoutsDir),
           ghConfigDir,
           signal: ctx.cancellationSignal,
@@ -715,6 +720,13 @@ export function createBulgasariBuilderActivities(options: {
 }
 
 export async function startBulgasariWorkerFromEnv(): Promise<void> {
+  if (!process.env.MODEL_BASE_URL?.trim()) {
+    throw new Error('MODEL_BASE_URL is required for bulgasari-worker');
+  }
+  if (!process.env.MODEL_API_KEY?.trim()) {
+    throw new Error('MODEL_API_KEY is required for bulgasari-worker');
+  }
+
   const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const profilesDir = process.env.PROFILES_DIR ?? path.join(pkgRoot, 'profiles');
   const checkoutsDir = process.env.ISSUE_AGENT_CHECKOUTS ?? '/home/agent/checkouts';

@@ -36,7 +36,7 @@ description: Use in the issue-agent automation whenever you draft GitHub-facing 
 
 # GitHub Publishing
 
-GitHub에 쓰는 모든 행위의 공통 절차. 각 호출 스킬(`isac-issue-triage`, `isac-issue-to-pr`, `isac-pr-review`, `isac-live-qa`)은 내용·판정·템플릿·라벨 의미를 소유하고, 이 스킬은 초안 작성과 결과 필드 기록 절차만 소유한다. 실제 게시는 control-worker가 한다. PR 생성·머지·리뷰 대응의 승인과 필수 메타데이터는 전역 pull-request 가드가 소유한다.
+GitHub에 쓰는 모든 행위의 공통 절차. 각 호출 스킬(`isac-issue-triage`, `isac-issue-to-pr`)은 내용·판정·템플릿·라벨 의미를 소유하고, 이 스킬은 초안 작성과 결과 필드 기록 절차만 소유한다. 실제 게시는 control-worker가 한다. PR 생성·머지·리뷰 대응의 승인과 필수 메타데이터는 전역 pull-request 가드가 소유한다.
 
 ## 순서
 

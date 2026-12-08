@@ -59,7 +59,7 @@ description: Use in the issue-agent `triage` mode (a new issue, or a new comment
 - 독립 조사·상호 반박·합의·판정 어휘: `isac-multi-agent-consensus` 스킬.
 - 사용자에게 묻는 형식: `isac-decision-brief` 스킬.
 - 모든 GitHub 쓰기 문안(영어·문체, 위생 처리, 실행 확인과 추론 구분, 댓글 제자리 수정 vs 새 댓글, 중복 확인): `isac-github-publishing` 스킬. 실제 쓰기(라벨 조회·생성 메커닉, 게시 주체)는 control-worker가 TriageResult로 한다. 에이전트는 쓰지 않는다.
-- 인계: `isac-live-qa`가 등록한 이슈를 받는다. `isac-issue-to-pr`로 넘기는 조건은 우리 코드 결함(TRI-22) ∧ 열린 PR 처리(TRI-42) ∧ `triage:fix-direction-decided`(또는 사용자 직접 지시, AD-01)이거나, 신뢰된 사용자가 승인한 제안(TRI-54, AD-02)이다. 인계는 `next_action: implement` + `implementation_brief`로 한다. 머지로 인한 이슈 종결과 머지 후 상태 댓글은 `isac-issue-to-pr` 소관이다.
+- 인계: 실환경 QA나 사용자가 등록한 이슈를 받는다. `isac-issue-to-pr`로 넘기는 조건은 우리 코드 결함(TRI-22) ∧ 열린 PR 처리(TRI-42) ∧ `triage:fix-direction-decided`(또는 사용자 직접 지시, AD-01)이거나, 신뢰된 사용자가 승인한 제안(TRI-54, AD-02)이다. 인계는 `next_action: implement` + `implementation_brief`로 한다. 머지로 인한 이슈 종결과 머지 후 상태 댓글은 `isac-issue-to-pr` 소관이다.
 - 전역 가드 `task-intent-boundary`, `application-code-change-approval`, `destructive-operations`, `verification`, `guardrails`가 우선한다.
 
 ## 0. 프로젝트 훅과 모드

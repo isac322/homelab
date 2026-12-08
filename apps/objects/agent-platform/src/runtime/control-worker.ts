@@ -207,16 +207,54 @@ function formatLiveReviewPayload(input: {
   return { body: parts.join('\n\n'), comments };
 }
 
+export async function collectForbiddenSecretValues(params: {
+  extraValues?: string[];
+  secretFiles?: Array<string | undefined>;
+  envValues?: Array<string | undefined>;
+}): Promise<string[]> {
+  const collected = new Set<string>();
+  const addValue = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (trimmed && trimmed.length >= 12) {
+      collected.add(trimmed);
+    }
+  };
+
+  for (const val of params.extraValues ?? []) {
+    addValue(val);
+  }
+  for (const val of params.envValues ?? []) {
+    addValue(val);
+  }
+  for (const filePath of params.secretFiles ?? []) {
+    if (!filePath) continue;
+    try {
+      const content = await fs.readFile(filePath, 'utf8');
+      addValue(content);
+    } catch {
+      // Missing optional secret file or unit-test setup: skip without logging.
+    }
+  }
+  return [...collected];
+}
+
 export function createControlActivities(options: {
   store: JsonObjectStore | null;
   githubTokenFile?: string;
   bulgasariTokenFile?: string;
+  s3AccessKeyFile?: string;
+  s3SecretKeyFile?: string;
+  extraForbiddenSecretValues?: string[];
   mirrorsRoot?: string;
   temporalClient?: Pick<Client, 'workflow'> | null;
 }): Pick<HaechiActivities, 'publishReviewActivity' | 'setReviewStatusActivity'> &
   BulgasariControlActivities {
-  const resolveBulgasariToken = () =>
-    readTokenFromFile(options.bulgasariTokenFile ?? options.githubTokenFile);
+  const resolveBulgasariToken = () => {
+    if (!options.bulgasariTokenFile?.trim()) {
+      throw new Error('BULGASARI_GITHUB_WRITE_TOKEN_FILE is required for bulgasaribot control activities');
+    }
+    return readTokenFromFile(options.bulgasariTokenFile);
+  };
   const mirrorsRoot = options.mirrorsRoot ?? path.join(os.tmpdir(), 'control-mirrors');
 
   return {
@@ -396,6 +434,15 @@ export function createControlActivities(options: {
             `Bundle integrity mismatch for ${input.bundleS3Key}: expected ${input.bundleSha256} (${input.bundleBytes}B), got ${dl.sha256} (${dl.bytes}B)`,
           );
         }
+        const extraForbiddenSecretValues = await collectForbiddenSecretValues({
+          extraValues: [token, ...(options.extraForbiddenSecretValues ?? [])],
+          secretFiles: [
+            options.githubTokenFile,
+            options.s3AccessKeyFile,
+            options.s3SecretKeyFile,
+          ],
+          envValues: [process.env.AWS_ACCESS_KEY_ID, process.env.AWS_SECRET_ACCESS_KEY],
+        });
         const result = await pushBundleAndUpsertPullRequest({
           repo: input.repo,
           issueNumber: input.issueNumber,
@@ -410,6 +457,7 @@ export function createControlActivities(options: {
           existingPrNumber: input.existingPrNumber,
           mirrorsRoot,
           token,
+          extraForbiddenSecretValues,
         });
         await options.store.deleteObject(input.bundleS3Key).catch(() => undefined);
         return result;
@@ -554,6 +602,8 @@ export async function startControlWorkerFromEnv(): Promise<void> {
     store,
     githubTokenFile: process.env.GITHUB_WRITE_TOKEN_FILE ?? process.env.GITHUB_TOKEN_FILE,
     bulgasariTokenFile: process.env.BULGASARI_GITHUB_WRITE_TOKEN_FILE,
+    s3AccessKeyFile: process.env.S3_ACCESS_KEY_FILE ?? '/run/agent-platform/s3/ACCESS_KEY_ID',
+    s3SecretKeyFile: process.env.S3_SECRET_KEY_FILE ?? '/run/agent-platform/s3/ACCESS_SECRET_KEY',
     mirrorsRoot: process.env.CONTROL_MIRRORS_DIR ?? '/tmp/control-mirrors',
     temporalClient,
   });

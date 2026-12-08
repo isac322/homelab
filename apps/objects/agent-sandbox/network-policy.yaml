@@ -1,7 +1,22 @@
-# Strict sandbox egress policy:
-# - Denies Hindsight :8888 / VersityGW :7070 and all non-allowlisted Temporal gRPC methods.
+# Strict sandbox boundary policy:
+# - Ingress: only host-local kubelet probes on :8083.
+# - Egress: denies Hindsight :8888 / VersityGW :7070 and all non-allowlisted Temporal gRPC methods.
 # - Permits Temporal :7233 with Cilium L7 HTTP/2 allowlist (13 Activity-only WorkflowService RPCs),
 #   kube-dns :53, and external HTTPS :443.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-sandbox-ingress
+spec:
+  endpointSelector: {}
+  ingress:
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8083"
+              protocol: TCP
+---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

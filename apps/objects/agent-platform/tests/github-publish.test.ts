@@ -1,5 +1,8 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createControlActivities } from '../src/runtime/control-worker.js';
+import { collectForbiddenSecretValues, createControlActivities } from '../src/runtime/control-worker.js';
 import {
   clearPermissionCache,
   fetchPullRequestReviewContext,
@@ -671,5 +674,44 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
     expect(parsed.rightLinesByFile['src/a.ts']).toEqual([{ start: 12, end: 13 }]);
     expect(parsed.leftLinesByFile['src/a.ts']).toEqual([{ start: 10, end: 12 }]);
     expect(parsed.leftLinesByFile['src/del.ts']).toEqual([{ start: 1, end: 4 }]);
+  });
+
+  it('fails closed when bulgasariTokenFile is missing instead of falling back to githubTokenFile', async () => {
+    const acts = createControlActivities({
+      store: null,
+      githubTokenFile: '/tmp/nonexistent-haechi-token',
+    });
+    await expect(
+      acts.applyIssueLabelsActivity({
+        repo: 'isac322/cc-lb',
+        issueNumber: 1,
+        add: ['bug'],
+        remove: [],
+      }),
+    ).rejects.toThrow(/BULGASARI_GITHUB_WRITE_TOKEN_FILE is required/);
+  });
+
+  it('collects forbidden secret values dynamically from files and env while ignoring short/missing entries', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'control-secret-collect-'));
+    try {
+      const s3KeyFile = path.join(tmp, 's3-key');
+      const shortFile = path.join(tmp, 'short');
+      await fs.writeFile(s3KeyFile, '  s3-secret-value-123456  \n');
+      await fs.writeFile(shortFile, 'too-short\n');
+
+      const collected = await collectForbiddenSecretValues({
+        extraValues: ['token-secret-abcdef123456', 'short'],
+        secretFiles: [s3KeyFile, shortFile, path.join(tmp, 'missing-file')],
+        envValues: ['env-secret-value-999999', 'token-secret-abcdef123456'],
+      });
+
+      expect(collected.sort()).toEqual([
+        'env-secret-value-999999',
+        's3-secret-value-123456',
+        'token-secret-abcdef123456',
+      ]);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 });
