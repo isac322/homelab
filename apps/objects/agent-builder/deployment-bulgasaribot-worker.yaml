@@ -99,7 +99,7 @@ spec:
               mountPath: /run/issue-agent-dri/renderD128
       containers:
         - name: bulgasaribot-worker
-          image: ghcr.io/isac322/agent-platform-builder:sha-a15ef92978cd@sha256:9177a74d22a3af9cfeabc13e2b02ed81c46777cda8e69fc0586394806f6ec715
+          image: ghcr.io/isac322/agent-platform-builder:sha-052e65d6a8ab@sha256:e59c0463745fba771daef83f2a6a01e4bd767b67fbb73f019c410ffdce6f949d
           ports:
             - name: health
               containerPort: 8082
