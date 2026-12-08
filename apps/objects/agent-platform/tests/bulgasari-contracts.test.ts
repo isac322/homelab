@@ -7,8 +7,10 @@ import { describe, expect, it } from 'vitest';
 import {
   BULGASARI_BOT_LOGIN,
   LABEL_CATALOG,
+  LOST_TURN_NOTICE,
   NEEDS_ATTENTION_LABEL,
   appendMissingQuestions,
+  buildBulgasariTaskPrompt,
   buildManualPrSignal,
   getEvictedLabelsForAdd,
   isMergeRequested,
@@ -24,9 +26,9 @@ import {
   planAutoRepair,
   type PrFindingsSnapshot,
 } from '../src/bulgasari/workflow-utils.js';
-import { buildJanitorPruneRequest } from '../src/runtime/bulgasari-worker.js';
+import { buildJanitorPruneRequest, isLostTurnRetry } from '../src/runtime/bulgasari-worker.js';
 import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
-import { runHardenedGit } from '../src/runtime/github-bulgasari.js';
+import { runHardenedGit, scanAddedBlobsForSecrets } from '../src/runtime/github-bulgasari.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -299,6 +301,75 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
         allowFileProtocol: true,
       });
       expect(allowed.code).toBe(0);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('wires lostTurnRetry on Temporal retry attempts and injects LOST_TURN_NOTICE', () => {
+    expect(isLostTurnRetry(undefined, 1)).toBe(false);
+    expect(isLostTurnRetry(false, 1)).toBe(false);
+    expect(isLostTurnRetry(false, 2)).toBe(true);
+    expect(isLostTurnRetry(true, 1)).toBe(true);
+
+    const promptRetry = buildBulgasariTaskPrompt({
+      runId: 'run-2',
+      repo: 'isac322/cc-lb',
+      issueNumber: 7,
+      defaultBranch: 'main',
+      mode: 'implement',
+      title: 'Title',
+      body: 'Body',
+      actor: 'isac322',
+      actorTrusted: true,
+      visualPaths: [],
+      lostTurnRetry: isLostTurnRetry(undefined, 2),
+    });
+    expect(promptRetry).toContain(LOST_TURN_NOTICE);
+
+    const promptFirst = buildBulgasariTaskPrompt({
+      runId: 'run-1',
+      repo: 'isac322/cc-lb',
+      issueNumber: 7,
+      defaultBranch: 'main',
+      mode: 'implement',
+      title: 'Title',
+      body: 'Body',
+      actor: 'isac322',
+      actorTrusted: true,
+      visualPaths: [],
+      lostTurnRetry: isLostTurnRetry(undefined, 1),
+    });
+    expect(promptFirst).not.toContain(LOST_TURN_NOTICE);
+  });
+
+  it('rejects outgoing git blobs containing extraForbiddenPrefixes', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'bulgasari-secret-scan-'));
+    const secretValue = 's3-secret-key-example-9876543210';
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      await execFileAsync('git', ['init', '-b', 'main', repoDir]);
+      await execFileAsync('git', ['-C', repoDir, 'config', 'user.name', 'Test']);
+      await execFileAsync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com']);
+      await fs.writeFile(path.join(repoDir, 'clean.txt'), 'ok\n');
+      await execFileAsync('git', ['-C', repoDir, 'add', 'clean.txt']);
+      await execFileAsync('git', ['-C', repoDir, 'commit', '--no-gpg-sign', '-m', 'init']);
+      const baseSha = (await execFileAsync('git', ['-C', repoDir, 'rev-parse', 'HEAD'])).stdout.trim();
+
+      await fs.writeFile(path.join(repoDir, 'leak.txt'), `leaked=${secretValue}\n`);
+      await execFileAsync('git', ['-C', repoDir, 'add', 'leak.txt']);
+      await execFileAsync('git', ['-C', repoDir, 'commit', '--no-gpg-sign', '-m', 'leak']);
+      const headSha = (await execFileAsync('git', ['-C', repoDir, 'rev-parse', 'HEAD'])).stdout.trim();
+
+      await expect(
+        scanAddedBlobsForSecrets({
+          mirrorDir: path.join(repoDir, '.git'),
+          baseSha,
+          headSha,
+          extraForbiddenPrefixes: [secretValue],
+        }),
+      ).rejects.toThrow(/Protected credential substring detected/);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

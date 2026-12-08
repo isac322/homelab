@@ -96,8 +96,12 @@ spec:
             cnpg.io/podRole: instance
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: control-worker
+            app.kubernetes.io/component: worker
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-builder
+            app.kubernetes.io/name: bulgasaribot-worker
+            app.kubernetes.io/component: worker
       toPorts:
         - ports:
             - port: "7070"
@@ -191,6 +195,8 @@ spec:
             cnpg.io/podRole: instance
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
+            cnpg.io/cluster: cnpg-temporal
+            cnpg.io/podRole: instance
       toPorts:
         - ports:
             - port: "7070"

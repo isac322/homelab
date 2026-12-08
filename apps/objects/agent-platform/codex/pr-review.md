@@ -28,13 +28,15 @@ You will receive a structured summary of existing GitHub `reviewThreads` (includ
 
 ## 4. Core Review Dimensions & Tier Mode
 
-- **Correctness & Regressions**: normal, error, cancellation, cleanup, and runtime/version/MSRV compatibility.
-- **Concurrency & Lifecycle**: lock gaps, blocking I/O under locks, cancellation windows, resource leaks.
-- **Input Validation & Security**: bounds, injection, missing authz, secret exposure, confinement bypasses.
+- **Claim-to-Root-Cause & Symptom-Patch Check**: verify PR claims against root causes. Symptom-only patches (timeout increases, extra retries, skipped tests, weakened assertions, swallowed errors) without fixing the underlying defect are **`P1`**.
+- **Test Defensiveness & Gate Integrity**: check whether new/modified tests would still pass if the fix is reverted (trivial mocks, weakened assertions) and flag neutralized CI/build gates (`|| true`, `continue-on-error`, relaxed lint/typecheck rules).
+- **Correctness & Regressions**: normal, error, cancellation, cleanup, and version/MSRV gate boundary & contract sync (external APIs, configs, docs consumers).
+- **Concurrency & Lifecycle**: lock gaps, blocking I/O under locks, cancellation windows between lock acquisition and cleanup registration, resource leaks, and missing guards inside newly added cleanup blocks.
+- **Input Validation & Security**: bounds, injection, missing fail-closed authz, secret exposure, confinement bypasses.
 - **Numerical & Coordinate Bounds**: pixel/sample centers, rounding, scale factors, empty ranges.
 - **Config, Generated Artifacts & Docs**: broken references, schema mismatches, dangerous or wrong operational runbooks.
 - **`fast` tier**: single pass, zero subagents, crisp focus on changed code and immediate callers.
-- **`deep` tier**: CodeGraph MCP tools (`search`, `callers`, `callees`, `impact`, `node`, `explore`) enabled; spawn subagents (up to 2) only for complex hypotheses.
+- **`deep` tier**: CodeGraph MCP tools (`search`, `callers`, `callees`, `impact`, `node`, `explore`) enabled; explicitly audit Claim-to-Root-Cause, Test Defensiveness/Gate Integrity, Concurrency/Cancellation Windows, and Version/MSRV Contract Sync across callers; spawn subagents (up to 2) only for complex hypotheses.
 
 ## 5. Findings, Severity & Output
 

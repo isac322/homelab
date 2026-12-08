@@ -455,7 +455,7 @@ async function ensureCleanControlBareMirror(params: {
   return mirrorDir;
 }
 
-async function scanAddedBlobsForSecrets(params: {
+export async function scanAddedBlobsForSecrets(params: {
   mirrorDir: string;
   baseSha: string;
   headSha: string;

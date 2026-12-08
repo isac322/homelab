@@ -58,6 +58,7 @@ deschedulerPolicy:
             evictableNamespaces:
               exclude:
                 - agent-builder
+                - agent-sandbox
             thresholds:
               cpu: 5
               memory: 15

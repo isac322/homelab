@@ -15,8 +15,8 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
   - 0단계·I2P-11, I2P-45: 브랜치는 최신 `origin/<default>`(`git fetch origin`) 위에 만든다. 이미 있는 브랜치는 `git merge origin/<default>`로 최신화한다(rebase·force 금지 — control-worker push가 fast-forward여야 한다).
   - 흐름 10, I2P-41~45, `references/pr-body-template.md`: PR 생성·수정 → `pr.title`, `pr.body`(영어, I2P-42에 따라 `Fixes #<n>` 또는 `Related to #<n>` 포함), `status: "ready"`. 모든 변경을 브랜치에 커밋한 뒤 반환한다. control-worker가 브랜치 head를 push하고 PR을 열거나 갱신한다.
   - 흐름 11, I2P-46~50 (CI): `ready` 전에 저장소의 빠른 게이트(format·lint, build·compile, unit test, 바뀐 범위에 맞춘 빠른 test — 워크플로 파일의 job과 그 job이 부르는 Makefile/justfile 타깃에서 찾는다)를 로컬 worktree에서 같은 방식으로 돌려 green으로 만들고, 돌린 명령과 종료 코드를 `local_checks`에 적는다. `ready`의 `local_checks`가 비었거나 0이 아닌 종료 코드가 있으면 결과가 거부된다. e2e·multi-distro matrix 같은 오래 걸리는 suite는 CI가 돌리므로 기본으로 로컬에서 돌리지 않고 `pr.body`와 `summary`에 "left to CI"로 적는다. 필요할 때만(그 suite의 CI 실패 재현·수정, 그 suite harness 자체의 변경) 영향받는 leg나 test만 돌린다. followup 메시지가 CI 실패를 알리면 followup 모드에서 고친다.
-  - 흐름 12, I2P-51: 독립 리뷰는 턴 안에서 서브에이전트로 한다. 게시된 PR에 대한 별도 봇 리뷰는 자동화의 review 경로(`isac-pr-review`)가 한다.
-  - 흐름 14~15, I2P-52~60, `pull-request-merge`: 에이전트는 머지하지 않는다. 머지 후 단계(종료 댓글, 재오픈, 릴리스 안내)는 이 자동화의 범위 밖이다. 관련 사항이 있으면 `summary`에 적는다.
+  - 흐름 12, I2P-51: 독립 리뷰는 턴 안에서 서브에이전트로 한다. 게시된 PR에 대한 별도 봇 리뷰는 자동화의 review 경로(haechibot `pr-review.md`)가 한다.
+  - 흐름 14~15, I2P-52~60: 에이전트는 머지하지 않는다. 머지 후 단계(종료 댓글, 재오픈, 릴리스 안내)는 이 자동화의 범위 밖이다. 관련 사항이 있으면 `summary`에 적는다.
   - 사용자 채팅 보고·완료 보고(I2P-41, I2P-42, I2P-61): `summary`(짧은 영어). 실질 내용은 `pr.body`와 다른 필드가 담는다.
   - 결정이 필요하거나 막힘(I2P-01, I2P-14, I2P-17, I2P-48 등): `needs_info`(`questions`) 또는 `blocked`(`blockers`). 댓글만으로 끝나는 결론(I2P-02 등): `no_change`와 `issue_comment`.
 - 진입(I2P-01): `implement` 모드 메시지의 `implementation_brief`는 트리아지가 진입 조건을 확인한 결과다. 신뢰된 작성자의 직접 지시(`isac-issue-triage` AD-01)와 신뢰된 사용자가 승인한 제안(`enhancement` + `triage:fix-direction-decided`, `isac-issue-triage` AD-02)도 진입 조건을 충족하므로 트리아지를 다시 요구하지 않고 QA list 단계로 간다. 승인된 제안의 범위는 이슈의 `## Direction` 댓글과 brief다.
@@ -34,7 +34,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 - 재현·판정·fix provenance는 `issue-validation`, 근본 원인은 `five-whys-root-cause-analysis`, 라벨·분석 댓글·구조 변경 정의와 선택지 조사는 `isac-issue-triage`가 맡는다.
 - 토론·합의 절차, 이슈별 owner 병렬, 리뷰-GREEN 루프, 판정 어휘, 규모 게이트는 `isac-multi-agent-consensus`가 맡는다.
 - 사용자에게 묻는 형식은 `isac-decision-brief`, GitHub 쓰기(게시/초안 모드, 영어, 문체, 공개 위생, 중복 확인)는 `isac-github-publishing`이 맡는다.
-- PR 리뷰 기준은 `isac-pr-review`, 받은 리뷰 대응은 `receiving-code-review`, 실환경·공유 환경 QA의 안전 절차는 `isac-live-qa`가 맡는다.
+- 독립 리뷰 절차와 판정 어휘는 `isac-multi-agent-consensus`(MAC-16~20)와 I2P-51 체크리스트를 따르고, 받은 리뷰 대응은 `receiving-code-review`가 맡는다.
 - 전역 가드(PR 생성과 생성 승인, 머지와 머지 승인, 리뷰 처리, task-intent, application-code 승인, public-api, destructive, verification)는 이름으로만 따르고 다시 쓰지 않는다.
 
 ## 0단계: 프로젝트 훅과 모드
@@ -68,7 +68,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 9. 회귀 증명(old 실패 / new 통과 + healthy control), 구현자와 분리된 교차 리뷰 — I2P-25, I2P-32
 10. PR 초안: 영어 본문(`isac-github-publishing`), `Fixes #N` → 결과 `pr.title`/`pr.body`. push·PR 생성은 control-worker가 한다 — I2P-41~45
 11. CI 루프: 빠른 게이트를 `ready` 전에 로컬에서 같은 방식으로 돌려 테스트를 약화하지 않고 green까지, 명령과 종료 코드는 `local_checks`에, 오래 걸리는 suite는 CI에 맡긴다 — I2P-46~50
-12. 독립 리뷰(`isac-pr-review`, 턴 안의 서브에이전트). finding은 담당자가 같은 브랜치에서 고치고 7~9를 다시 돈 뒤 11로 돌아간다 — I2P-51
+12. 독립 리뷰(`isac-multi-agent-consensus` MAC-16~19 + I2P-51 체크리스트, 턴 안의 서브에이전트). finding은 담당자가 같은 브랜치에서 고치고 7~9를 다시 돈 뒤 11로 돌아간다 — I2P-51
 13. 제보자 동등 환경 검증(브랜치 산출물, I2P-28 방식) — I2P-25, I2P-52
 14. 모든 변경을 브랜치에 커밋한 뒤 `status: "ready"`로 종료(자동화가 브랜치 head를 push한다). 에이전트는 머지하지 않는다. 머지는 자동화 밖의 일이다 — I2P-52~56
 15. 머지 후 이슈 종료 댓글, 릴리스 안내는 이 자동화의 범위 밖이다. 관련 사항은 `summary`에 적는다 — I2P-57~61
@@ -117,7 +117,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 - **I2P-26** 수정과 재검증 반복은 `isac-multi-agent-consensus`의 리뷰-GREEN 루프를 따른다. 이 스킬에서 "같은 절차"는 QA list 전체와 앞서 돌린 old/new·동등 환경 검증 명령이다.
 - **I2P-27** [U] 우회 경로로 통과시키고 "완료"라고 하지 않는다. 검증 대상 기능 자체가 실제 경로로 동작해야 완료다. 외부 자원을 관리하는 제품이면 "제품이 실제로 했는가"는 제품이 기록한 원격 식별자와 외부 시스템의 실제 객체를 1:1로 대조해 증명한다.
 - **I2P-28** [U] 설치·실사용 검증(데모, 릴리스 후 확인, 설치 경로 이슈, 제보자 동등 환경 검증)에서는 README의 공개 설치 방법으로 설치한 산출물로 검증하고 소스 트리 직접 실행이나 개발용 지름길을 쓰지 않는다. 수정이 아직 릴리스 전이면 브랜치에서 릴리스와 같은 방식(wheel, 이미지, 패키지)으로 산출물을 빌드해 같은 설치 방법으로 설치한다. 막히면 문서에 없는 패키지나 숨은 우회를 쓰지 않고 실제 실패를 보고하며 문서나 코드 수정을 제안한다. 보고에는 설치 방법, README 경로 일치 여부, 설치·실행 중 문제를 적는다. 어느 검증이든 API 성공 문자열이 아니라 실제 결과를 본다.
-- **I2P-30** pass / fail / blocked를 분리해 보고하고 blocked를 pass로 세지 않는다. 권한 부족으로 못 하는 쓰기는 빼지 않고 permission-denial 테스트나 blocked 항목으로 남긴다. 실환경·공유 환경에서 돌릴 항목은 `isac-live-qa`의 안전 절차를 거친다.
+- **I2P-30** pass / fail / blocked를 분리해 보고하고 blocked를 pass로 세지 않는다. 권한 부족으로 못 하는 쓰기는 빼지 않고 permission-denial 테스트나 blocked 항목으로 남긴다. 외부 공유 환경이나 프로덕션·스테이징 서비스는 사전 승인 없이 변경하지 않으며(무승인 쓰기가 필요하면 blocked), 검증 중 만든 일회용 Docker 컨테이너·네트워크·임시 자원은 종료 전에 반드시 정리한다.
 - **I2P-32** `ready` 전에 `isac-multi-agent-consensus`의 독립 리뷰어 규칙대로 구현과 분리된 리뷰어가 현재 worktree를 교차 리뷰하고, 그 루프의 종료 조건을 만족해야 `ready`를 반환한다.
 
 ## 테스트 코드화
@@ -153,7 +153,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 
 ## 리뷰와 머지
 
-- **I2P-51** [U] main 리뷰어(`isac-multi-agent-consensus`의 병렬 수정 리뷰 규칙)는 턴 안에서 서브에이전트로 각 PR 코드를 한 줄씩 읽고 이슈와 대조해 세 가지를 판정한다: 또 다른 regression을 일으키는가, 성능 문제를 일으키는가, 이슈의 문제를 실제로 해결하는가. 기준과 판정 형식은 `isac-pr-review`를 따른다. finding은 담당 에이전트가 고치고 로컬 CI 게이트 green을 유지한다. 게시된 PR에 대한 별도 봇 리뷰는 자동화의 review 경로가 한다.
+- **I2P-51** [U] main 리뷰어(`isac-multi-agent-consensus`의 병렬 수정 리뷰 규칙)는 턴 안에서 서브에이전트로 각 PR 코드를 한 줄씩 읽고 이슈와 대조해 세 가지를 판정한다: 또 다른 regression을 일으키는가, 성능 문제를 일으키는가, 이슈의 문제를 실제로 해결하는가. 판정 어휘와 루프는 `isac-multi-agent-consensus`(MAC-16~19)를 따르며, 아래 핵심 체크리스트를 함께 감사한다: (1) PR 주장이 근본 원인을 해결하는지(타임아웃 인상·재시도 추가·skip·assertion 약화·오류 무시 같은 증상 패치 금지), (2) 새·수정 테스트가 수정 되돌림 시 실제로 실패하는지(가짜 mock·약화된 assertion 금지)와 CI 게이트 무력화(`|| true`, `continue-on-error`) 여부, (3) 락·취소 창·cleanup 가드, 보안(비밀 노출·fail-closed 인가), 회귀 및 성능. finding은 담당 에이전트가 고치고 로컬 CI 게이트 green을 유지한다. 게시된 PR에 대한 별도 봇 리뷰는 자동화의 review 경로가 한다.
 - **I2P-52** [U] 머지 게이트: 리뷰 통과(`isac-multi-agent-consensus` 리뷰-GREEN 루프 종료 조건; `PR-ready: true`만으로는 부족), QA list 전부 테스트 코드화, CI 전부 green, 회귀 테스트와 제보자 동등 환경 검증 완료. 에이전트는 머지하지 않는다. 턴 안에서 확인할 수 있는 항목은 `ready` 전에 끝내고, 결과(동등 환경 검증을 못 했으면 체크리스트 항목)를 `pr.body`에 적는다.
 - **I2P-53** [U] 에이전트는 어떤 지시로도 머지하지 않는다. 머지는 이 자동화 밖의 일이다.
 - **I2P-54** [U] 형제 PR이 머지돼 followup 턴에서 브랜치를 갱신할 때는 `git merge origin/main`으로 새 main을 합치고 새 HEAD에서 QA list와 I2P-46의 빠른 게이트를 다시 돌린다. 오래 걸리는 suite는 push 뒤 CI가 다시 돌린다.
