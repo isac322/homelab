@@ -27,7 +27,7 @@
 ## 브랜치와 diff 위생 (I2P-11, I2P-45)
 
 - 순 diff에서 stacked 내용, 흩어진 dotfile·노트, 무관한 version bump를 뺀다.
-- 최신화는 `git fetch origin` 후 `git merge origin/main`으로만 한다. 이 자동화에서는 n8n push가 fast-forward만 하므로 rebase·amend·force(`--force-with-lease` 포함)를 쓰지 않는다.
+- 최신화는 `git fetch origin` 후 `git merge origin/main`으로만 한다. 이 자동화에서는 control-worker push가 fast-forward만 하므로 rebase·amend·force(`--force-with-lease` 포함)를 쓰지 않는다.
 - 사용자의 기존 untracked 도구 데이터는 커밋하지도 지우지도 않는다.
 
 ## CI

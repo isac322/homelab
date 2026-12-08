@@ -55,8 +55,6 @@ export async function loadS3ConfigFromEnv(): Promise<S3StoreConfig> {
 export interface JsonObjectStore {
   readonly bucket: string;
   putJson(key: string, value: unknown): Promise<string>;
-  getJson<T>(key: string): Promise<T | null>;
-  listKeys(prefix: string, maxKeys?: number): Promise<string[]>;
   createPresignedPutUrl(key: string, contentType: string, expiresInSeconds?: number): Promise<{ url: string; uri: string }>;
   downloadToFile(key: string, destPath: string, maxBytes: number): Promise<{ bytes: number; sha256: string }>;
   deleteObject(key: string): Promise<void>;
@@ -88,41 +86,6 @@ export function createS3JsonStore(config: S3StoreConfig): JsonObjectStore {
         }),
       );
       return `s3://${config.bucket}/${normalizedKey}`;
-    },
-
-    async getJson<T>(key: string): Promise<T | null> {
-      const normalizedKey = key.replace(/^\/+/, '');
-      try {
-        const res = await client.send(
-          new GetObjectCommand({
-            Bucket: config.bucket,
-            Key: normalizedKey,
-          }),
-        );
-        if (!res.Body) return null;
-        const text = await res.Body.transformToString('utf8');
-        return JSON.parse(text) as T;
-      } catch (err) {
-        const name = (err as { name?: string }).name;
-        const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-        if (name === 'NoSuchKey' || status === 404) {
-          return null;
-        }
-        throw err;
-      }
-    },
-
-    async listKeys(prefix: string, maxKeys = 50): Promise<string[]> {
-      const res = await client.send(
-        new ListObjectsV2Command({
-          Bucket: config.bucket,
-          Prefix: prefix.replace(/^\/+/, ''),
-          MaxKeys: maxKeys,
-        }),
-      );
-      return (res.Contents ?? [])
-        .map((obj) => obj.Key)
-        .filter((k): k is string => typeof k === 'string');
     },
 
     async createPresignedPutUrl(
@@ -272,12 +235,4 @@ export async function uploadFileViaPresignedUrl(params: {
   });
 
   return { bytes: st.size, sha256 };
-}
-
-export function parseS3Uri(uri: string): { bucket: string; key: string } {
-  const match = /^s3:\/\/([^/]+)\/(.+)$/.exec(uri);
-  if (!match || !match[1] || !match[2]) {
-    throw new Error(`Invalid S3 URI: "${uri}"`);
-  }
-  return { bucket: match[1], key: match[2] };
 }

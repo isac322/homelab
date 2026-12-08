@@ -27,4 +27,4 @@ spec:
             summary: "Agent platform deployment {{ $labels.namespace }}/{{ $labels.deployment }} has 0 available replicas"
             description: >-
               Deployment {{ $labels.deployment }} in namespace {{ $labels.namespace }} has had zero
-              available replicas for 5 minutes. PR review processing or webhook ingestion is impacted.
+              available replicas for 5 minutes. Workflow processing or webhook ingestion is impacted.

@@ -64,7 +64,6 @@ export async function prReviewWorkflow(
 ): Promise<PrReviewWorkflowState> {
   const normalDebounceMs = input.normalDebounceMs ?? DEFAULT_NORMAL_DEBOUNCE_MS;
   const forcePushDebounceMs = input.forcePushDebounceMs ?? DEFAULT_FORCE_PUSH_DEBOUNCE_MS;
-  const shadowMode = input.shadowMode ?? false;
   const sandboxQueueOpt = input.sandboxTaskQueue ? { taskQueue: input.sandboxTaskQueue } : {};
 
   const preflightActivities = proxyActivities<Pick<HaechiActivities, 'preflightPrActivity'>>({
@@ -101,7 +100,6 @@ export async function prReviewWorkflow(
     publishedCount: input.publishedCount ?? 0,
     carryoverSkippedCount: input.carryoverSkippedCount ?? 0,
     cancelledRunsCount: input.cancelledRunsCount ?? 0,
-    shadowMode,
     lastVerdictEvent: input.lastVerdictEvent,
     ownerNotified: input.ownerNotified ?? false,
   };
@@ -276,39 +274,32 @@ export async function prReviewWorkflow(
             if (requeueIfInterrupted()) {
               continue;
             }
-            if (!shadowMode) {
-              const carryPublish = await publishActivities.publishReviewActivity({
-                repo: state.repo,
-                prNumber: state.prNumber,
-                headSha: targetHeadSha,
-                round: state.round,
-                verdict: {
-                  event: 'APPROVE',
-                  blockingFindings: [],
-                  nonBlockingFindings: [],
-                  threadActions: [],
-                  remainingOpenThreadIds: [],
-                  suppressedWaivedFingerprints: [],
-                  escalateToOwner: false,
-                },
-                summary: `Clean merge/rebase carryover from ${state.lastReviewedSha?.slice(0, 8) ?? 'previous approved head'} (identical patch-ids).`,
-                reviewBody: `Clean merge/rebase carryover from previously approved commit \`${state.lastReviewedSha ?? ''}\` (verified identical \`git patch-id\`).`,
-                carryover: true,
-                idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:carryover-r${state.round}`,
-                shadowMode,
-              });
-              if (carryPublish.status !== 'skipped:stale' && carryPublish.status !== 'skipped:closed') {
-                state.publishedCount += 1;
-                state.lastVerdictEvent = 'APPROVE';
-                state.lastReviewedSha = targetHeadSha;
-                if (carryPublish.publishedAt) {
-                  state.lastReviewedAt = carryPublish.publishedAt;
-                }
-                state.carryoverSkippedCount += 1;
-                state.lastError = undefined;
-              }
-            } else {
+            const carryPublish = await publishActivities.publishReviewActivity({
+              repo: state.repo,
+              prNumber: state.prNumber,
+              headSha: targetHeadSha,
+              round: state.round,
+              verdict: {
+                event: 'APPROVE',
+                blockingFindings: [],
+                nonBlockingFindings: [],
+                threadActions: [],
+                remainingOpenThreadIds: [],
+                suppressedWaivedFingerprints: [],
+                escalateToOwner: false,
+              },
+              summary: `Clean merge/rebase carryover from ${state.lastReviewedSha?.slice(0, 8) ?? 'previous approved head'} (identical patch-ids).`,
+              reviewBody: `Clean merge/rebase carryover from previously approved commit \`${state.lastReviewedSha ?? ''}\` (verified identical \`git patch-id\`).`,
+              carryover: true,
+              idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:carryover-r${state.round}`,
+            });
+            if (carryPublish.status !== 'skipped:stale' && carryPublish.status !== 'skipped:closed') {
+              state.publishedCount += 1;
+              state.lastVerdictEvent = 'APPROVE';
               state.lastReviewedSha = targetHeadSha;
+              if (carryPublish.publishedAt) {
+                state.lastReviewedAt = carryPublish.publishedAt;
+              }
               state.carryoverSkippedCount += 1;
               state.lastError = undefined;
             }
@@ -323,7 +314,6 @@ export async function prReviewWorkflow(
             headSha: targetHeadSha,
             state: 'pending',
             description: 'Review in progress',
-            shadowMode,
           })
           .catch(() => undefined);
 
@@ -383,7 +373,6 @@ export async function prReviewWorkflow(
           summary: reviewOutput.summary,
           reviewBody: reviewOutput.reviewBody,
           idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:r${state.round}`,
-          shadowMode,
           modelSummary: reviewOutput.modelSummary,
         });
 
@@ -399,7 +388,6 @@ export async function prReviewWorkflow(
         if (publishResult.publishedAt) {
           state.lastReviewedAt = publishResult.publishedAt;
         }
-        state.lastShadowReportUri = publishResult.shadowReportUri;
         state.lastVerdictEvent = verdict.event;
         if (verdict.escalateToOwner) {
           state.ownerNotified = true;
@@ -434,7 +422,6 @@ export async function prReviewWorkflow(
             headSha: targetHeadSha,
             state: 'error',
             description: 'Review errored; push or mention to retry',
-            shadowMode,
           })
           .catch(() => undefined);
         break;

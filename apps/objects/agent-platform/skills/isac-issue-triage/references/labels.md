@@ -1,6 +1,6 @@
 # 이슈 라벨 의미와 기준
 
-`isac-issue-triage`가 라벨의 **의미와 부착 기준**을 소유한다. 조회·생성·교체 적용은 n8n bridge(`github.labels`, 카탈로그 이름만)가 하며, 에이전트는 TriageResult `labels.add`/`labels.remove`에 이름만 넣는다. 이름과 GitHub description은 영어로 둔다. `agent:needs-attention`은 bridge 전용이라 넣지도 빼지도 않는다.
+`isac-issue-triage`가 라벨의 **의미와 부착 기준**을 소유한다. 조회·생성·교체 적용은 control-worker(카탈로그 이름만)가 하며, 에이전트는 TriageResult `labels.add`/`labels.remove`에 이름만 넣는다. 이름과 GitHub description은 영어로 둔다. `agent:needs-attention`은 control-worker 전용이라 넣지도 빼지도 않는다.
 
 ## 라벨 표
 
@@ -37,7 +37,7 @@
 | INCONCLUSIVE (조건 부족) | `repro:blocked`, 필요하면 `triage:needs-info` | 재현 안 됨 댓글(blocked 변형) | 중단, 필요한 조건을 `questions`에 보고(`await_info`) |
 | INCONCLUSIVE (재현됨, 원인 미확정) | `repro:reproduced`, ② 없음 | 분석 댓글(사실/가설/판별 증거, TRI-21) | 판별 실험 후 재판정(재판정된 행의 다음 단계) |
 
-결함 영역(TRI-51)은 verdict와 별개 필드(`fault_domain`)다. 영역이 테스트·오라클 결함이면 verdict 행의 `repro:*`·②·④는 그대로 붙이되 `bug`는 붙이지 않고(제품은 계약대로 동작), 수정 대상은 오라클·하니스로 적는다(TRI-14). 우리 저장소의 테스트·하니스면 `isac-issue-to-pr` 인계 대상이다(`implement`). 문서 결함이면 `bug`를 붙이지 않고 `documentation`(bridge 카탈로그에 있다)을 붙이며, 수정 대상은 문서다.
+결함 영역(TRI-51)은 verdict와 별개 필드(`fault_domain`)다. 영역이 테스트·오라클 결함이면 verdict 행의 `repro:*`·②·④는 그대로 붙이되 `bug`는 붙이지 않고(제품은 계약대로 동작), 수정 대상은 오라클·하니스로 적는다(TRI-14). 우리 저장소의 테스트·하니스면 `isac-issue-to-pr` 인계 대상이다(`implement`). 문서 결함이면 `bug`를 붙이지 않고 `documentation`(카탈로그에 있다)을 붙이며, 수정 대상은 문서다.
 
 ## 부착 기준
 
@@ -60,7 +60,7 @@
 
 ## 전이
 
-- ⑤ → ④: 구조 변경 방향이 `isac-decision-brief` 형식의 승인으로 확정되면(재트리아지 메시지의 신뢰된 사용자 댓글, AD-02) `labels.remove`에 `triage:needs-structural-change`를, `labels.add`에 `triage:fix-direction-decided`를 넣고, 같은 결과의 `comment`에 분석 댓글의 `## Fix direction (needs a maintainer decision)` 절을 승인된 방향 변형(`comment-template.md`)으로 바꾼 내용을 담는다(적용은 n8n). 승인 댓글 작성자가 신뢰된 사용자가 아니면(`gh api repos/<owner>/<repo>/collaborators/<login>/permission --jq .permission`이 `admin`·`write`가 아니면) 전이하지 않는다(TRI-25).
+- ⑤ → ④: 구조 변경 방향이 `isac-decision-brief` 형식의 승인으로 확정되면(재트리아지 메시지의 신뢰된 사용자 댓글, AD-02) `labels.remove`에 `triage:needs-structural-change`를, `labels.add`에 `triage:fix-direction-decided`를 넣고, 같은 결과의 `comment`에 분석 댓글의 `## Fix direction (needs a maintainer decision)` 절을 승인된 방향 변형(`comment-template.md`)으로 바꾼 내용을 담는다(적용은 control-worker). 승인 댓글 작성자가 신뢰된 사용자가 아니면(`gh api repos/<owner>/<repo>/collaborators/<login>/permission --jq .permission`이 `admin`·`write`가 아니면) 전이하지 않는다(TRI-25).
 - ③ 제거: 제보자가 요청한 정보를 주면 `labels.remove`에 넣고, 받은 정보로 재현을 다시 시도한다.
 - ① 교체: 재시도 결과가 바뀌면 같은 그룹의 이전 값을 `labels.remove`에, 새 값을 `labels.add`에 넣는다(한 결과로).
 - `bug` → `enhancement`: 판정이 의도된 동작 + 개선 후보로 바뀌면 교체한다(`labels.remove`/`labels.add`).
@@ -72,4 +72,4 @@
 - `repro:reproduced`이면 댓글에 영향받는 버전과 (있으면) 수정 버전을 적는다.
 - `repro:reproduced`와 `triage:needs-info`가 함께 있으면 댓글에 필요한 정보가 무엇인지 적는다.
 - mock 재현이면 댓글에 "mock reproduction; live provider not observed"에 해당하는 한계를 적는다.
-- 라벨은 bridge 카탈로그 이름만 쓴다. 저장소의 기존 같은 이름 라벨은 bridge가 그대로 재사용한다.
+- 라벨은 control-worker 카탈로그 이름만 쓴다. 저장소의 기존 같은 이름 라벨은 control-worker가 그대로 재사용한다.

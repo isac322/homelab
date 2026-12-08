@@ -420,7 +420,7 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     }) as typeof fetch;
 
-    const acts = createControlActivities({ store: null, shadowMode: false });
+    const acts = createControlActivities({ store: null });
 
     const pub1 = await acts.publishReviewActivity({
       repo: 'isac322/cc-lb',
@@ -438,7 +438,6 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
       },
       summary: 'Looks good.',
       idempotencyKey: 'live-1',
-      shadowMode: false,
       modelSummary: 'codex (gpt-6.2-sol fast/medium)',
     });
     expect(pub1.status).toBe('published:COMMENT');
@@ -463,7 +462,6 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
       },
       summary: 'Bug',
       idempotencyKey: 'live-2',
-      shadowMode: false,
     });
     expect(pub2.status).toBe('skipped:stale');
     expect(postedStatuses).toHaveLength(1);

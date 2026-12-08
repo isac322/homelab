@@ -107,8 +107,8 @@ until [ -S "$AUTHZ_SOCK" ]; do
   sleep 0.2
 done
 
-# Docker janitor (runner/dockerd-janitor.sh): chowns root-written worktree
-# entries back to the agent uid and prunes Docker data on the bridge's idle
+# Docker janitor (dockerd/dockerd-janitor.sh): chowns root-written worktree
+# entries back to the agent uid and prunes Docker data on the worker's idle
 # request. It runs in this mount namespace beside dockerd, never signals it,
 # and this supervisor loop restarts it after a crash; neither can stop dockerd.
 (

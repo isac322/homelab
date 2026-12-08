@@ -5,7 +5,7 @@ description: "Apply when an issue agent turn reaches a point where a GitHub pull
 
 ## Automation adaptation
 
-This copy adapts the global `pull-request-merge` rule for the homelab issue agent (agent-platform (Temporal + Codex SDK)). The agent runs unattended with a read-only GitHub token and ends each turn with an `structured outputSchema JSON` line; control-worker performs every GitHub write, and no bridge op merges. Changes:
+This copy adapts the global `pull-request-merge` rule for the homelab issue agent (agent-platform (Temporal + Codex SDK)). The agent runs unattended with a read-only GitHub token and ends each turn with an `structured outputSchema JSON` line; control-worker performs every GitHub write, and the worker never merges. Changes:
 
 - The agent never merges a pull request. Merge decisions belong to the repository maintainers.
 - Presenting finalized merge details for approval becomes reporting merge readiness in the result; the agent does not wait for approval.

@@ -16,7 +16,7 @@
 
 1. **Webhook Intake (`agent-webhook`)**:
    - `/webhooks/github` (`haechibot` 전용)과 `/webhooks/github/bulgasaribot` (`bulgasaribot` App `5063990` 전용)을 각각 전용 HMAC 시크릿(`agent-webhook-secret`, `bulgasari-webhook-secret`)으로 검증한다.
-   - `collaborators` 권한(600초 캐시, 조회 실패 시 `503`), `owner_issue_ignored`, 비신뢰 사용자 `10/hr` 제한, `agent:open-discussion`, `@bulgasaribot` 멘션, 한/영 명시적 머지 명령, 관리 PR(`bulgasaribot/issue-<N>`, 호환 `hapi-issue-<N>`) 이벤트를 `issue-lifecycle:<repo>#<n>` 또는 `pr-review:<repo>#<n>` Temporal 워크플로로 라우팅한다.
+   - `collaborators` 권한(600초 캐시, 조회 실패 시 `503`), `owner_issue_ignored`, 비신뢰 사용자 `10/hr` 제한, `agent:open-discussion`, `@bulgasaribot` 멘션, 한/영 명시적 머지 명령, 관리 PR(`bulgasaribot/issue-<N>`) 이벤트를 `issue-lifecycle:<repo>#<n>` 또는 `pr-review:<repo>#<n>` Temporal 워크플로로 라우팅한다.
 2. **작업 실행 & 하이브리드 세션 (`bulgasari-worker`)**:
    - `/home/agent/checkouts/<owner>/<repo>-worktrees/issue-<n>` 영구 워크트리와 `/home/agent/.codex-issues/<owner>__<repo>__issue-<n>/` 격리 `$CODEX_HOME`을 사용한다.
    - 4턴/24시간/`<4M` 입력 토큰 조건 내에서 `resumeThread`로 기존 Codex 스레드를 재개하고, 초과/실패 시 구조화된 핸드오프로 새 스레드를 시작한다.

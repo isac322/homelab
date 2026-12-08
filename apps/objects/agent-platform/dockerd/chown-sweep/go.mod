@@ -1,4 +1,4 @@
-module github.com/isac322/homelab/apps/objects/issue-agent/runner/chown-sweep
+module github.com/isac322/homelab/apps/objects/agent-platform/dockerd/chown-sweep
 
 go 1.27.4
 

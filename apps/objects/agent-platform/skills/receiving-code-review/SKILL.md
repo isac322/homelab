@@ -102,7 +102,7 @@ A successful edit is not proof. Report only verification that actually ran and d
 
 ### 8. Respond
 
-Write the response into the result `issue_comment`; n8n posts it on the issue. Do not post, reply to, or resolve anything on GitHub yourself. Keep each response specific to that item or interacting cluster, addressing items by quoting or naming them. Lead with the disposition, evidence, or result rather than praise or gratitude.
+Write the response into the result `issue_comment`; control-worker posts it on the issue. Do not post, reply to, or resolve anything on GitHub yourself. Keep each response specific to that item or interacting cluster, addressing items by quoting or naming them. Lead with the disposition, evidence, or result rather than praise or gratitude.
 
 - **Implemented:** state what changed and cite the relevant verification; commit everything on the worktree branch, then return an updated `pr.body` with `status: "ready"` (the automation pushes the branch head).
 - **Adapted:** explain the verified concern and why the chosen implementation differs.

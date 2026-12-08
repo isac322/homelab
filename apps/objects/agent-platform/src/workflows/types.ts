@@ -5,7 +5,6 @@ import type {
   OpenBlockingThreadRef,
 } from '../context-pack/r2-policy.js';
 import type { ReviewReasoningEffort, ReviewTier } from '../context-pack/review-tier.js';
-import type { CodingRunResult, IssueTaskMode } from '../harness/codex-runner.js';
 import type {
   BulgasariRunMode,
   ImplementResultPayload,
@@ -22,7 +21,6 @@ import type {
 export const CONTINUE_AS_NEW_HISTORY_THRESHOLD = 2500;
 export const DEFAULT_NORMAL_DEBOUNCE_MS = 20_000;
 export const DEFAULT_FORCE_PUSH_DEBOUNCE_MS = 60_000;
-export const MAX_PR_REPAIR_STREAK = 3;
 
 export interface SynchronizeEvent {
   headSha: string;
@@ -92,7 +90,6 @@ export interface PrReviewWorkflowInput {
   initialPendingSync?: SynchronizeEvent | null;
   initialPendingMentions?: MentionEvent[];
   sandboxTaskQueue?: string;
-  shadowMode?: boolean;
 }
 
 export interface PrReviewWorkflowState {
@@ -106,8 +103,6 @@ export interface PrReviewWorkflowState {
   publishedCount: number;
   carryoverSkippedCount: number;
   cancelledRunsCount: number;
-  shadowMode: boolean;
-  lastShadowReportUri?: string;
   lastVerdictEvent?: string;
   ownerNotified?: boolean;
   lastError?: string;
@@ -174,7 +169,6 @@ export interface PublishReviewInput {
   reviewBody?: string;
   carryover?: boolean;
   idempotencyKey: string;
-  shadowMode?: boolean;
   modelSummary?: string;
 }
 
@@ -341,34 +335,9 @@ export interface RunBulgasariCodingActivityOutput {
   logS3Key?: string;
 }
 
-export interface BundleHandoffResult {
-  bundleRef: {
-    uri: string;
-    sha256: string;
-    bytes: number;
-  };
-  visualRefs: Array<{
-    uri: string;
-    sha256: string;
-    bytes: number;
-  }>;
-  branchName: string;
-  headSha: string;
-}
-
-export interface PublishPrInput {
-  repo: string;
-  issueNumber: number;
-  existingPrNumber?: number;
-  bundle: BundleHandoffResult;
-  summary: string;
-}
-
 export type {
   BulgasariRunMode,
-  CodingRunResult,
   ImplementResultPayload,
-  IssueTaskMode,
   ManualPrSignal,
   PrFindingsSnapshot,
   RepairStreaksState,

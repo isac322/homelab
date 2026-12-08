@@ -99,11 +99,10 @@ COPY --chmod=0644 agent-platform/builder/gitconfig /etc/issue-agent/gitconfig
 COPY --chmod=0644 agent-platform/builder/gitignore /etc/issue-agent/gitignore
 COPY --chmod=0755 agent-platform/builder/docker-smoke /opt/issue-agent/bin/docker-smoke
 
-COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md agent-platform/codex/pr-review.md /etc/codex/
+COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md /etc/codex/
 COPY --chmod=0644 agent-platform/codex/builder_managed_config.toml /etc/codex/managed_config.toml
 COPY agent-platform/skills/ /etc/codex/skills/
-RUN rm -rf /etc/codex/skills/isac-pr-review \
-  && find /etc/codex/skills -type d -exec chmod 0755 {} + && find /etc/codex/skills -type f -exec chmod 0644 {} +
+RUN find /etc/codex/skills -type d -exec chmod 0755 {} + && find /etc/codex/skills -type f -exec chmod 0644 {} +
 
 WORKDIR /app
 
