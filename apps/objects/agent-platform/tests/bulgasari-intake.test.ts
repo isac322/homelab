@@ -209,4 +209,68 @@ describe('Bulgasaribot Intake Classifier', () => {
       issueNumber: 305,
     });
   });
+
+  it('blocks untrusted non-mention pull_request_review and pull_request_review_comment events while allowing haechibot[bot] and maintainers', async () => {
+    const basePr = {
+      number: 88,
+      head: { ref: 'bulgasaribot/issue-22', sha: 'c'.repeat(40), repo: { full_name: 'isac322/cc-lb' } },
+      user: { login: 'bulgasaribot[bot]' },
+    };
+
+    const untrustedReview = await classifyBulgasariEvent({
+      event: 'pull_request_review',
+      deliveryId: 'rev-outsider',
+      payload: {
+        action: 'submitted',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'outsider', type: 'User' },
+        pull_request: basePr,
+        review: { id: 101, body: 'please fix this', state: 'changes_requested' },
+      },
+      trusted,
+    });
+    expect(untrustedReview).toEqual({ kind: 'ignored', reason: 'actor_not_allowed', httpStatus: 202 });
+
+    const untrustedInline = await classifyBulgasariEvent({
+      event: 'pull_request_review_comment',
+      deliveryId: 'rc-outsider',
+      payload: {
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'outsider', type: 'User' },
+        pull_request: basePr,
+        comment: { id: 102, body: 'untrusted inline comment without mention' },
+      },
+      trusted,
+    });
+    expect(untrustedInline).toEqual({ kind: 'ignored', reason: 'actor_not_allowed', httpStatus: 202 });
+
+    const haechiReview = await classifyBulgasariEvent({
+      event: 'pull_request_review',
+      deliveryId: 'rev-haechi',
+      payload: {
+        action: 'submitted',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'haechibot[bot]', type: 'Bot' },
+        pull_request: basePr,
+        review: { id: 103, body: 'Blocking findings', state: 'changes_requested' },
+      },
+      trusted,
+    });
+    expect(haechiReview).toMatchObject({ kind: 'pr_signal', prNumber: 88 });
+
+    const maintainerInline = await classifyBulgasariEvent({
+      event: 'pull_request_review_comment',
+      deliveryId: 'rc-collab',
+      payload: {
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'collaborator', type: 'User' },
+        pull_request: basePr,
+        comment: { id: 104, body: 'nit here' },
+      },
+      trusted,
+    });
+    expect(maintainerInline).toMatchObject({ kind: 'pr_signal', prNumber: 88 });
+  });
 });

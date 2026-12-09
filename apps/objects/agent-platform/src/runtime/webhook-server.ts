@@ -3,7 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Webhooks, createNodeMiddleware } from '@octokit/webhooks';
-import { Client, Connection } from '@temporalio/client';
+import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import {
   type ClassifiedBulgasariEvent,
   type TrustedLookupFn,
@@ -103,6 +103,14 @@ export interface WebhookServerDeps {
 
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
 const BULGASARI_WEBHOOK_PATH = '/webhooks/github/bulgasaribot';
+
+function isWorkflowNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof WorkflowNotFoundError) return true;
+  if ((err as { name?: string }).name === 'WorkflowNotFoundError') return true;
+  const msg = ((err as { message?: string }).message ?? '').toLowerCase();
+  return msg.includes('workflow not found') || msg.includes('workflow execution not found');
+}
 
 function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): void {
   const dispatchMention = async (params: {
@@ -228,6 +236,9 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
     try {
       await deps.temporalClient.workflow.getHandle(workflowId).signal(draftSignal);
     } catch (err) {
+      if (!isWorkflowNotFoundError(err)) {
+        throw err;
+      }
       console.warn(
         `[agent-webhook] ignoring draft signal error for ${workflowId}: ${(err as Error).message}`,
       );
@@ -244,6 +255,9 @@ function registerWebhookHandlers(webhooks: Webhooks, deps: WebhookServerDeps): v
     try {
       await deps.temporalClient.workflow.getHandle(workflowId).signal(closedSignal);
     } catch (err) {
+      if (!isWorkflowNotFoundError(err)) {
+        throw err;
+      }
       console.warn(
         `[agent-webhook] ignoring closed signal error for ${workflowId}: ${(err as Error).message}`,
       );
@@ -511,8 +525,12 @@ async function handleBulgasariWebhookRequest(params: {
             title: classified.title,
             body: classified.body,
           });
-      } catch {
-        // Ignore if workflow is not currently active
+      } catch (err) {
+        if (!isWorkflowNotFoundError(err)) {
+          params.recentDeliveries.delete(delivery);
+          writeJson(res, 503, { error: 'temporal_unavailable', detail: (err as Error).message });
+          return;
+        }
       }
     }
     writeJson(res, 202, { ok: true, status: 'signaled', kind: 'issue_edited' });
@@ -525,8 +543,12 @@ async function handleBulgasariWebhookRequest(params: {
         await tc.workflow
           .getHandle(`issue-lifecycle:${classified.repo}#${classified.issueNumber}`)
           .signal(issueClosedSignal);
-      } catch {
-        // Ignore if workflow is already closed or not running
+      } catch (err) {
+        if (!isWorkflowNotFoundError(err)) {
+          params.recentDeliveries.delete(delivery);
+          writeJson(res, 503, { error: 'temporal_unavailable', detail: (err as Error).message });
+          return;
+        }
       }
     }
     writeJson(res, 202, { ok: true, status: 'signaled', kind: 'issue_closed' });
@@ -642,6 +664,7 @@ async function handleBulgasariWebhookRequest(params: {
   }
 
   if (classified.prNumbersFromCheck && classified.prNumbersFromCheck.length > 0) {
+    let firstTransientErr: Error | null = null;
     for (const prNum of classified.prNumbersFromCheck) {
       try {
         const prMeta = await prLookup(classified.repo, prNum);
@@ -654,9 +677,16 @@ async function handleBulgasariWebhookRequest(params: {
             headSha: prMeta.headSha,
           });
         }
-      } catch {
-        // best effort across listed PRs
+      } catch (err) {
+        if (!isWorkflowNotFoundError(err) && !firstTransientErr) {
+          firstTransientErr = err instanceof Error ? err : new Error(String(err));
+        }
       }
+    }
+    if (firstTransientErr) {
+      params.recentDeliveries.delete(delivery);
+      writeJson(res, 503, { error: 'temporal_unavailable', detail: firstTransientErr.message });
+      return;
     }
     writeJson(res, 202, { ok: true, status: 'signaled_checks', kind: 'pr_signal' });
     return;
@@ -667,21 +697,30 @@ async function handleBulgasariWebhookRequest(params: {
   if (tc && typeof tc.workflow.list === 'function') {
     const prefix = `issue-lifecycle:${classified.repo}#`;
     try {
+      let firstSweepErr: Error | null = null;
       for await (const wf of tc.workflow.list({
         query: 'WorkflowType = "issueLifecycleWorkflow" AND ExecutionStatus = "Running"',
       })) {
         if (wf.workflowId.startsWith(prefix)) {
-          await tc.workflow
-            .getHandle(wf.workflowId)
-            .signal(prSignal, {
+          try {
+            await tc.workflow.getHandle(wf.workflowId).signal(prSignal, {
               deliveryId: classified.deliveryId,
               headSha: classified.headSha,
-            })
-            .catch(() => undefined);
+            });
+          } catch (err) {
+            if (!isWorkflowNotFoundError(err) && !firstSweepErr) {
+              firstSweepErr = err instanceof Error ? err : new Error(String(err));
+            }
+          }
         }
       }
-    } catch {
-      // Visibility sweep is best-effort
+      if (firstSweepErr) {
+        throw firstSweepErr;
+      }
+    } catch (err) {
+      params.recentDeliveries.delete(delivery);
+      writeJson(res, 503, { error: 'temporal_unavailable', detail: (err as Error).message });
+      return;
     }
   }
   writeJson(res, 202, { ok: true, status: 'swept_running_workflows', kind: 'pr_signal' });

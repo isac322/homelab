@@ -80,6 +80,7 @@ export interface ManualPrSignal {
   mergeRequested: boolean;
   pureMerge: boolean;
   cancelMerge: boolean;
+  pureCancelMerge?: boolean;
 }
 
 const MANAGED_BRANCH_RE = /^bulgasaribot\/issue-([0-9]+)$/;

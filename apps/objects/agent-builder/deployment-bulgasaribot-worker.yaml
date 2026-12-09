@@ -204,9 +204,11 @@ spec:
             secretName: bulgasari-github-read
             defaultMode: 0440
         - name: docker-sock
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 16Mi
         - name: dri
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 1Mi
         - name: dri-card0
           hostPath:
             path: /dev/dri/card0

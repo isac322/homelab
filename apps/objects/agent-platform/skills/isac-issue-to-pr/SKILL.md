@@ -1,15 +1,15 @@
 ---
 name: isac-issue-to-pr
-description: Use in the GitHub issue automation's `implement` and `followup` modes (Codex in a issue worktree on branch the assigned issue branch, read-only GitHub token) to turn a triaged issue into a locally committed, test-proven fix on that branch and return an ImplementResult (`ready` with English `pr.title`/`pr.body`, or `no_change`/`needs_info`/`blocked`); control-worker pushes the branch head and publishes it as the pull request.
+description: Use in the GitHub issue automation's `implement` and `followup` modes (Codex in an issue worktree on the assigned issue branch, read-only GitHub token) to turn a triaged issue into a locally committed, test-proven fix on that branch and return an ImplementResult (`ready` with English `pr.title`/`pr.body`, or `no_change`/`needs_info`/`blocked`); control-worker pushes the branch head and publishes it as the pull request.
 ---
 
 ## Automation adaptation
 
 이 사본은 homelab GitHub 이슈 자동화(agent-platform (Temporal + Codex SDK))용으로 기계적으로 고친 것이다. 규칙 ID와 나머지 문장은 원본 그대로다.
 
-- 실행 환경: issue worktree 하나가 유일한 checkout이고 브랜치는 the assigned issue branch이다. GitHub 토큰은 읽기 전용이다(`gh` 조회, `git fetch origin`은 된다). 에이전트는 GitHub에 아무것도 쓰지 않는다: push, `gh pr create/edit`, 댓글, 라벨, 리뷰, 이슈 닫기, 머지를 시도하지 않는다. 브랜치에 로컬 커밋만 하고, 턴 끝에 스키마에 맞는 `structured outputSchema JSON`(ImplementResult)을 낸다. control-worker가 push와 PR 생성·갱신, 이슈 댓글을 수행한다.
+- 실행 환경: issue worktree 하나가 유일한 checkout이고 브랜치는 할당된 이슈 브랜치이다. GitHub 토큰은 읽기 전용이다(`gh` 조회, `git fetch origin`은 된다). 에이전트는 GitHub에 아무것도 쓰지 않는다: push, `gh pr create/edit`, 댓글, 라벨, 리뷰, 이슈 닫기, 머지를 시도하지 않는다. 브랜치에 로컬 커밋만 하고, 턴 끝에 스키마에 맞는 `structured outputSchema JSON`(ImplementResult)을 낸다. control-worker가 push와 PR 생성·갱신, 이슈 댓글을 수행한다.
 - 권한: `implement`/`followup` 모드 메시지가 이 이슈의 구현과 로컬 커밋 요청이다. 사용자에게 묻거나 승인을 기다려야 하는 지점(`isac-decision-brief` 포함)은 채팅으로 기다리지 않고 질문을 `questions`에, 설명을 `issue_comment`에 넣고 `status: "needs_info"`로 턴을 끝낸다. 외부 요인으로 진행할 수 없으면 `status: "blocked"`와 `blockers`를 쓴다.
-- 턴 마감: 단계 메시지가 이 턴의 절대 UTC 마감 시각을 준다(Temporal activity가 모드별 예산으로 정한다). 커밋하고 결과 줄을 낼 시간을 15분 이상 남긴다. 마감 안에 끝낼 수 없으면 마감을 넘겨 계속 돌지 않고, 마감 전에 그때까지 커밋한 상태와 남은 일을 `blocked`(`blockers`)로 보고한다.
+- 턴 마감: 단계 메시지가 이 턴의 절대 UTC 마감 시각을 준다(Temporal activity가 모드별 예산으로 정한다). 커밋하고 `structured outputSchema JSON` 결과를 낼 시간을 15분 이상 남긴다. 마감 안에 끝낼 수 없으면 마감을 넘겨 계속 돌지 않고, 마감 전에 그때까지 커밋한 상태와 남은 일을 `blocked`(`blockers`)로 보고한다.
 - 게시 모드/초안 모드: 항상 초안이다. GitHub에 올릴 글은 결과 필드에 쓰고 자동화가 게시한다. scratch 산출물은 `/tmp/issue-agent/<worktree-name>/`에 두고 커밋하지 않는다.
 - 단계 → 결과 필드:
   - 0단계·I2P-11, I2P-45: 브랜치는 최신 `origin/<default>`(`git fetch origin`) 위에 만든다. 이미 있는 브랜치는 `git merge origin/<default>`로 최신화한다(rebase·force 금지 — control-worker push가 fast-forward여야 한다).
@@ -76,7 +76,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 ## 진입과 범위
 
 - **I2P-01** [U] 진입 조건: 이슈가 "실제 문제이고 근본 원인이 우리 코드의 결함"으로 확정되고 수정 방향이 정해졌거나(`triage:fix-direction-decided`), 사용자가 직접 수정을 지시한 경우다. 사용자가 테스트 harness·oracle 결함 수정을 지시하면 그것도 대상이고 분류만 달리 적는다. `isac-issue-triage`에서 신뢰된 사용자가 승인한 제안(`enhancement` + `triage:fix-direction-decided`)도 대상이다. `triage:needs-structural-change`이면 `isac-issue-triage`의 구조 변경 승인부터 거친다(승인이 없으면 질문을 `questions`에 넣고 `needs_info`로 끝낸다). 조건이 없으면 코드를 바꾸지 않고 `isac-issue-triage` 기준으로 확정되지 않은 점을 `questions`에 넣어 `needs_info`로 끝낸다. triage 결과는 코드 변경 권한이 아니다. 이 자동화에서 구현·로컬 커밋 권한은 `implement`/`followup` 모드 메시지가 주고, push·PR은 control-worker가 한다.
-- **I2P-02** [U] 이슈 일괄 처리에서 대상 이슈에 이미 열린 PR이 있으면 기본으로 그 이슈는 건너뛰고 중복 PR을 만들지 않는다(이 자동화가 the assigned issue branch에서 연 PR은 제외). 이때는 `no_change`로 끝내고, 기존 PR이 못 푸는 잔여 결함은 분석해 `isac-issue-triage` 형식으로 `issue_comment`에 쓴다. 사용자가 잔여 결함 수정을 지시하면 이 브랜치에서 그 지시를 따른다. 다른 PR에 댓글을 달거나 push하지 않는다.
+- **I2P-02** [U] 이슈 일괄 처리에서 대상 이슈에 이미 열린 PR이 있으면 기본으로 그 이슈는 건너뛰고 중복 PR을 만들지 않는다(이 자동화가 할당된 이슈 브랜치에서 연 PR은 제외). 이때는 `no_change`로 끝내고, 기존 PR이 못 푸는 잔여 결함은 분석해 `isac-issue-triage` 형식으로 `issue_comment`에 쓴다. 사용자가 잔여 결함 수정을 지시하면 이 브랜치에서 그 지시를 따른다. 다른 PR에 댓글을 달거나 push하지 않는다.
 - **I2P-03** [U] 버그 수정은 관측된 사례 하나로 끝내지 않고 같은 근본 원인의 다른 발현 위치(형제 모듈·리소스)까지 찾아 함께 고친다. 범위는 합의된 공통 원인까지다. 기능을 "전부/다" 지원하라고 했거나 공식 API·스키마를 옮기는 작업이면 공식 스키마와 구현을 한 줄씩 대조한 누락 인벤토리를 만든다(방법: `isac-issue-triage` 스킬의 구조 변경 조사 절차, TRI-25).
 - **I2P-04** 범위 선택지를 줄 때는 완전한 옵션(제품 생명주기의 정식 구현, 나머지 기능까지 검증)을 (권장)으로 둔다. 테스트 환경의 수동 임시 우회를 권장하지 않는다.
 - **I2P-05** 이 변경이 들인 결함과 대상 이슈(I2P-03의 같은 원인 형제 결함 포함)만 고친다. 범위 밖의 기존 결함이나 업스트림 결함은 조건과 증거를 붙여 `pr.body`의 NOT changed에 남기고(별도 이슈가 필요하면 `summary`에 적는다; 이슈 등록은 에이전트가 하지 않는다), "해결됨"으로 보고하지 않는다.
@@ -88,7 +88,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 - **I2P-08** [U] 이전 파이프라인을 "똑같이" 하라고 하면 세션 기록에서 정확한 방법을 찾아 단계 하나 빠뜨리지 않고 다시 적용한다.
 - **I2P-63** 구현한 에이전트는 자기 변경의 리뷰어를 겸하지 않는다. 이슈가 하나여서 main이 직접 구현했다면 9단계와 12단계 리뷰는 구현에 참여하지 않은 리뷰어가 한다.
 - **I2P-10** [U] 새 방식·도구·테스트 인프라를 도입하는 수정이면 구현 전에 여러 에이전트가 "이 방식이 사용자 목적을 달성하는가", "각 기획 요소를 그대로 승인해도 되는가"를 토론해 합의한다. 그다음 같은 일을 하는 안정적인 OSS가 있는지 찾는다. 재사용이 기본이고 직접 구현은 차선이다.
-- **I2P-11** 이슈마다 issue worktree의 the assigned issue branch 브랜치에서 일한다. 새 브랜치는 `git fetch origin` 후 최신 `origin/main`에서 만들고, worktree가 유일한 checkout이다. 자기 브랜치만 만지고 로컬 커밋만 한다. push, PR, 이슈 댓글은 결과 필드로 넘긴다. followup 턴에서도 같은 브랜치를 이어 쓴다.
+- **I2P-11** 이슈마다 issue worktree의 할당된 이슈 브랜치에서 일한다. 새 브랜치는 `git fetch origin` 후 최신 `origin/main`에서 만들고, worktree가 유일한 checkout이다. 자기 브랜치만 만지고 로컬 커밋만 한다. push, PR, 이슈 댓글은 결과 필드로 넘긴다. followup 턴에서도 같은 브랜치를 이어 쓴다.
 - **I2P-12** [U] old/new QA와 자기 파일의 focused test는 이슈 owner 에이전트가 직접 돌린다.
 - **I2P-13** 프로젝트 전역 lint, format, type check, 빠른 전체 suite는 통합 후 main이 한 번 돌린다. 오래 걸리는 suite는 I2P-46대로 CI에 맡긴다. 슬라이스·통합·repair 기본값은 `references/defaults.md`에 있다.
 
@@ -136,7 +136,7 @@ description: Use in the GitHub issue automation's `implement` and `followup` mod
 - **I2P-41** [U] PR 본문 등 GitHub 게시물의 언어·길이·문체는 `isac-github-publishing`을 따른다. PR 본문(`pr.body`)은 길어져도 되며, 구조·방향이 바뀌는 PR이면 전반적 구조·방향·설계를 담는다. 사용자에게 하는 보고는 결과 `summary`에 짧은 영어로, 글쓰기 스킬(`writing-clearly-and-concisely`, `humanizer`)을 적용해 쓴다. 본문 구성은 `references/pr-body-template.md`를 따른다.
 - **I2P-42** [U] `pr.body`에 `Fixes #N`을 쓴다. QA나 coverage audit이 부분 해결을 보이면, 또는 일부러 닫지 않을 때는 `Related to #N`을 쓰고 `summary`에 그 사실과 이유를 명시한다.
 - **I2P-43** PR을 재작업할 때 결함 귀속(main / 이전 PR head / 이 브랜치)을 정확히 적고, 사용자가 준 공개 문구는 그대로 쓴다.
-- **I2P-44** [U] 브랜치, 로컬 커밋, `pr.title`/`pr.body`를 한 흐름으로 만들어 `status: "ready"`로 반환한다. push와 PR 생성·수정은 control-worker가 한다. 에이전트는 push, `gh pr create/edit`, fork를 시도하지 않는다. `ready` 전에 모든 변경을 the assigned issue branch 브랜치에 커밋한다: 자동화는 턴이 끝난 뒤 그 브랜치의 head를 push하므로 커밋하지 않은 변경은 PR에 들어가지 않는다. 결과에 커밋 SHA(`head_sha`)를 적지 않는다(적으면 결과가 거부된다).
+- **I2P-44** [U] 브랜치, 로컬 커밋, `pr.title`/`pr.body`를 한 흐름으로 만들어 `status: "ready"`로 반환한다. push와 PR 생성·수정은 control-worker가 한다. 에이전트는 push, `gh pr create/edit`, fork를 시도하지 않는다. `ready` 전에 모든 변경을 할당된 이슈 브랜치에 커밋한다: 자동화는 턴이 끝난 뒤 그 브랜치의 head를 push하므로 커밋하지 않은 변경은 PR에 들어가지 않는다. 결과에 커밋 SHA(`head_sha`)를 적지 않는다(적으면 결과가 거부된다).
 - **I2P-45** PR의 순 diff(`git diff origin/main...HEAD`)는 의도한 변경으로 제한한다. 최신화는 `git fetch origin` 후 `git merge origin/main`으로 하고, 이력은 다시 쓰지 않는다(rebase·amend·force 금지 — control-worker push는 fast-forward만 한다). 커밋 메시지는 저장소 컨벤션을 따르고, 없으면 Conventional Commits를 쓴다.
 
 ## CI

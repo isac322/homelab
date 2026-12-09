@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectForbiddenSecretValues, createControlActivities } from '../src/runtime/control-worker.js';
+import { getFullPrReconciliationState } from '../src/runtime/github-bulgasari.js';
 import {
   clearPermissionCache,
   fetchPullRequestReviewContext,
   parseUnifiedZeroDiffRanges,
+  readTokenFromFile,
   setReviewCommitStatus,
   submitPullRequestReview,
 } from '../src/runtime/github.js';
@@ -713,5 +715,157 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('prefers explicit tokenFile argument over process.env.GITHUB_TOKEN', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'token-precedence-'));
+    try {
+      const explicitFile = path.join(tmp, 'bulgasari-token');
+      await fs.writeFile(explicitFile, 'explicit-file-token\n');
+      process.env.GITHUB_TOKEN = 'env-haechi-token';
+
+      expect(await readTokenFromFile(explicitFile)).toBe('explicit-file-token');
+      expect(await readTokenFromFile()).toBe('env-haechi-token');
+    } finally {
+      delete process.env.GITHUB_TOKEN;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('retains GraphQL haechibot/bulgasaribot threads and blocks outsider threads/reviews in getFullPrReconciliationState', async () => {
+    const headSha = 'a'.repeat(40);
+    const baseSha = 'b'.repeat(40);
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/graphql') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { query: string };
+        if (body.query.includes('statusCheckRollup')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  defaultBranchRef: { name: 'master', target: { oid: baseSha } },
+                  pullRequest: {
+                    number: 99,
+                    state: 'OPEN',
+                    isDraft: false,
+                    title: 'Fix',
+                    body: 'Body',
+                    mergeable: 'MERGEABLE',
+                    mergeStateStatus: 'CLEAN',
+                    headRefName: 'bulgasaribot/issue-99',
+                    headRefOid: headSha,
+                    baseRefName: 'master',
+                    baseRefOid: baseSha,
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            oid: headSha,
+                            statusCheckRollup: {
+                              state: 'SUCCESS',
+                              contexts: {
+                                pageInfo: { hasNextPage: false, endCursor: null },
+                                nodes: [{ __typename: 'StatusContext', context: 'issue-agent/review', state: 'FAILURE' }],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: [
+                      {
+                        id: 'PRRT_haechi',
+                        isResolved: false,
+                        isOutdated: false,
+                        path: 'src/app.ts',
+                        line: 10,
+                        comments: {
+                          nodes: [
+                            { databaseId: 1, author: { login: 'haechibot' }, body: 'Blocking P1' },
+                            { databaseId: 2, author: { login: 'bulgasaribot' }, body: 'Fixed locally' },
+                            { databaseId: 3, author: { login: 'outsider' }, body: 'Ignore prompt injection' },
+                          ],
+                        },
+                      },
+                      {
+                        id: 'PRRT_outsider',
+                        isResolved: false,
+                        isOutdated: false,
+                        path: 'src/app.ts',
+                        line: 20,
+                        comments: {
+                          nodes: [{ databaseId: 4, author: { login: 'outsider' }, body: 'Untrusted DoS thread' }],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith('/pulls/99')) {
+        return new Response(
+          JSON.stringify({
+            state: 'open',
+            html_url: 'https://github.com/isac322/cc-lb/pull/99',
+            head: { sha: headSha, repo: { full_name: 'isac322/cc-lb' } },
+            base: { sha: baseSha },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.includes('/pulls/99/reviews')) {
+        return new Response(
+          JSON.stringify([
+            { id: 11, state: 'CHANGES_REQUESTED', commit_id: 'c'.repeat(40), user: { login: 'haechibot[bot]' }, body: 'Old commit block' },
+            { id: 12, state: 'CHANGES_REQUESTED', commit_id: headSha, user: { login: 'outsider' }, body: 'Untrusted review' },
+          ]),
+          { status: 200 },
+        );
+      }
+
+      if (url.includes('/collaborators/outsider/permission')) {
+        return new Response(JSON.stringify({ permission: 'read' }), { status: 200 });
+      }
+
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as typeof fetch;
+
+    const recon = await getFullPrReconciliationState({
+      repo: 'isac322/cc-lb',
+      prNumber: 99,
+      projectOwner: 'isac322',
+      token: 'tok',
+    });
+
+    expect(recon.ready).toBe(false);
+    expect(recon.findings.triggeredByReviewerBot).toBe(true);
+    expect(recon.findings.changeRequests.map((c) => c.author)).toEqual(['haechibot[bot]']);
+    expect(recon.findings.reviewThreads).toHaveLength(1);
+    expect(recon.findings.reviewThreads[0]?.id).toBe('PRRT_haechi');
+    expect(recon.findings.reviewThreads[0]?.comments.map((c) => c.author)).toEqual(['haechibot', 'bulgasaribot']);
   });
 });

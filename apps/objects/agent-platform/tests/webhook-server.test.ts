@@ -562,6 +562,91 @@ describe('agent-webhook (@octokit/webhooks)', () => {
       } finally {
         await new Promise<void>((resolve) => dupOpenedServer.close(() => resolve()));
       }
+
+      // 8. Non-NotFound Temporal outages return 5xx and allow webhook retry, while WorkflowNotFoundError returns 202/200.
+      const signalMock = vi.fn();
+      const closeOutageClient = {
+        workflow: {
+          signalWithStart,
+          start,
+          getHandle: () => ({ signal: signalMock }),
+        },
+      } as unknown as WebhookServerDeps['temporalClient'];
+
+      const outageServer = createWebhookServer({
+        webhookSecret: 'haechi-secret',
+        bulgasariWebhookSecret: 'bulgasari-secret',
+        controlTaskQueue: 'agent-control',
+        sandboxTaskQueue: 'haechi-sandbox',
+        builderTaskQueue: 'bulgasari-builder',
+        projectOwnerMap: new Map([['isac322/cc-lb', 'isac322']]),
+        temporalClient: closeOutageClient,
+        trustedLookup: async (_repo, login) => login === 'isac322',
+      });
+      await new Promise<void>((resolve) => outageServer.listen(0, '127.0.0.1', resolve));
+      try {
+        const oAddr = outageServer.address();
+        const oUrl = `http://127.0.0.1:${typeof oAddr === 'object' && oAddr ? oAddr.port : 0}`;
+        const issueClosedPayload = JSON.stringify({
+          action: 'closed',
+          repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+          sender: { login: 'isac322', type: 'User' },
+          issue: { number: 88, title: 'Closed issue', body: 'desc', user: { login: 'isac322' }, labels: [] },
+        });
+
+        signalMock.mockRejectedValueOnce(new Error('Temporal cluster unavailable'));
+        const close503 = await fetch(`${oUrl}/webhooks/github/bulgasaribot`, {
+          method: 'POST',
+          headers: {
+            'x-github-event': 'issues',
+            'x-github-delivery': 'd-close-outage',
+            'x-hub-signature-256': signPayload('bulgasari-secret', issueClosedPayload),
+          },
+          body: issueClosedPayload,
+        });
+        expect(close503.status).toBe(503);
+
+        // Retry same delivery ID must succeed once Temporal recovers (and ignore WorkflowNotFoundError)
+        const notFoundErr = Object.assign(new Error('workflow not found'), { name: 'WorkflowNotFoundError' });
+        signalMock.mockRejectedValueOnce(notFoundErr);
+        const closeRetryOk = await fetch(`${oUrl}/webhooks/github/bulgasaribot`, {
+          method: 'POST',
+          headers: {
+            'x-github-event': 'issues',
+            'x-github-delivery': 'd-close-outage',
+            'x-hub-signature-256': signPayload('bulgasari-secret', issueClosedPayload),
+          },
+          body: issueClosedPayload,
+        });
+        expect(closeRetryOk.status).toBe(202);
+
+        const prClosedPayload = JSON.stringify({
+          action: 'closed',
+          repository: { full_name: 'isac322/cc-lb' },
+          pull_request: {
+            number: 99,
+            draft: false,
+            state: 'closed',
+            base: { sha: 'b' },
+            head: { sha: 'h' },
+            user: { login: 'isac322' },
+          },
+        });
+        signalMock.mockRejectedValueOnce(new Error('Temporal gRPC unavailable'));
+        const haechi500 = await fetch(`${oUrl}/webhooks/github`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-github-event': 'pull_request',
+            'x-github-delivery': 'd-haechi-close-outage',
+            'x-hub-signature-256': signPayload('haechi-secret', prClosedPayload),
+          },
+          body: prClosedPayload,
+        });
+        expect(haechi500.status).toBeGreaterThanOrEqual(500);
+      } finally {
+        await new Promise<void>((resolve) => outageServer.close(() => resolve()));
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

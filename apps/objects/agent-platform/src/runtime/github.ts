@@ -32,18 +32,24 @@ const MAX_PATCH_ID_COMMITS = 100;
 const MAX_COMMENT_BODY_CHARS = 2_000;
 const PERMISSION_CACHE_TTL_MS = 10 * 60 * 1000;
 
-export async function readTokenFromFile(
-  tokenFile = process.env.GITHUB_TOKEN_FILE ?? '/run/agent-platform/github/token',
-): Promise<string> {
-  if (process.env.GITHUB_TOKEN && process.env.GITHUB_TOKEN.trim().length > 0) {
+export async function readTokenFromFile(tokenFile?: string): Promise<string> {
+  if (tokenFile === undefined && process.env.GITHUB_TOKEN && process.env.GITHUB_TOKEN.trim().length > 0) {
     return process.env.GITHUB_TOKEN.trim();
   }
-  const raw = await fs.readFile(tokenFile, 'utf8');
+  const resolvedPath = tokenFile ?? process.env.GITHUB_TOKEN_FILE ?? '/run/agent-platform/github/token';
+  const raw = await fs.readFile(resolvedPath, 'utf8');
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new Error(`GitHub token file "${tokenFile}" is empty`);
+    throw new Error(`GitHub token file "${resolvedPath}" is empty`);
   }
   return trimmed;
+}
+
+function isReviewBotLogin(login: string, botLogin = 'haechibot[bot]'): boolean {
+  const botLower = botLogin.toLowerCase();
+  const botShort = botLower.replace(/\[bot\]$/, '');
+  const lower = login.toLowerCase();
+  return lower === botLower || lower === botShort;
 }
 
 function githubHeaders(token: string, accept = 'application/vnd.github+json'): Record<string, string> {
@@ -496,18 +502,13 @@ export async function fetchPullRequestReviewContext(params: {
   botLogin?: string;
   token: string;
 }): Promise<PullRequestReviewContext> {
-  const botLower = (params.botLogin ?? 'haechibot[bot]').toLowerCase();
-  const botShort = botLower.replace(/\[bot\]$/, '');
-  const isThisReviewBot = (login: string): boolean => {
-    const lower = login.toLowerCase();
-    return lower === botLower || lower === botShort;
-  };
+  const isThisReviewBot = (login: string): boolean => isReviewBotLogin(login, params.botLogin);
   const isNonHuman = (login: string): boolean => isThisReviewBot(login) || isBotLogin(login);
 
   const [{ threads: rawThreads }, issueComments, reviews] = await Promise.all([
     fetchPrReviewThreadsGraphQL(params.repo, params.prNumber, params.token),
-    listIssueCommentsPaginated(params.repo, params.prNumber, params.token).catch(() => []),
-    listPullReviewsPaginated(params.repo, params.prNumber, params.token).catch(() => []),
+    listIssueCommentsPaginated(params.repo, params.prNumber, params.token),
+    listPullReviewsPaginated(params.repo, params.prNumber, params.token),
   ]);
 
   const humanLogins = new Set<string>();
@@ -533,7 +534,9 @@ export async function fetchPullRequestReviewContext(params: {
     [...humanLogins].map(async (login) => {
       maintainerMap.set(
         login,
-        await isMaintainerLogin(params.repo, login, params.projectOwner, params.token),
+        await isMaintainerLogin(params.repo, login, params.projectOwner, params.token, {
+          throwOnTransient: true,
+        }),
       );
     }),
   );
@@ -595,6 +598,7 @@ export async function fetchPullRequestReviewContext(params: {
 
     const summary: PrReviewThreadSummary = {
       threadId: raw.id,
+      isOwnReviewThread,
       isResolved: effectivelyResolved,
       resolvedBy: raw.resolvedBy ?? undefined,
       isOutdated: raw.isOutdated,
@@ -849,6 +853,7 @@ async function reconcileThreadActions(params: {
   threadActions: NormalizedThreadAction[];
   idempotencyKey: string;
   token: string;
+  botLogin?: string;
 }): Promise<void> {
   if (params.threadActions.length === 0) {
     return;
@@ -860,6 +865,10 @@ async function reconcileThreadActions(params: {
   for (const act of params.threadActions) {
     const existing = byId.get(act.threadId);
     if (!existing) {
+      continue;
+    }
+    const rootAuthor = existing.comments[0]?.author;
+    if (!rootAuthor || !isReviewBotLogin(rootAuthor, params.botLogin)) {
       continue;
     }
 
@@ -1062,6 +1071,7 @@ export async function submitPullRequestReview(
     threadActions: input.threadActions ?? [],
     idempotencyKey: input.idempotencyKey,
     token: input.token,
+    botLogin,
   });
 
   return {
@@ -1336,12 +1346,16 @@ async function ensureBareMirrorSynced(options: {
     let initialized = false;
     try {
       await fs.access(headFile);
+      await execFileAsync('git', ['--git-dir', options.mirrorDir, 'remote', 'get-url', 'origin'], {
+        env: gitEnv,
+      });
       initialized = true;
     } catch {
       initialized = false;
     }
 
     if (!initialized) {
+      await fs.rm(options.mirrorDir, { recursive: true, force: true });
       await fs.mkdir(options.mirrorDir, { recursive: true });
       await execFileAsync('git', ['init', '--bare', '-q', options.mirrorDir], { env: gitEnv });
       await execFileAsync(
@@ -1528,29 +1542,41 @@ export async function ensureRepoMirrorAndInspect(options: {
         // Only compute incremental range cleanly when base merge did not pollute lastReviewedSha..headSha.
         if (prevMergeBase === mergeBase) {
           const incStats = await computeDiffStats(mirrorDir, options.lastReviewedSha, options.headSha);
-          const parsedAllDiff = await execFileAsync(
-            'git',
-            [
-              '--git-dir',
-              mirrorDir,
-              'diff',
-              '--unified=0',
-              `${options.lastReviewedSha}..${options.headSha}`,
-            ],
-            { maxBuffer: 4 * 1024 * 1024 },
-          ).catch(() => ({ stdout: '' }));
-          const ranges = parseUnifiedZeroDiffRanges(parsedAllDiff.stdout);
+          try {
+            const parsedAllDiff = await execFileAsync(
+              'git',
+              [
+                '--git-dir',
+                mirrorDir,
+                'diff',
+                '--unified=0',
+                `${options.lastReviewedSha}..${options.headSha}`,
+              ],
+              { maxBuffer: 32 * 1024 * 1024 },
+            );
+            const ranges = parseUnifiedZeroDiffRanges(parsedAllDiff.stdout);
 
-          incrementalChangedFiles = incStats.changedFiles;
-          incrementalAdditions = incStats.additions;
-          incrementalDeletions = incStats.deletions;
-          incrementalDiffText = incStats.diffText;
-          incrementalScope = {
-            available: true,
-            changedFiles: incStats.changedFiles,
-            rightLinesByFile: ranges.rightLinesByFile,
-            leftLinesByFile: ranges.leftLinesByFile,
-          };
+            incrementalChangedFiles = incStats.changedFiles;
+            incrementalAdditions = incStats.additions;
+            incrementalDeletions = incStats.deletions;
+            incrementalDiffText = incStats.diffText;
+            incrementalScope = {
+              available: true,
+              changedFiles: incStats.changedFiles,
+              rightLinesByFile: ranges.rightLinesByFile,
+              leftLinesByFile: ranges.leftLinesByFile,
+            };
+          } catch (err) {
+            console.warn(
+              `[pr-git-stats] skipping incrementalScope for ${options.repo}#${options.prNumber}: ${(err as Error).message}`,
+            );
+            incrementalScope = {
+              available: false,
+              changedFiles: [],
+              rightLinesByFile: {},
+              leftLinesByFile: {},
+            };
+          }
         }
       }
     }
@@ -1680,8 +1706,28 @@ export async function acquirePrWorktreeSlot(options: {
         hasGitMarker = false;
       }
 
+      if (hasGitMarker) {
+        try {
+          await execFileAsync('git', [
+            '-C',
+            slotDir,
+            'checkout',
+            '-q',
+            '--force',
+            '--detach',
+            options.headSha,
+          ]);
+          await execFileAsync('git', ['-C', slotDir, 'clean', '-fdx', '-e', '.codegraph']);
+        } catch {
+          hasGitMarker = false;
+        }
+      }
+
       if (!hasGitMarker) {
         await fs.rm(slotDir, { recursive: true, force: true }).catch(() => undefined);
+        await execFileAsync('git', ['--git-dir', mirrorDir, 'worktree', 'prune']).catch(
+          () => undefined,
+        );
         await execFileAsync('git', [
           '--git-dir',
           mirrorDir,
@@ -1692,17 +1738,6 @@ export async function acquirePrWorktreeSlot(options: {
           slotDir,
           options.headSha,
         ]);
-      } else {
-        await execFileAsync('git', [
-          '-C',
-          slotDir,
-          'checkout',
-          '-q',
-          '--force',
-          '--detach',
-          options.headSha,
-        ]);
-        await execFileAsync('git', ['-C', slotDir, 'clean', '-fdx', '-e', '.codegraph']);
       }
     });
 

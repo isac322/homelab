@@ -98,6 +98,11 @@ spec:
             k8s:io.kubernetes.pod.namespace: agent-control
             app.kubernetes.io/name: control-worker
             app.kubernetes.io/component: worker
+      toPorts:
+        - ports:
+            - port: "7070"
+              protocol: TCP
+    - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-builder
             app.kubernetes.io/name: bulgasaribot-worker
@@ -106,6 +111,10 @@ spec:
         - ports:
             - port: "7070"
               protocol: TCP
+          rules:
+            http:
+              - method: "^PUT$"
+                path: "^/bucket-e6408066-0279-41f3-85c5-2b2dd0f35a1d/staging/.*$"
     - fromEntities:
         - ingress
       toPorts:
@@ -188,15 +197,12 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: immich
             cnpg.io/cluster: cnpg-immich
-            cnpg.io/podRole: instance
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: hindsight
             cnpg.io/cluster: cnpg-hindsight
-            cnpg.io/podRole: instance
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
             cnpg.io/cluster: cnpg-temporal
-            cnpg.io/podRole: instance
       toPorts:
         - ports:
             - port: "7070"

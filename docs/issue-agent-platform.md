@@ -2,7 +2,7 @@
 
 ## 개요
 
-`apps/objects/agent-platform/`는 기존 `bulgasaribot`(이슈·구현·PR)과 `haechibot`(독립 PR 리뷰)을 단일 Temporal 워크플로 런타임으로 통합한 플랫폼이다. 모든 GitHub 쓰기·push·PR·리뷰 반영은 `control-worker`가 전담하며, 코딩/리뷰 워커는 읽기 전용 토큰과 구조화된 JSON 계약(`TriageResult` / `ImplementResult` / `ReviewResult`)만 반환한다.
+`apps/objects/agent-platform/`는 기존 `bulgasaribot`(이슈·구현·PR)과 `haechibot`(독립 PR 리뷰)을 단일 Temporal 워크플로 런타임으로 통합한 플랫폼이다. 모든 GitHub 쓰기·push·PR·리뷰 반영은 `control-worker`가 전담하며, 코딩/리뷰 워커는 읽기 전용 토큰과 구조화된 JSON 계약(`TriageResult` / `ImplementResult` / `CodexPrReviewOutput`)만 반환한다.
 
 ## 네임스페이스 및 아키텍처
 

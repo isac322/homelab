@@ -513,6 +513,7 @@ export function createControlActivities(options: {
       return getFullPrReconciliationState({
         repo: input.repo,
         prNumber: input.prNumber,
+        projectOwner: input.projectOwner,
         token,
       });
     },

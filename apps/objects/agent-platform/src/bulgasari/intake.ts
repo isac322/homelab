@@ -1,6 +1,7 @@
 import {
   BULGASARI_BOT_LOGIN,
   DO_NOT_MERGE_RE,
+  HAECHI_BOT_LOGIN,
   KNOWN_TRIGGER_BOTS,
   OPEN_DISCUSSION_LABEL,
   buildManualPrSignal,
@@ -274,6 +275,11 @@ export async function classifyBulgasariEvent(params: {
       }
     }
 
+    const isReviewerBot = login.toLowerCase() === HAECHI_BOT_LOGIN;
+    if (!isReviewerBot && !(await checkAllowedActor(login))) {
+      return { kind: 'ignored', reason: 'actor_not_allowed', httpStatus: 202 };
+    }
+
     return {
       kind: 'pr_signal',
       deliveryId: params.deliveryId,
@@ -353,6 +359,11 @@ export async function classifyBulgasariEvent(params: {
           };
         }
       }
+    }
+
+    const isReviewerBot = login.toLowerCase() === HAECHI_BOT_LOGIN;
+    if (!isReviewerBot && !(await checkAllowedActor(login))) {
+      return { kind: 'ignored', reason: 'actor_not_allowed', httpStatus: 202 };
     }
 
     return {

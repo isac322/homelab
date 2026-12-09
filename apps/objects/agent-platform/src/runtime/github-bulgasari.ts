@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  BULGASARI_BOT_LOGIN,
   DEFAULT_REVIEW_STATUS_CONTEXT,
   HAECHI_BOT_LOGIN,
   LABEL_CATALOG,
@@ -20,7 +21,7 @@ import type {
   PrFindingsSnapshot,
   PrReviewThreadSummaryForRepair,
 } from '../bulgasari/workflow-utils.js';
-import { listPullReviewsPaginated } from './github.js';
+import { isMaintainerLogin, listPullReviewsPaginated } from './github.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
@@ -465,7 +466,9 @@ export async function scanAddedBlobsForSecrets(params: {
   const diffRes = await runHardenedGit({
     args: ['--git-dir', params.mirrorDir, 'diff-tree', '-r', '--no-commit-id', '--raw', params.baseSha, params.headSha],
   });
-  if (diffRes.code !== 0) return;
+  if (diffRes.code !== 0) {
+    throw new Error(`Secret scan git diff-tree failed: ${diffRes.stderr.trim() || `exit ${diffRes.code}`}`);
+  }
 
   for (const line of diffRes.stdout.split('\n')) {
     const parts = line.trim().split(/\s+/);
@@ -570,6 +573,11 @@ export async function pushBundleAndUpsertPullRequest(params: {
         `superseded: remote branch ${params.branchName} moved from ${params.expectedRemoteOldSha} to ${currentRemoteSha}`,
       );
     }
+    if (!params.expectedRemoteOldSha && currentRemoteSha && currentRemoteSha !== params.expectedHeadSha) {
+      throw new Error(
+        `superseded: remote branch ${params.branchName} already exists at ${currentRemoteSha}`,
+      );
+    }
 
     if (currentRemoteSha !== params.expectedHeadSha) {
       const verifyRes = await runHardenedGit({
@@ -629,6 +637,41 @@ export async function pushBundleAndUpsertPullRequest(params: {
         headSha: params.expectedHeadSha,
         extraForbiddenPrefixes: params.extraForbiddenSecretValues,
       });
+
+      if (currentRemoteSha) {
+        const hasRemoteObj = await runHardenedGit({
+          args: ['--git-dir', mirrorDir, 'cat-file', '-e', `${currentRemoteSha}^{commit}`],
+        });
+        if (hasRemoteObj.code !== 0) {
+          const remoteFetchRes = await runHardenedGit({
+            args: [
+              '--git-dir',
+              mirrorDir,
+              'fetch',
+              '--quiet',
+              '--no-tags',
+              '--',
+              `https://github.com/${params.repo}.git`,
+              `+refs/heads/${params.branchName}:refs/remotes/origin/${params.branchName}`,
+            ],
+            token: params.token,
+            timeoutMs: 180_000,
+          });
+          if (remoteFetchRes.code !== 0) {
+            throw new Error(
+              `Unable to fetch remote commit ${currentRemoteSha} for ancestry check: ${remoteFetchRes.stderr}`,
+            );
+          }
+        }
+        const ancCheck = await runHardenedGit({
+          args: ['--git-dir', mirrorDir, 'merge-base', '--is-ancestor', currentRemoteSha, params.expectedHeadSha],
+        });
+        if (ancCheck.code !== 0) {
+          throw new Error(
+            `Refusing non-fast-forward push: remote ${currentRemoteSha} is not an ancestor of ${params.expectedHeadSha}`,
+          );
+        }
+      }
 
       const pushArgs = [
         '--git-dir',
@@ -731,7 +774,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
             args: ['--git-dir', mirrorDir, 'merge-base', '--is-ancestor', prHeadSha, params.expectedHeadSha],
           });
           if (anc.code === 0) {
-            await runHardenedGit({
+            const rewindRes = await runHardenedGit({
               args: [
                 '--git-dir',
                 mirrorDir,
@@ -745,19 +788,41 @@ export async function pushBundleAndUpsertPullRequest(params: {
               ],
               token: params.token,
             });
-            await runHardenedGit({
-              args: [
-                '--git-dir',
-                mirrorDir,
-                'push',
-                '--quiet',
-                '--no-verify',
-                '--',
-                `https://github.com/${params.repo}.git`,
-                `${params.expectedHeadSha}:refs/heads/${params.branchName}`,
-              ],
-              token: params.token,
-            });
+            if (rewindRes.code === 0) {
+              let restoreRes = await runHardenedGit({
+                args: [
+                  '--git-dir',
+                  mirrorDir,
+                  'push',
+                  '--quiet',
+                  '--no-verify',
+                  '--',
+                  `https://github.com/${params.repo}.git`,
+                  `${params.expectedHeadSha}:refs/heads/${params.branchName}`,
+                ],
+                token: params.token,
+              });
+              if (restoreRes.code !== 0) {
+                restoreRes = await runHardenedGit({
+                  args: [
+                    '--git-dir',
+                    mirrorDir,
+                    'push',
+                    '--quiet',
+                    '--no-verify',
+                    '--',
+                    `https://github.com/${params.repo}.git`,
+                    `${params.expectedHeadSha}:refs/heads/${params.branchName}`,
+                  ],
+                  token: params.token,
+                });
+              }
+              if (restoreRes.code !== 0) {
+                throw new Error(
+                  `stale_sha bounce forward push failed after rewind to ${prHeadSha}: ${restoreRes.stderr || restoreRes.stdout}`,
+                );
+              }
+            }
           }
         }
       }
@@ -874,6 +939,9 @@ export async function publishVisualEvidenceBranchAndPatchPr(params: {
       args: ['ls-remote', '--', url, `refs/heads/${ref}`],
       token: params.token,
     });
+    if (lsRemote.code !== 0) {
+      throw new Error(`git ls-remote failed for visual ref ${ref}: ${lsRemote.stderr.trim() || `exit ${lsRemote.code}`}`);
+    }
     const remoteCommit = lsRemote.stdout.trim().split(/\s+/)[0] || null;
     let alreadyPublished = false;
 
@@ -1045,7 +1113,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated path line
-          comments(first: 50) { nodes { databaseId author { login } body } }
+          comments(first: 100) { nodes { databaseId author { login } body } }
         }
       }
     }
@@ -1080,6 +1148,7 @@ export function isPrReconciliationMergeReady(params: {
   checksPending: boolean;
   failedCheckCount: number;
   reviewStatusFailed: boolean;
+  reviewStatusState?: 'SUCCESS' | 'PENDING' | 'FAILURE' | 'MISSING';
   changeRequestCount: number;
   reviewThreadCount: number;
 }): boolean {
@@ -1092,6 +1161,7 @@ export function isPrReconciliationMergeReady(params: {
     !params.checksPending &&
     params.failedCheckCount === 0 &&
     !params.reviewStatusFailed &&
+    (params.reviewStatusState === undefined || params.reviewStatusState === 'SUCCESS') &&
     params.changeRequestCount === 0 &&
     params.reviewThreadCount === 0
   );
@@ -1101,6 +1171,7 @@ export async function getFullPrReconciliationState(params: {
   repo: string;
   prNumber: number;
   token: string;
+  projectOwner?: string;
 }): Promise<FullPrReconciliationState> {
   const [owner, name] = params.repo.split('/', 2);
   if (!owner || !name) throw new Error(`Invalid repo slug "${params.repo}"`);
@@ -1186,19 +1257,25 @@ export async function getFullPrReconciliationState(params: {
     mergeState !== '' &&
     mergeState !== 'UNKNOWN';
 
-  const checksPending = checks.some((c) =>
+  let checksPending = checks.some((c) =>
     'context' in c
       ? PENDING_STATUS_STATES.has(String(c.state ?? ''))
       : String(c.status ?? '') !== 'COMPLETED',
   );
 
   let reviewStatusFailed = false;
+  let reviewStatusState: 'SUCCESS' | 'PENDING' | 'FAILURE' | 'MISSING' = 'MISSING';
   const failedChecks: PrFailedCheck[] = [];
   for (const c of checks) {
     const state = String(c.state ?? '');
     if (c.context === reviewContext) {
-      if (state === 'FAILURE' || state === 'ERROR') {
+      if (state === 'SUCCESS') {
+        reviewStatusState = 'SUCCESS';
+      } else if (state === 'FAILURE' || state === 'ERROR') {
         reviewStatusFailed = true;
+        reviewStatusState = 'FAILURE';
+      } else {
+        reviewStatusState = 'PENDING';
       }
       continue;
     }
@@ -1217,8 +1294,45 @@ export async function getFullPrReconciliationState(params: {
       });
     }
   }
+  if (
+    prStateStr === 'OPEN' &&
+    !isDraft &&
+    known &&
+    (reviewStatusState === 'MISSING' || reviewStatusState === 'PENDING')
+  ) {
+    checksPending = true;
+  }
 
-  // Latest reviews per author on head (paginated)
+  const haechiShort = HAECHI_BOT_LOGIN.replace(/\[bot\]$/, '');
+  const bulgasariShort = BULGASARI_BOT_LOGIN.replace(/\[bot\]$/, '');
+  const isHaechiActor = (login: string): boolean => {
+    const lower = login.toLowerCase();
+    return lower === HAECHI_BOT_LOGIN || lower === haechiShort;
+  };
+  const isBulgasariActor = (login: string): boolean => {
+    const lower = login.toLowerCase();
+    return lower === BULGASARI_BOT_LOGIN || lower === bulgasariShort;
+  };
+
+  const reviewerTrustCache = new Map<string, boolean>();
+  const isTrustedPrReviewer = async (login: string): Promise<boolean> => {
+    if (!login) return false;
+    if (isHaechiActor(login)) return true;
+    const lower = login.toLowerCase();
+    const cached = reviewerTrustCache.get(lower);
+    if (cached !== undefined) return cached;
+    const trusted = await isMaintainerLogin(
+      params.repo,
+      login,
+      params.projectOwner ?? owner,
+      params.token,
+      { throwOnTransient: true },
+    );
+    reviewerTrustCache.set(lower, trusted);
+    return trusted;
+  };
+
+  // Latest reviews per author (paginated)
   const reviews = await listPullReviewsPaginated(params.repo, params.prNumber, params.token);
 
   const latestByAuthor = new Map<string, (typeof reviews)[number]>();
@@ -1232,23 +1346,28 @@ export async function getFullPrReconciliationState(params: {
   const changeRequests: PrChangeRequestSummary[] = [];
   let triggeredByReviewerBot = false;
   for (const [author, r] of latestByAuthor) {
-    if (r.state === 'CHANGES_REQUESTED' && r.commit_id === headSha) {
-      if (author.toLowerCase() === HAECHI_BOT_LOGIN) {
-        triggeredByReviewerBot = true;
-      }
-      changeRequests.push({
-        author,
-        reviewId: r.id,
-        commitId: r.commit_id ?? '',
-        body: (r.body ?? '').slice(0, 8000),
-      });
+    if (r.state !== 'CHANGES_REQUESTED') continue;
+    if (isHaechiActor(author) && reviewStatusState === 'SUCCESS') {
+      continue;
     }
+    if (!(await isTrustedPrReviewer(author))) {
+      continue;
+    }
+    if (isHaechiActor(author)) {
+      triggeredByReviewerBot = true;
+    }
+    changeRequests.push({
+      author,
+      reviewId: r.id,
+      commitId: r.commit_id ?? '',
+      body: (r.body ?? '').slice(0, 8000),
+    });
   }
 
-  // Unresolved non-outdated review threads (paginated + GraphQL error checked)
+  // Unresolved review threads from trusted reviewers (paginated + GraphQL error checked)
   const reviewThreads: PrReviewThreadSummaryForRepair[] = [];
   let threadAfter: string | null = null;
-  for (;;) {
+  for (let page = 0; page < 10; page += 1) {
     const threadsRes = await fetch(GITHUB_GRAPHQL_URL, {
       method: 'POST',
       headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
@@ -1291,16 +1410,29 @@ export async function getFullPrReconciliationState(params: {
     }
     const threadsConn = tJson.data?.repository?.pullRequest?.reviewThreads;
     for (const node of threadsConn?.nodes ?? []) {
-      if (node.isResolved || node.isOutdated) continue;
+      if (node.isResolved) continue;
+      const trustedComments: Array<{ databaseId?: number; author: string; body: string }> = [];
+      let hasTrustedReviewer = false;
+      for (const c of node.comments?.nodes ?? []) {
+        const cAuthor = c.author?.login ?? '';
+        const isReviewerTrusted = cAuthor ? await isTrustedPrReviewer(cAuthor) : false;
+        if (isReviewerTrusted) {
+          hasTrustedReviewer = true;
+        }
+        if (isReviewerTrusted || isBulgasariActor(cAuthor)) {
+          trustedComments.push({
+            databaseId: c.databaseId,
+            author: cAuthor,
+            body: (c.body ?? '').slice(0, 4000),
+          });
+        }
+      }
+      if (!hasTrustedReviewer) continue;
       reviewThreads.push({
         id: node.id,
         path: node.path ?? null,
         line: node.line ?? null,
-        comments: (node.comments?.nodes ?? []).map((c) => ({
-          databaseId: c.databaseId,
-          author: c.author?.login ?? 'unknown',
-          body: (c.body ?? '').slice(0, 4000),
-        })),
+        comments: trustedComments,
       });
     }
     if (!threadsConn?.pageInfo?.hasNextPage || !threadsConn.pageInfo.endCursor) {
@@ -1318,6 +1450,7 @@ export async function getFullPrReconciliationState(params: {
     checksPending,
     failedCheckCount: failedChecks.length,
     reviewStatusFailed,
+    reviewStatusState,
     changeRequestCount: changeRequests.length,
     reviewThreadCount: reviewThreads.length,
   });
@@ -1379,6 +1512,7 @@ export async function assignAndNotifyPrReady(params: {
   const fresh = await getFullPrReconciliationState({
     repo: params.repo,
     prNumber: params.prNumber,
+    projectOwner: params.projectOwner,
     token: params.token,
   });
   if (!fresh.ready || fresh.headSha !== params.expectedHeadSha || fresh.checksPending) {

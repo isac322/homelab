@@ -179,4 +179,20 @@ describe('P0/P1 Policy, Anti-Goalpost Demotion & Thread Actions', () => {
     expect(isCleanMergeOrRebaseCarryover(['p1', 'p2'], ['p1', 'p3'])).toBe(false);
     expect(isCleanMergeOrRebaseCarryover([], [])).toBe(false);
   });
+
+  it('drops threadActions targeting human-owned threads outside ownOpenThreadIds', () => {
+    const verdict = evaluateReviewVerdict({
+      round: 2,
+      projectOwner: 'isac322',
+      findings: [],
+      ownOpenThreadIds: ['PRRT_own'],
+      openBlockingThreads: [{ threadId: 'PRRT_own', fingerprint: 'fp-own', maintainerParticipated: true }],
+      threadActions: [
+        { threadId: 'PRRT_own', action: 'resolved_by_fix', replyBody: 'Fixed.' },
+        { threadId: 'PRRT_human', action: 'resolved_by_fix', replyBody: 'Resolving human thread.' },
+      ],
+    });
+    expect(verdict.threadActions.map((a) => a.threadId)).toEqual(['PRRT_own']);
+    expect(verdict.event).toBe('APPROVE');
+  });
 });

@@ -140,6 +140,7 @@ export interface BulgasariControlActivities {
   reconcilePrStateActivity(input: {
     repo: string;
     prNumber: number;
+    projectOwner?: string;
   }): Promise<{
     prNumber: number;
     state: 'OPEN' | 'CLOSED' | 'MERGED';
