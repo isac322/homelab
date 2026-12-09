@@ -22,6 +22,7 @@ import {
   closedSignal as prClosedSignal,
   draftSignal,
   getReviewStateQuery,
+  internalRereviewSignal,
   mentionSignal,
   prReviewWorkflow,
   synchronizeSignal,
@@ -635,6 +636,11 @@ describe('Temporal Entity Workflows', () => {
           known: true,
           ready: prState.ready,
           checksPending: prState.checksPending,
+          mergeable: 'MERGEABLE',
+          mergeState: prState.ready ? 'CLEAN' : 'BLOCKED',
+          reviewStatusState: 'SUCCESS',
+          reviewStatusFailed: false,
+          expectsHaechiReview: true,
           headSha: prState.headSha,
           headBranch: 'bulgasaribot/issue-202',
           defaultBranch: 'master',
@@ -655,10 +661,6 @@ describe('Temporal Entity Workflows', () => {
       async assignAndNotifyPrReadyActivity(input) {
         actions.push(`prReady:${input.prNumber}`);
         return { notified: true, assigned: true };
-      },
-      async squashMergePrActivity(input) {
-        actions.push(`merge:${input.prNumber}:${input.expectedHeadSha}`);
-        return { merged: true };
       },
       async signalHaechiRereviewActivity(input) {
         actions.push(`rereview:${input.prNumber}:${input.headSha}`);
@@ -776,31 +778,24 @@ describe('Temporal Entity Workflows', () => {
       await testEnv.sleep('1 second');
       expect(actions.some((a) => a.startsWith('rereview:501:'))).toBe(true);
 
-      // Now PR becomes ready and owner issues merge command -> squash merges & cleans up!
+      // Now PR becomes merge_ready -> notifies maintainer without auto-merging, and cleans up when closed!
       prState.changeRequests = [];
       prState.triggeredByReviewerBot = false;
       prState.ready = true;
       await handle.signal(prSignal, {
-        deliveryId: 'd-merge',
+        deliveryId: 'd-ready',
         prNumber: 501,
         headSha: prState.headSha,
-        manual: {
-          id: 88,
-          author: 'isac322',
-          actorTrusted: true,
-          body: '@bulgasaribot 머지해줘',
-          kind: 'issue_comment',
-          path: null,
-          line: null,
-          reviewState: null,
-          mergeRequested: true,
-          pureMerge: true,
-          cancelMerge: false,
-        },
       });
+      await testEnv.sleep('500 milliseconds');
+      const readyState = await handle.query(getIssueStateQuery);
+      expect(readyState.phase).toBe('monitoring');
+      expect(readyState.notifiedHead).toBe(prState.headSha);
+      expect(actions).toContain('prReady:501');
+
+      await handle.signal(issueClosedSignal);
       const done = await handle.result();
       expect(done.phase).toBe('closed');
-      expect(actions).toContain(`merge:501:${prState.headSha}`);
       expect(actions).toContain('cleanup:202');
     });
   }, 30000);
@@ -881,10 +876,10 @@ describe('Temporal Entity Workflows', () => {
       },
       async postIdempotentCommentActivity(input) {
         comments.push(input.body);
-        return { commentId: 1, url: 'https://github.com/isac322/cc-lb/issues/303#1', created: true };
+        return { id: 1, htmlUrl: 'https://github.com/isac322/cc-lb/issues/303#1', created: true };
       },
       async createSecurityAdvisoryActivity() {
-        return { htmlUrl: 'https://github.com/isac322/cc-lb/security/advisories/GHSA-1', created: true };
+        return { ghsaId: 'GHSA-1', htmlUrl: 'https://github.com/isac322/cc-lb/security/advisories/GHSA-1', created: true };
       },
       async mintStagingUploadTicketsActivity(input) {
         return {
@@ -906,9 +901,6 @@ describe('Temporal Entity Workflows', () => {
       },
       async assignAndNotifyPrReadyActivity() {
         return { notified: false, assigned: false };
-      },
-      async squashMergePrActivity() {
-        return { merged: false, sha: '' };
       },
       async signalHaechiRereviewActivity() {},
       async sweepStaleStagingObjectsActivity() {
@@ -945,8 +937,11 @@ describe('Temporal Entity Workflows', () => {
         ],
       });
 
-      await testEnv.sleep('5 seconds');
       let st = await handle.query(getIssueStateQuery);
+      for (let i = 0; i < 20 && st.phase !== 'needs_attention'; i += 1) {
+        await testEnv.sleep('1 second');
+        st = await handle.query(getIssueStateQuery);
+      }
       expect(st.phase).toBe('needs_attention');
 
       await handle.signal(issueCommentSignal, {
@@ -969,17 +964,14 @@ describe('Temporal Entity Workflows', () => {
     });
   }, 30000);
 
-  it('ignores repo-wide prSignal without prNumber without spinning and handles operatorRetry/pureCancelMerge', async () => {
+  it('ignores repo-wide prSignal without prNumber without spinning and handles operatorRetry', async () => {
     let reconcileCalls = 0;
     let repairCalls = 0;
-    let codingCalls = 0;
-    let mergeCalls = 0;
     let prReady = false;
     const removedLabels: Array<{ issueNumber: number; remove: string[] }> = [];
 
     const builder: BulgasariBuilderActivities = {
       async runBulgasariCodingActivity(input) {
-        codingCalls += 1;
         if (input.mode === 'pr_repair') {
           repairCalls += 1;
           if (repairCalls === 1) {
@@ -1019,11 +1011,11 @@ describe('Temporal Entity Workflows', () => {
             verdict: 'CONFIRMED_CURRENT' as const,
             fault_domain: 'product' as const,
             duplicate_of: null,
-            labels: { add: ['repro:reproduced', 'triage:fix-direction-decided'], remove: [] },
+            labels: { add: ['repro:reproduced', 'triage:needs-structural-change'], remove: [] },
             comment: 'Confirmed.',
-            next_action: 'wait' as const,
+            next_action: 'await_decision' as const,
             implementation_brief: null,
-            questions: [],
+            questions: ['Which option should we proceed with?'],
             summary: 'Waiting.',
             blockers: [],
             security_advisory: null,
@@ -1060,10 +1052,10 @@ describe('Temporal Entity Workflows', () => {
         return { applied: input.add, removed: input.remove };
       },
       async postIdempotentCommentActivity() {
-        return { commentId: 1, url: 'https://github.com/isac322/cc-lb/issues/401#1', created: true };
+        return { id: 1, htmlUrl: 'https://github.com/isac322/cc-lb/issues/401#1', created: true };
       },
       async createSecurityAdvisoryActivity() {
-        return { htmlUrl: 'https://github.com/isac322/cc-lb/security/advisories/GHSA-1', created: true };
+        return { ghsaId: 'GHSA-1', htmlUrl: 'https://github.com/isac322/cc-lb/security/advisories/GHSA-1', created: true };
       },
       async mintStagingUploadTicketsActivity(input) {
         return {
@@ -1094,6 +1086,11 @@ describe('Temporal Entity Workflows', () => {
           known: true,
           ready: prReady,
           checksPending: false,
+          mergeable: 'MERGEABLE',
+          mergeState: prReady ? 'CLEAN' : 'BLOCKED',
+          reviewStatusState: 'SUCCESS' as const,
+          reviewStatusFailed: false,
+          expectsHaechiReview: true,
           headSha: prReady ? 'c'.repeat(40) : 'b'.repeat(40),
           headBranch: 'bulgasaribot/issue-402',
           defaultBranch: 'master',
@@ -1112,10 +1109,6 @@ describe('Temporal Entity Workflows', () => {
       },
       async assignAndNotifyPrReadyActivity() {
         return { notified: true, assigned: true };
-      },
-      async squashMergePrActivity() {
-        mergeCalls += 1;
-        return { merged: true, sha: 'c'.repeat(40) };
       },
       async signalHaechiRereviewActivity() {},
       async sweepStaleStagingObjectsActivity() {
@@ -1163,11 +1156,10 @@ describe('Temporal Entity Workflows', () => {
       await noPrHandle.signal(issueClosedSignal);
       await noPrHandle.result();
 
-      // 2) operatorRetry after pr_repair failure resets repairStreaks + removes PR attention label;
-      //    pureCancelMerge only disables autoMerge without invoking a coding turn.
+      // 2) operatorRetry after pr_repair failure resets repairStreaks + removes PR attention label
       const prHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
         taskQueue,
-        workflowId: `issue-retry-cancel-${Date.now()}`,
+        workflowId: `issue-retry-${Date.now()}`,
         args: [
           {
             repo: 'isac322/cc-lb',
@@ -1182,7 +1174,6 @@ describe('Temporal Entity Workflows', () => {
             prNumber: 601,
             branchName: 'bulgasaribot/issue-402',
             headSha: 'b'.repeat(40),
-            autoMerge: false,
             prDirty: true,
             isContinueAsNew: true,
             builderTaskQueue: taskQueue,
@@ -1191,8 +1182,11 @@ describe('Temporal Entity Workflows', () => {
         ],
       });
 
-      await testEnv.sleep('1 second');
       let st = await prHandle.query(getIssueStateQuery);
+      for (let i = 0; i < 20 && st.phase !== 'needs_attention'; i += 1) {
+        await testEnv.sleep('1 second');
+        st = await prHandle.query(getIssueStateQuery);
+      }
       expect(st.phase).toBe('needs_attention');
       expect(repairCalls).toBe(1);
 
@@ -1203,63 +1197,8 @@ describe('Temporal Entity Workflows', () => {
       expect(st.phase).toBe('monitoring');
       expect(removedLabels.some((r) => r.issueNumber === 601 && r.remove.includes('agent:needs-attention'))).toBe(true);
 
-      // 3) pureCancelMerge only disables autoMerge without invoking a coding turn
-      const cancelHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
-        taskQueue,
-        workflowId: `issue-cancel-${Date.now()}`,
-        args: [
-          {
-            repo: 'isac322/cc-lb',
-            issueNumber: 403,
-            defaultBranch: 'master',
-            title: 'Cancel merge test',
-            body: 'desc',
-            actor: 'collaborator',
-            actorTrusted: true,
-            projectOwner: 'isac322',
-            phase: 'monitoring',
-            prNumber: 602,
-            branchName: 'bulgasaribot/issue-403',
-            headSha: 'c'.repeat(40),
-            autoMerge: true,
-            prDirty: false,
-            isContinueAsNew: true,
-            builderTaskQueue: taskQueue,
-            controlTaskQueue: taskQueue,
-          },
-        ],
-      });
-      await testEnv.sleep('200 milliseconds');
-      const codingCallsBeforeCancel = codingCalls;
-      await cancelHandle.signal(prSignal, {
-        deliveryId: 'd-cancel',
-        prNumber: 602,
-        headSha: 'c'.repeat(40),
-        manual: {
-          id: 99,
-          author: 'isac322',
-          actorTrusted: true,
-          body: '@bulgasaribot do not merge',
-          kind: 'issue_comment',
-          path: null,
-          line: null,
-          reviewState: null,
-          mergeRequested: false,
-          pureMerge: false,
-          cancelMerge: true,
-          pureCancelMerge: true,
-        },
-      });
-      await testEnv.sleep('500 milliseconds');
-      const cancelSt = await cancelHandle.query(getIssueStateQuery);
-      expect(cancelSt.autoMerge).toBe(false);
-      expect(codingCalls).toBe(codingCallsBeforeCancel);
-      expect(mergeCalls).toBe(0);
-
       await prHandle.signal(issueClosedSignal);
       await prHandle.result();
-      await cancelHandle.signal(issueClosedSignal);
-      await cancelHandle.result();
     });
   }, 30000);
 
@@ -1350,5 +1289,122 @@ describe('Temporal Entity Workflows', () => {
       await handle.signal(prClosedSignal);
       await handle.result();
     });
+  }, 30000);
+
+  it('replays pre-v2 prReviewWorkflow history cleanly via patched() and supports internalRereviewSignal', async () => {
+    let preflightCalls = 0;
+    const seenReasons: string[] = [];
+
+    const activities: HaechiActivities = {
+      async preflightPrActivity(input) {
+        preflightCalls += 1;
+        for (const m of input.mentions ?? []) {
+          seenReasons.push(m.body);
+        }
+        return {
+          shouldReview: true,
+          projectOwner: 'isac322',
+          baseRef: 'master',
+          baseSha: '0'.repeat(40),
+          headSha: input.headSha,
+          currentPatchIds: [`patch-${preflightCalls}`],
+        };
+      },
+      async setReviewStatusActivity() {},
+      async runCodexReviewActivity() {
+        return {
+          verdict: okVerdict(),
+          summary: 'ok',
+          reviewBody: 'looks good',
+          modelSummary: 'codex (mock)',
+        };
+      },
+      async publishReviewActivity(input) {
+        return {
+          reviewId: `rev-${input.headSha}-${input.round}`,
+          eventSubmitted: input.verdict.event,
+          stale: false,
+          status: 'created',
+          publishedAt: '2026-12-09T00:00:00Z',
+        };
+      },
+    };
+
+    const taskQueue = `test-haechi-replay-${Date.now()}`;
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      namespace: testEnv.namespace,
+      taskQueue,
+      workflowBundle,
+      activities,
+    });
+
+    const recordedHistory = await worker.runUntil(async () => {
+      const handle = await testEnv.client.workflow.start(prReviewWorkflow, {
+        taskQueue,
+        workflowId: `pr-replay-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            prNumber: 778,
+            baseSha: '0'.repeat(40),
+            headSha: 'a'.repeat(40),
+            normalDebounceMs: 10,
+            sandboxTaskQueue: taskQueue,
+          },
+        ],
+      });
+      await testEnv.sleep('500 milliseconds');
+      await handle.signal(internalRereviewSignal, {
+        requestId: 'req-1',
+        headSha: 'a'.repeat(40),
+        reason: 'bulgasaribot fixed the failing case',
+      });
+      await testEnv.sleep('500 milliseconds');
+      await handle.signal(prClosedSignal);
+      await handle.result();
+      expect(seenReasons).toEqual(['bulgasaribot fixed the failing case']);
+      return await handle.fetchHistory();
+    });
+
+    await expect(Worker.runReplayHistory({ workflowBundle }, recordedHistory)).resolves.toBeUndefined();
+
+    const isPatchMarker = (ev: NonNullable<typeof recordedHistory.events>[number]) =>
+      ev.markerRecordedEventAttributes?.markerName === 'core_patch';
+    const isPatchHistoryEvent = (ev: NonNullable<typeof recordedHistory.events>[number]) =>
+      isPatchMarker(ev) ||
+      ev.upsertWorkflowSearchAttributesEventAttributes?.searchAttributes?.indexedFields
+        ?.TemporalChangeVersion != null;
+    expect((recordedHistory.events ?? []).some(isPatchMarker)).toBe(true);
+
+    const idMap = new Map<string, number>();
+    const keptEvents: NonNullable<typeof recordedHistory.events> = [];
+    for (const ev of recordedHistory.events ?? []) {
+      if (isPatchHistoryEvent(ev)) continue;
+      const newId = keptEvents.length + 1;
+      if (ev.eventId != null) {
+        idMap.set(String(ev.eventId), newId);
+      }
+      keptEvents.push({ ...ev, eventId: newId as unknown as typeof ev.eventId });
+    }
+    const remapEventIds = (obj: unknown): void => {
+      if (!obj || typeof obj !== 'object') return;
+      for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+        if (k.endsWith('EventId') && v != null) {
+          const mapped = idMap.get(String(v));
+          if (mapped !== undefined) {
+            (obj as Record<string, unknown>)[k] = mapped;
+          }
+        } else if (typeof v === 'object') {
+          remapEventIds(v);
+        }
+      }
+    };
+    for (const ev of keptEvents) {
+      remapEventIds(ev);
+    }
+    const preV2History = { ...recordedHistory, events: keptEvents };
+
+    await expect(Worker.runReplayHistory({ workflowBundle }, preV2History)).resolves.toBeUndefined();
   }, 30000);
 });

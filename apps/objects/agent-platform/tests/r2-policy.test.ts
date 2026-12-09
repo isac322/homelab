@@ -188,8 +188,8 @@ describe('P0/P1 Policy, Anti-Goalpost Demotion & Thread Actions', () => {
       ownOpenThreadIds: ['PRRT_own'],
       openBlockingThreads: [{ threadId: 'PRRT_own', fingerprint: 'fp-own', maintainerParticipated: true }],
       threadActions: [
-        { threadId: 'PRRT_own', action: 'resolved_by_fix', replyBody: 'Fixed.' },
-        { threadId: 'PRRT_human', action: 'resolved_by_fix', replyBody: 'Resolving human thread.' },
+        { threadId: 'PRRT_own', action: 'resolved_by_fix', replyBody: 'Fixed.', resolve: true },
+        { threadId: 'PRRT_human', action: 'resolved_by_fix', replyBody: 'Resolving human thread.', resolve: true },
       ],
     });
     expect(verdict.threadActions.map((a) => a.threadId)).toEqual(['PRRT_own']);

@@ -79,6 +79,12 @@ spec:
                 secretKeyRef:
                   name: agent-model-api
                   key: MODEL_BASE_URL
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz

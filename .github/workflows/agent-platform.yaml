@@ -6,7 +6,6 @@ on:
     paths:
       - apps/objects/agent-platform/**
       - apps/objects/.dockerignore
-      - '!apps/objects/agent-platform/tests/**'
       - '!apps/objects/agent-platform/README.md'
       - .github/workflows/agent-platform.yaml
   push:
@@ -15,13 +14,11 @@ on:
     paths:
       - apps/objects/agent-platform/**
       - apps/objects/.dockerignore
-      - '!apps/objects/agent-platform/tests/**'
       - '!apps/objects/agent-platform/README.md'
       - .github/workflows/agent-platform.yaml
 
 permissions:
   contents: read
-  packages: write
 
 env:
   IMAGE: ghcr.io/isac322/agent-platform
@@ -29,20 +26,61 @@ env:
   DOCKERD_IMAGE: ghcr.io/isac322/agent-platform-dockerd
 
 jobs:
+  test:
+    name: Typecheck, unit/workflow tests, and Go tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout homelab
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/objects/agent-platform/dockerd/chown-sweep/go.mod
+
+      - name: Install pnpm and dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.9.0 --activate
+          pnpm --dir apps/objects/agent-platform install --frozen-lockfile
+
+      - name: Run TypeScript, bundle, and Vitest suites
+        run: |
+          pnpm --dir apps/objects/agent-platform typecheck
+          pnpm --dir apps/objects/agent-platform typecheck:tests
+          pnpm --dir apps/objects/agent-platform build
+          pnpm --dir apps/objects/agent-platform build:bundle
+          pnpm --dir apps/objects/agent-platform test
+
+      - name: Run dockerd Go tests
+        run: |
+          (cd apps/objects/agent-platform/dockerd/chown-sweep && go test ./...)
+          (cd apps/objects/agent-platform/dockerd/authz && go test ./...)
+
   build:
-    name: Build, test, and publish ARM64 images
+    name: Build, smoke test, and publish ARM64 images
+    needs: test
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - name: Checkout homelab
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Compute tag
         run: echo "TAG=sha-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -77,9 +115,9 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --user 1000:1000 --entrypoint node "${IMAGE}:${TAG}" -e "import('@openai/codex-sdk').then(m => { new m.Codex(); console.log('codex-sdk ok'); })"
-          docker run --rm --user 1000:1000 --entrypoint sh "${IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && test -f /etc/codex/pr-review.md && test -f /app/dist/workflow-bundle.js"
+          docker run --rm --user 1000:1000 --entrypoint sh "${IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && test -f /etc/codex/playbooks/pr-review.md && test -f /app/dist/workflow-bundle.js"
           docker run --rm --user 1000:1000 -w /app --entrypoint node "${BUILDER_IMAGE}:${TAG}" -e "import('@openai/codex-sdk').then(m => { new m.Codex(); console.log('codex-sdk ok'); })"
-          docker run --rm --user 1000:1000 --entrypoint sh "${BUILDER_IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && rustup --version && go version && sccache --version && docker --version && test -f /etc/codex/skills/isac-issue-to-pr/SKILL.md"
+          docker run --rm --user 1000:1000 --entrypoint sh "${BUILDER_IMAGE}:${TAG}" -c "git --version && rg --version && gh --version && codegraph --version && rustup --version && go version && sccache --version && docker --version && test -f /etc/codex/playbooks/issue-triage.md && test -f /etc/codex/playbooks/issue-implement.md"
           docker run --rm --entrypoint dockerd "${DOCKERD_IMAGE}:${TAG}" --validate --config-file=/etc/docker/daemon.json
 
       - name: Publish images

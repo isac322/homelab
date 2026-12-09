@@ -13,26 +13,24 @@ import {
   buildBulgasariTaskPrompt,
   buildManualPrSignal,
   getEvictedLabelsForAdd,
-  isMergeRequested,
   isProviderTransientError,
-  isPureMergeRequest,
   validateAndNormalizeImplementResult,
   validateAndNormalizeTriageResult,
   validateLabelChange,
 } from '../src/bulgasari/contracts.js';
 import {
   createEmptyRepairStreaks,
+  hasActionableFindings,
   parseIssueNumberFromManagedBranch,
   planAutoRepair,
   type PrFindingsSnapshot,
 } from '../src/bulgasari/workflow-utils.js';
+import { classifyPrDisposition } from '../src/core/readiness.js';
+import { scanAddedBlobsForSecrets } from '../src/gateway/dlp.js';
+import { runHardenedGit } from '../src/gateway/git-exec.js';
 import { buildJanitorPruneRequest, isLostTurnRetry } from '../src/runtime/bulgasari-worker.js';
 import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
-import {
-  isPrReconciliationMergeReady,
-  runHardenedGit,
-  scanAddedBlobsForSecrets,
-} from '../src/runtime/github-bulgasari.js';
+import { isPrReconciliationMergeReady } from '../src/runtime/github-bulgasari.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -170,27 +168,62 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
     ).toThrow(/confined/);
   });
 
-  it('parses bilingual merge commands, cancel commands, and managed branch prefixes', () => {
+  it('parses managed branch prefixes, builds manual repair signals without auto-merge, and enforces triage blocked invariants', () => {
     expect(parseIssueNumberFromManagedBranch('hapi-issue-135')).toBeNull();
     expect(parseIssueNumberFromManagedBranch('bulgasaribot/issue-42')).toBe(42);
     expect(parseIssueNumberFromManagedBranch('feature/other')).toBeNull();
 
-    expect(isMergeRequested('@bulgasaribot 머지해줘', BULGASARI_BOT_LOGIN)).toBe(true);
-    expect(isPureMergeRequest('@bulgasaribot 머지해줘', BULGASARI_BOT_LOGIN)).toBe(true);
-    expect(isMergeRequested('@bulgasaribot please merge when ready', BULGASARI_BOT_LOGIN)).toBe(true);
-    expect(isPureMergeRequest('@bulgasaribot please merge when ready', BULGASARI_BOT_LOGIN)).toBe(true);
-    expect(isPureMergeRequest('@bulgasaribot fix lint and merge', BULGASARI_BOT_LOGIN)).toBe(false);
-    expect(isMergeRequested('@bulgasaribot should we merge?', BULGASARI_BOT_LOGIN)).toBe(false);
-    expect(
-      buildManualPrSignal({
-        id: 1,
-        author: 'isac322',
-        actorTrusted: true,
-        body: '@bulgasaribot 머지 하지 마',
-        kind: 'issue_comment',
-        allowMergeControl: true,
-      }).cancelMerge,
-    ).toBe(true);
+    const sig = buildManualPrSignal({
+      id: 1,
+      author: 'isac322',
+      actorTrusted: true,
+      body: '@bulgasaribot please fix lint',
+      kind: 'issue_comment',
+    });
+    expect(sig).toEqual({
+      id: 1,
+      author: 'isac322',
+      actorTrusted: true,
+      body: '@bulgasaribot please fix lint',
+      kind: 'issue_comment',
+      path: null,
+      line: null,
+      reviewState: null,
+    });
+
+    expect(() =>
+      validateAndNormalizeTriageResult({
+        status: 'blocked',
+        verdict: 'INCONCLUSIVE',
+        fault_domain: 'environment',
+        duplicate_of: null,
+        labels: { add: [], remove: [] },
+        comment: 'Must be null when blocked',
+        next_action: 'none',
+        implementation_brief: null,
+        questions: [],
+        summary: 'Blocked on missing access',
+        blockers: ['Missing cluster kubeconfig'],
+        security_advisory: null,
+      }),
+    ).toThrow(/blocked triage requires comment null/);
+
+    expect(() =>
+      validateAndNormalizeTriageResult({
+        status: 'triaged',
+        verdict: 'INCONCLUSIVE',
+        fault_domain: 'environment',
+        duplicate_of: null,
+        labels: { add: [], remove: [] },
+        comment: 'All done',
+        next_action: 'none',
+        implementation_brief: null,
+        questions: [],
+        summary: 'Done',
+        blockers: ['stale blocker'],
+        security_advisory: null,
+      }),
+    ).toThrow(/blockers must be empty when status is triaged/);
   });
 
   it('enforces 3-layer repair loop-breaker without letting passing checks clear review streak', () => {
@@ -347,9 +380,9 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
     expect(promptFirst).not.toContain(LOST_TURN_NOTICE);
   });
 
-  it('rejects outgoing git blobs containing extraForbiddenPrefixes', async () => {
+  it('rejects outgoing git blobs or commit messages containing secret patterns', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'bulgasari-secret-scan-'));
-    const secretValue = 's3-secret-key-example-9876543210';
+    const secretValue = 'ghp_exampleSecretToken1234567890abcdef';
     try {
       const repoDir = path.join(tmp, 'repo');
       await fs.mkdir(repoDir, { recursive: true });
@@ -371,9 +404,8 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
           mirrorDir: path.join(repoDir, '.git'),
           baseSha,
           headSha,
-          extraForbiddenPrefixes: [secretValue],
         }),
-      ).rejects.toThrow(/Protected credential substring detected/);
+      ).rejects.toThrow(/Secret pattern detected in outgoing git blob/);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
@@ -406,38 +438,59 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
     expect(isPrReconciliationMergeReady({ ...base, reviewStatusState: 'FAILURE' })).toBe(false);
   });
 
-  it('distinguishes pure cancel-merge requests from cancel commands with repair instructions', () => {
-    const pure = buildManualPrSignal({
-      id: 1,
-      author: 'isac322',
-      actorTrusted: true,
-      body: '@bulgasaribot do not merge',
-      kind: 'issue_comment',
-      allowMergeControl: true,
-    });
-    expect(pure.cancelMerge).toBe(true);
-    expect(pure.pureCancelMerge).toBe(true);
+  it('classifies PR readiness dispositions including unresolved COMMENT inline threads and awaiting haechi review', () => {
+    const emptyFindings: PrFindingsSnapshot = {
+      behind: false,
+      conflicts: false,
+      failedChecks: [],
+      changeRequests: [],
+      reviewThreads: [],
+    };
+    const baseSnapshot = {
+      prNumber: 42,
+      state: 'OPEN' as const,
+      draft: false,
+      known: true,
+      ready: true,
+      checksPending: false,
+      mergeable: 'MERGEABLE',
+      mergeState: 'CLEAN',
+      reviewStatusState: 'SUCCESS' as const,
+      reviewStatusFailed: false,
+      expectsHaechiReview: true,
+      headSha: 'a'.repeat(40),
+      findings: emptyFindings,
+    };
 
-    const pureKo = buildManualPrSignal({
-      id: 3,
-      author: 'isac322',
-      actorTrusted: true,
-      body: '@bulgasaribot 자동 머지 취소해줘',
-      kind: 'issue_comment',
-      allowMergeControl: true,
+    expect(classifyPrDisposition(baseSnapshot, null)).toEqual({
+      kind: 'merge_ready',
+      headSha: 'a'.repeat(40),
     });
-    expect(pureKo.cancelMerge).toBe(true);
-    expect(pureKo.pureCancelMerge).toBe(true);
+    expect(
+      classifyPrDisposition({ ...baseSnapshot, ready: false, reviewStatusState: 'PENDING' }, null),
+    ).toEqual({
+      kind: 'awaiting_haechi_review',
+      state: 'PENDING',
+    });
 
-    const withInstruction = buildManualPrSignal({
-      id: 2,
-      author: 'isac322',
-      actorTrusted: true,
-      body: '@bulgasaribot do not merge, fix the typo in README',
-      kind: 'issue_comment',
-      allowMergeControl: true,
+    const withHumanInlineThread: PrFindingsSnapshot = {
+      ...emptyFindings,
+      reviewThreads: [
+        {
+          id: 'PRRT_human_1',
+          path: 'src/index.ts',
+          line: 10,
+          comments: [{ author: 'isac322', body: 'Handle empty array here.' }],
+        },
+      ],
+    };
+    expect(hasActionableFindings(withHumanInlineThread)).toBe(true);
+    expect(
+      classifyPrDisposition({ ...baseSnapshot, ready: false, findings: withHumanInlineThread }, null),
+    ).toEqual({
+      kind: 'needs_repair',
+      cause: 'review',
+      findings: withHumanInlineThread,
     });
-    expect(withInstruction.cancelMerge).toBe(true);
-    expect(withInstruction.pureCancelMerge).toBe(false);
   });
 });

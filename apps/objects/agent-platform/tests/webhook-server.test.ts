@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Client } from '@temporalio/client';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  type WebhookServerDeps,
   createWebhookServer,
   evaluateMentionGuard,
 } from '../src/runtime/webhook-server.js';
@@ -647,6 +648,153 @@ describe('agent-webhook (@octokit/webhooks)', () => {
       } finally {
         await new Promise<void>((resolve) => outageServer.close(() => resolve()));
       }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('disables auto-review on external fork PRs while allowing trusted maintainer mentions, and prevents passive signals from starting new lifecycle workflows', async () => {
+    const signalWithStart = vi.fn().mockResolvedValue(undefined);
+    const start = vi.fn().mockResolvedValue(undefined);
+    const passiveSignal = vi.fn().mockResolvedValue(undefined);
+    const getHandle = vi.fn().mockReturnValue({ signal: passiveSignal });
+
+    const server = createWebhookServer({
+      webhookSecret: 'haechi-secret',
+      bulgasariWebhookSecret: 'bulgasari-secret',
+      controlTaskQueue: 'agent-control',
+      sandboxTaskQueue: 'haechi-sandbox',
+      builderTaskQueue: 'bulgasari-builder',
+      projectOwnerMap: new Map([['isac322/cc-lb', 'isac322']]),
+      temporalClient: {
+        workflow: { signalWithStart, start, getHandle },
+      } as unknown as WebhookServerDeps['temporalClient'],
+      trustedLookup: async (_repo, login) => login === 'isac322' || login === 'trusted-dev',
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+      // 1. External fork PR synchronize must NOT auto-start haechi review
+      const forkSyncBody = JSON.stringify({
+        action: 'synchronize',
+        repository: { full_name: 'isac322/cc-lb' },
+        pull_request: {
+          number: 901,
+          draft: false,
+          state: 'open',
+          base: { sha: 'a'.repeat(40) },
+          head: { sha: 'b'.repeat(40), repo: { full_name: 'contributor/cc-lb' } },
+          user: { login: 'contributor' },
+        },
+      });
+      const forkSyncRes = await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'd-fork-sync',
+          'x-hub-signature-256': signPayload('haechi-secret', forkSyncBody),
+        },
+        body: forkSyncBody,
+      });
+      expect(forkSyncRes.status).toBe(200);
+      expect(signalWithStart).not.toHaveBeenCalled();
+
+      // 2. Untrusted fork PR author mentioning @haechibot is rejected
+      const untrustedForkMention = JSON.stringify({
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb' },
+        pull_request: {
+          number: 901,
+          state: 'open',
+          draft: false,
+          user: { login: 'contributor' },
+          base: { sha: 'a'.repeat(40) },
+          head: { sha: 'b'.repeat(40), repo: { full_name: 'contributor/cc-lb' } },
+        },
+        comment: { id: 101, user: { login: 'contributor' }, body: '@haechibot please review' },
+      });
+      await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request_review_comment',
+          'x-github-delivery': 'd-fork-untrusted',
+          'x-hub-signature-256': signPayload('haechi-secret', untrustedForkMention),
+        },
+        body: untrustedForkMention,
+      });
+      expect(signalWithStart).not.toHaveBeenCalled();
+
+      // 3. Owner/trusted mention on external fork PR triggers haechi review
+      const trustedForkMention = JSON.stringify({
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb' },
+        pull_request: {
+          number: 901,
+          state: 'open',
+          draft: false,
+          user: { login: 'contributor' },
+          base: { sha: 'a'.repeat(40) },
+          head: { sha: 'b'.repeat(40), repo: { full_name: 'contributor/cc-lb' } },
+        },
+        comment: { id: 102, user: { login: 'isac322' }, body: '@haechibot please review' },
+      });
+      await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request_review_comment',
+          'x-github-delivery': 'd-fork-owner',
+          'x-hub-signature-256': signPayload('haechi-secret', trustedForkMention),
+        },
+        body: trustedForkMention,
+      });
+      expect(signalWithStart).toHaveBeenCalledTimes(1);
+
+      // 4. Bulgasari passive pull_request.closed uses getHandle().signal (never signalWithStart)
+      const bulgClosedBody = JSON.stringify({
+        action: 'closed',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'isac322', type: 'User' },
+        pull_request: {
+          number: 902,
+          state: 'closed',
+          draft: false,
+          user: { login: 'bulgasaribot[bot]' },
+          head: { ref: 'bulgasaribot/issue-77', sha: 'c'.repeat(40), repo: { full_name: 'isac322/cc-lb' } },
+        },
+      });
+      const bulgClosedRes = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'd-bulg-closed',
+          'x-hub-signature-256': signPayload('bulgasari-secret', bulgClosedBody),
+        },
+        body: bulgClosedBody,
+      });
+      expect(bulgClosedRes.status).toBe(202);
+      expect(signalWithStart).toHaveBeenCalledTimes(1);
+      expect(getHandle).toHaveBeenCalledWith('issue-lifecycle:isac322/cc-lb#77');
+      expect(passiveSignal).toHaveBeenCalled();
+
+      // 5. Malformed X-GitHub-Delivery header is rejected with 400
+      const badDeliveryRes = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'bad/delivery?id',
+          'x-hub-signature-256': signPayload('bulgasari-secret', bulgClosedBody),
+        },
+        body: bulgClosedBody,
+      });
+      expect(badDeliveryRes.status).toBe(400);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

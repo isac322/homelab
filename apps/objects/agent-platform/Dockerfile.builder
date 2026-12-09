@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Full issue-execution builder runtime for bulgasaribot-worker (agent-builder namespace).
 # Build context: apps/objects (linux/arm64).
-FROM node:24-bookworm-slim AS ts-builder
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS ts-builder
 
 RUN corepack enable && corepack prepare pnpm@12.9.0 --activate
 
@@ -18,7 +18,7 @@ RUN pnpm build && pnpm prune --prod
 
 FROM docker:29.10.0-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker-cli
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
 
 ARG GH_VERSION=2.105.0
 ARG GH_SHA256=b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02

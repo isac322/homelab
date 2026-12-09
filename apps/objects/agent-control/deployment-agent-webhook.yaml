@@ -58,6 +58,12 @@ spec:
               value: /run/agent-platform/bulgasari-webhook/secret
             - name: BULGASARI_GITHUB_READ_TOKEN_FILE
               value: /run/agent-platform/bulgasari-github-read/token
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz
@@ -73,7 +79,7 @@ spec:
           resources:
             requests:
               cpu: 20m
-              memory: 64Mi
+              memory: 96Mi
             limits:
               # Tier 3 rule: never set limits.cpu.
               memory: 192Mi

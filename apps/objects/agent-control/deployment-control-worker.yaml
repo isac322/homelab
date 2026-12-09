@@ -73,6 +73,12 @@ spec:
               value: /run/agent-platform/bulgasari-github-write/token
             - name: CONTROL_MIRRORS_DIR
               value: /tmp/control-mirrors
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz

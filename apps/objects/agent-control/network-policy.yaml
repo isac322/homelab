@@ -356,6 +356,11 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
             app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: server
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: agent-control
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: maintenance
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: agent-control
             cnpg.io/cluster: cnpg-temporal

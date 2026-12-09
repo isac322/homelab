@@ -9,6 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
     "build": "tsc",
     "build:bundle": "tsx scripts/build-workflow-bundle.ts",
     "test": "vitest run"

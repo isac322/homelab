@@ -8,6 +8,8 @@ version:
 nameOverride: temporal
 
 cluster:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   instances: 1
   resources:
     requests:
