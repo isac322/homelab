@@ -21,6 +21,11 @@ export interface RepairStreaksState {
   backoff: Partial<Record<RepairCause, number>>;
   coolUntilMs: number | null;
   attemptsMs: number[];
+  /**
+   * Latched circuit-breaker state (`'backoff'` or `'window'`).
+   * `'window'` intentionally remains latched even after 24h elapses and clears only when
+   * the PR becomes `merge_ready` or a maintainer triggers a trusted manual repair mention.
+   */
   stopped: 'backoff' | 'window' | null;
   attemptedFingerprint?: string | null;
 }
@@ -77,10 +82,6 @@ export interface ManualPrSignal {
   path: string | null;
   line: number | null;
   reviewState: string | null;
-  mergeRequested: boolean;
-  pureMerge: boolean;
-  cancelMerge: boolean;
-  pureCancelMerge?: boolean;
 }
 
 const MANAGED_BRANCH_RE = /^bulgasaribot\/issue-([0-9]+)$/;
@@ -102,7 +103,8 @@ export function hasActionableFindings(findings: PrFindingsSnapshot): boolean {
     findings.behind ||
     findings.conflicts ||
     findings.failedChecks.length > 0 ||
-    findings.changeRequests.length > 0
+    findings.changeRequests.length > 0 ||
+    findings.reviewThreads.length > 0
   );
 }
 
@@ -110,7 +112,9 @@ export function extractRepairCauses(findings: PrFindingsSnapshot): RepairCause[]
   const causes: RepairCause[] = [];
   if (findings.behind || findings.conflicts) causes.push('base');
   if (findings.failedChecks.length > 0) causes.push('checks');
-  if (findings.changeRequests.length > 0) causes.push('review');
+  if (findings.changeRequests.length > 0 || findings.reviewThreads.length > 0) {
+    causes.push('review');
+  }
   return causes;
 }
 

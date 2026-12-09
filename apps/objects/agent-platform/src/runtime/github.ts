@@ -1,5 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +16,15 @@ import {
   type OpenBlockingThreadRef,
 } from '../context-pack/r2-policy.js';
 import { isDocOrLockfilePath } from '../context-pack/review-tier.js';
+import { runHardenedGit } from '../gateway/git-exec.js';
+import {
+  GITHUB_API_BASE,
+  executeGraphql,
+  fetchPaginatedJson,
+  githubHeaders,
+  isBotAccountLogin,
+  sameLogin,
+} from '../gateway/github-http.js';
 import type {
   PrReviewThreadSummary,
   ReviewThreadCommentSummary,
@@ -25,8 +33,6 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-const GITHUB_API_BASE = 'https://api.github.com';
-const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
 const MAX_DIFF_SCAN_BYTES = 512 * 1024;
 const MAX_PATCH_ID_COMMITS = 100;
 const MAX_COMMENT_BODY_CHARS = 2_000;
@@ -43,84 +49,6 @@ export async function readTokenFromFile(tokenFile?: string): Promise<string> {
     throw new Error(`GitHub token file "${resolvedPath}" is empty`);
   }
   return trimmed;
-}
-
-function isReviewBotLogin(login: string, botLogin = 'haechibot[bot]'): boolean {
-  const botLower = botLogin.toLowerCase();
-  const botShort = botLower.replace(/\[bot\]$/, '');
-  const lower = login.toLowerCase();
-  return lower === botLower || lower === botShort;
-}
-
-function githubHeaders(token: string, accept = 'application/vnd.github+json'): Record<string, string> {
-  return {
-    Authorization: `Bearer ${token}`,
-    Accept: accept,
-    'User-Agent': 'homelab-agent-platform/1.0',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-}
-
-function parseNextLinkHeader(linkHeader: string | null): string | null {
-  if (!linkHeader) return null;
-  for (const part of linkHeader.split(',')) {
-    const match = part.match(/<([^>]+)>;\s*rel="next"/);
-    if (match?.[1]) {
-      return match[1];
-    }
-  }
-  return null;
-}
-
-async function fetchPaginatedJson<T>(initialUrl: string, token: string, errorLabel: string): Promise<T[]> {
-  const results: T[] = [];
-  let nextUrl: string | null = initialUrl;
-  let pages = 0;
-
-  while (nextUrl && pages < 50) {
-    pages += 1;
-    const res = await fetch(nextUrl, { headers: githubHeaders(token) });
-    if (!res.ok) {
-      throw new Error(`GitHub ${errorLabel} HTTP ${res.status}`);
-    }
-    const items = (await res.json()) as T[];
-    results.push(...items);
-    nextUrl = parseNextLinkHeader(res.headers.get('link'));
-  }
-
-  return results;
-}
-
-async function executeGraphql<T>(
-  query: string,
-  variables: Record<string, unknown>,
-  token: string,
-  operationName: string,
-): Promise<T> {
-  const res = await fetch(GITHUB_GRAPHQL_URL, {
-    method: 'POST',
-    headers: {
-      ...githubHeaders(token),
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`GitHub GraphQL ${operationName} HTTP ${res.status}: ${errText.slice(0, 400)}`);
-  }
-  const payload = (await res.json()) as {
-    data?: T;
-    errors?: Array<{ message?: string; type?: string }>;
-  };
-  if (payload.errors && payload.errors.length > 0) {
-    const msg = payload.errors.map((e) => e.message ?? 'unknown error').join('; ');
-    throw new Error(`GitHub GraphQL ${operationName} error: ${msg}`);
-  }
-  if (!payload.data) {
-    throw new Error(`GitHub GraphQL ${operationName} returned empty data`);
-  }
-  return payload.data;
 }
 
 export interface PullRequestSummary {
@@ -236,7 +164,7 @@ export async function isMaintainerLogin(
 ): Promise<boolean> {
   if (!login) return false;
   if (isBotLogin(login)) return false;
-  if (login === projectOwner) return true;
+  if (sameLogin(login, projectOwner)) return true;
 
   const cacheKey = `${repo}:${login.toLowerCase()}`;
   const now = Date.now();
@@ -502,7 +430,8 @@ export async function fetchPullRequestReviewContext(params: {
   botLogin?: string;
   token: string;
 }): Promise<PullRequestReviewContext> {
-  const isThisReviewBot = (login: string): boolean => isReviewBotLogin(login, params.botLogin);
+  const isThisReviewBot = (login: string): boolean =>
+    isBotAccountLogin(login, params.botLogin ?? 'haechibot[bot]');
   const isNonHuman = (login: string): boolean => isThisReviewBot(login) || isBotLogin(login);
 
   const [{ threads: rawThreads }, issueComments, reviews] = await Promise.all([
@@ -664,7 +593,9 @@ export async function fetchPullRequestReviewContext(params: {
         waivedSet.add(fp);
       }
     }
-    if (role !== 'bot' && lastBotTime && ic.created_at && ic.created_at > lastBotTime) {
+    const lastBotMs = lastBotTime ? Date.parse(lastBotTime) : Number.NaN;
+    const commentMs = ic.created_at ? Date.parse(ic.created_at) : Number.NaN;
+    if (role !== 'bot' && Number.isFinite(lastBotMs) && Number.isFinite(commentMs) && commentMs > lastBotMs) {
       unansweredHumanComments += 1;
     }
     recentIssueComments.push({
@@ -868,7 +799,7 @@ async function reconcileThreadActions(params: {
       continue;
     }
     const rootAuthor = existing.comments[0]?.author;
-    if (!rootAuthor || !isReviewBotLogin(rootAuthor, params.botLogin)) {
+    if (!rootAuthor || !isBotAccountLogin(rootAuthor, params.botLogin ?? 'haechibot[bot]')) {
       continue;
     }
 
@@ -954,6 +885,7 @@ export async function submitPullRequestReview(
       threadActions: input.threadActions ?? [],
       idempotencyKey: input.idempotencyKey,
       token: input.token,
+      botLogin,
     });
 
     return {
@@ -1084,112 +1016,46 @@ export async function submitPullRequestReview(
   };
 }
 
-const repoMutexes = new Map<string, Promise<void>>();
-const activeWorktreeSlots = new Map<string, Set<number>>();
-
-function sanitizeRepoSlug(repo: string): string {
-  return repo.replace(/[^A-Za-z0-9_.-]+/g, '__');
-}
-
-function mirrorPathForRepo(workspaceBaseDir: string, repo: string): string {
-  return path.join(workspaceBaseDir, 'mirrors', `${sanitizeRepoSlug(repo)}.git`);
-}
-
-function worktreeSlotPath(workspaceBaseDir: string, repo: string, slotIdx: number): string {
-  return path.join(workspaceBaseDir, 'worktrees', sanitizeRepoSlug(repo), `slot-${slotIdx}`);
-}
-
-async function withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
-  const prev = repoMutexes.get(repo) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
+async function hasCommitObject(gitDir: string, sha: string, signal?: AbortSignal): Promise<boolean> {
+  const res = await runHardenedGit({
+    args: ['--git-dir', gitDir, 'cat-file', '-e', `${sha}^{commit}`],
+    signal,
   });
-  const tail = prev.then(() => gate, () => gate);
-  repoMutexes.set(repo, tail);
-
-  await prev.catch(() => undefined);
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (repoMutexes.get(repo) === tail) {
-      repoMutexes.delete(repo);
-    }
-  }
+  return res.code === 0;
 }
 
-async function withGitAskpass<T>(
-  workspaceBaseDir: string,
-  token: string,
-  fn: (gitEnv: NodeJS.ProcessEnv) => Promise<T>,
-): Promise<T> {
-  await fs.mkdir(workspaceBaseDir, { recursive: true });
-  const askpassPath = path.join(workspaceBaseDir, `.askpass-${crypto.randomUUID().slice(0, 8)}.sh`);
-  await fs.writeFile(
-    askpassPath,
-    '#!/bin/sh\ncase "$1" in\n*Username*) printf "x-access-token\\n" ;;\n*) printf "%s\\n" "$GH_ASKPASS_TOKEN" ;;\nesac\n',
-    { mode: 0o700 },
-  );
-  const gitEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_ASKPASS: askpassPath,
-    GH_ASKPASS_TOKEN: token,
-  };
-  try {
-    return await fn(gitEnv);
-  } finally {
-    await fs.rm(askpassPath, { force: true }).catch(() => undefined);
-  }
-}
-
-async function hasCommitObject(gitDir: string, sha: string): Promise<boolean> {
-  try {
-    await execFileAsync('git', ['--git-dir', gitDir, 'cat-file', '-e', `${sha}^{commit}`]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function isAncestorCommit(gitDir: string, ancestorSha: string, descendantSha: string): Promise<boolean> {
-  try {
-    await execFileAsync('git', ['--git-dir', gitDir, 'merge-base', '--is-ancestor', ancestorSha, descendantSha]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function computePatchId(gitDir: string, sha: string): Promise<string | null> {
-  const { stdout: diffOut } = await execFileAsync(
-    'git',
-    ['--git-dir', gitDir, 'show', '--format=', sha],
-    { maxBuffer: 4 * 1024 * 1024 },
-  );
-  if (!diffOut.trim()) return null;
-
-  return new Promise((resolve) => {
-    const child = spawn('git', ['patch-id', '--stable'], {
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-    let out = '';
-    child.stdout.on('data', (chunk: Buffer) => {
-      out += chunk.toString('utf8');
-    });
-    child.on('error', () => resolve(null));
-    child.on('close', (code) => {
-      if (code !== 0) {
-        resolve(null);
-        return;
-      }
-      const patchId = out.trim().split(/\s+/)[0];
-      resolve(patchId || null);
-    });
-    child.stdin.write(diffOut);
-    child.stdin.end();
+async function isAncestorCommit(
+  gitDir: string,
+  ancestorSha: string,
+  descendantSha: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const res = await runHardenedGit({
+    args: ['--git-dir', gitDir, 'merge-base', '--is-ancestor', ancestorSha, descendantSha],
+    signal,
   });
+  return res.code === 0;
+}
+
+async function computePatchId(
+  gitDir: string,
+  sha: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const showRes = await runHardenedGit({
+    args: ['--git-dir', gitDir, 'show', '--format=', sha],
+    signal,
+  });
+  if (showRes.code !== 0 || !showRes.stdout.trim()) return null;
+
+  const patchRes = await runHardenedGit({
+    args: ['patch-id', '--stable'],
+    stdinText: showRes.stdout,
+    signal,
+  });
+  if (patchRes.code !== 0) return null;
+  const patchId = patchRes.stdout.trim().split(/\s+/)[0];
+  return patchId || null;
 }
 
 /**
@@ -1266,33 +1132,32 @@ export interface InspectedPrMirror {
 }
 
 async function computeDiffStats(
-  mirrorDir: string,
+  gitDir: string,
   fromRef: string,
   toRef: string,
+  signal?: AbortSignal,
 ): Promise<{
   changedFiles: string[];
   additions: number;
   deletions: number;
   diffText: string;
 }> {
-  const { stdout: namesRaw } = await execFileAsync(
-    'git',
-    ['--git-dir', mirrorDir, 'diff', '--name-only', `${fromRef}..${toRef}`],
-    { maxBuffer: 2 * 1024 * 1024 },
-  );
-  const changedFiles = namesRaw
+  const namesRes = await runHardenedGit({
+    args: ['--git-dir', gitDir, 'diff', '--name-only', `${fromRef}..${toRef}`],
+    signal,
+  });
+  const changedFiles = (namesRes.code === 0 ? namesRes.stdout : '')
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const { stdout: numstatRaw } = await execFileAsync(
-    'git',
-    ['--git-dir', mirrorDir, 'diff', '--numstat', `${fromRef}..${toRef}`],
-    { maxBuffer: 2 * 1024 * 1024 },
-  );
+  const numstatRes = await runHardenedGit({
+    args: ['--git-dir', gitDir, 'diff', '--numstat', `${fromRef}..${toRef}`],
+    signal,
+  });
   let additions = 0;
   let deletions = 0;
-  for (const line of numstatRaw.split('\n')) {
+  for (const line of (numstatRes.code === 0 ? numstatRes.stdout : '').split('\n')) {
     if (!line) continue;
     const [addStr, delStr, ...fileParts] = line.split('\t');
     const filePath = fileParts.join('\t');
@@ -1306,20 +1171,21 @@ async function computeDiffStats(
   const codeFiles = changedFiles.filter((f) => !isDocOrLockfilePath(f));
   let unifiedZeroDiff = '';
   if (codeFiles.length > 0) {
-    const { stdout: rawDiff } = await execFileAsync(
-      'git',
-      [
+    const rawDiffRes = await runHardenedGit({
+      args: [
         '--git-dir',
-        mirrorDir,
+        gitDir,
         'diff',
         '--unified=0',
         `${fromRef}..${toRef}`,
         '--',
         ...codeFiles.slice(0, 100),
       ],
-      { maxBuffer: 4 * 1024 * 1024 },
-    ).catch(() => ({ stdout: '' }));
-    unifiedZeroDiff = rawDiff;
+      signal,
+    }).catch(() => ({ code: 1, stdout: '', stderr: '' }));
+    if (rawDiffRes.code === 0) {
+      unifiedZeroDiff = rawDiffRes.stdout;
+    }
   }
 
   return {
@@ -1330,9 +1196,8 @@ async function computeDiffStats(
   };
 }
 
-async function ensureBareMirrorSynced(options: {
-  baseDir: string;
-  mirrorDir: string;
+async function fetchPrCommitsIntoGitDir(options: {
+  gitDir: string;
   repo: string;
   token: string;
   prNumber?: number;
@@ -1340,92 +1205,93 @@ async function ensureBareMirrorSynced(options: {
   baseSha?: string;
   headSha: string;
   lastReviewedSha?: string;
+  blobless?: boolean;
+  signal?: AbortSignal;
 }): Promise<void> {
-  await withGitAskpass(options.baseDir, options.token, async (gitEnv) => {
-    const headFile = path.join(options.mirrorDir, 'HEAD');
-    let initialized = false;
-    try {
-      await fs.access(headFile);
-      await execFileAsync('git', ['--git-dir', options.mirrorDir, 'remote', 'get-url', 'origin'], {
-        env: gitEnv,
-      });
-      initialized = true;
-    } catch {
-      initialized = false;
-    }
+  const remoteUrl = `https://github.com/${options.repo}.git`;
+  await runHardenedGit({
+    args: ['--git-dir', options.gitDir, 'remote', 'add', 'origin', remoteUrl],
+    signal: options.signal,
+  });
 
-    if (!initialized) {
-      await fs.rm(options.mirrorDir, { recursive: true, force: true });
-      await fs.mkdir(options.mirrorDir, { recursive: true });
-      await execFileAsync('git', ['init', '--bare', '-q', options.mirrorDir], { env: gitEnv });
-      await execFileAsync(
-        'git',
-        ['--git-dir', options.mirrorDir, 'remote', 'add', 'origin', `https://github.com/${options.repo}.git`],
-        { env: gitEnv },
-      );
-    }
+  const filterArgs = options.blobless ? ['--filter=blob:none'] : [];
+  const refspecs: string[] = [];
+  if (options.baseRef) {
+    refspecs.push(`+refs/heads/${options.baseRef}:refs/remotes/origin/${options.baseRef}`);
+  }
+  if (options.prNumber !== undefined) {
+    refspecs.push(`+refs/pull/${options.prNumber}/head:refs/remotes/origin/pr-${options.prNumber}`);
+  }
 
-    const refspecs: string[] = [];
-    if (options.baseRef) {
-      refspecs.push(`+refs/heads/${options.baseRef}:refs/remotes/origin/${options.baseRef}`);
-    }
-    if (options.prNumber !== undefined) {
-      refspecs.push(`+refs/pull/${options.prNumber}/head:refs/remotes/origin/pr-${options.prNumber}`);
-    }
-
-    if (refspecs.length > 0) {
-      await execFileAsync(
-        'git',
-        ['--git-dir', options.mirrorDir, 'fetch', '-q', '--prune', 'origin', ...refspecs],
-        { env: gitEnv },
-      ).catch(async () => {
-        const shas = [options.baseSha, options.headSha].filter((s): s is string => Boolean(s));
-        if (shas.length > 0) {
-          await execFileAsync(
-            'git',
-            ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', ...shas],
-            { env: gitEnv },
-          );
-        }
-      });
-    } else {
+  if (refspecs.length > 0) {
+    const res = await runHardenedGit({
+      args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', ...refspecs],
+      token: options.token,
+      timeoutMs: 180_000,
+      signal: options.signal,
+    });
+    if (res.code !== 0) {
       const shas = [options.baseSha, options.headSha].filter((s): s is string => Boolean(s));
       if (shas.length > 0) {
-        await execFileAsync(
-          'git',
-          ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', ...shas],
-          { env: gitEnv },
-        );
+        const fallback = await runHardenedGit({
+          args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', ...shas],
+          token: options.token,
+          timeoutMs: 180_000,
+          signal: options.signal,
+        });
+        if (fallback.code !== 0) {
+          throw new Error(`git fetch ${options.repo} failed: ${fallback.stderr || res.stderr}`);
+        }
+      } else {
+        throw new Error(`git fetch ${options.repo} failed: ${res.stderr}`);
       }
     }
+  } else {
+    const shas = [options.baseSha, options.headSha].filter((s): s is string => Boolean(s));
+    if (shas.length > 0) {
+      const res = await runHardenedGit({
+        args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', ...shas],
+        token: options.token,
+        timeoutMs: 180_000,
+        signal: options.signal,
+      });
+      if (res.code !== 0) {
+        throw new Error(`git fetch ${options.repo} failed: ${res.stderr}`);
+      }
+    }
+  }
 
-    if (options.baseSha && !(await hasCommitObject(options.mirrorDir, options.baseSha))) {
-      await execFileAsync(
-        'git',
-        ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', options.baseSha],
-        { env: gitEnv },
-      );
-    }
-    if (!(await hasCommitObject(options.mirrorDir, options.headSha))) {
-      await execFileAsync(
-        'git',
-        ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', options.headSha],
-        { env: gitEnv },
-      );
-    }
-    if (options.lastReviewedSha && !(await hasCommitObject(options.mirrorDir, options.lastReviewedSha))) {
-      await execFileAsync(
-        'git',
-        ['--git-dir', options.mirrorDir, 'fetch', '-q', 'origin', options.lastReviewedSha],
-        { env: gitEnv },
-      ).catch(() => undefined);
-    }
-  });
+  if (options.baseSha && !(await hasCommitObject(options.gitDir, options.baseSha, options.signal))) {
+    const r = await runHardenedGit({
+      args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', options.baseSha],
+      token: options.token,
+      signal: options.signal,
+    });
+    if (r.code !== 0) throw new Error(`git fetch baseSha failed: ${r.stderr}`);
+  }
+  if (!(await hasCommitObject(options.gitDir, options.headSha, options.signal))) {
+    const r = await runHardenedGit({
+      args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', options.headSha],
+      token: options.token,
+      signal: options.signal,
+    });
+    if (r.code !== 0) throw new Error(`git fetch headSha failed: ${r.stderr}`);
+  }
+  if (
+    options.lastReviewedSha &&
+    !(await hasCommitObject(options.gitDir, options.lastReviewedSha, options.signal))
+  ) {
+    await runHardenedGit({
+      args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', options.lastReviewedSha],
+      token: options.token,
+      signal: options.signal,
+    }).catch(() => undefined);
+  }
 }
 
 /**
- * Maintains an incremental bare mirror per repository and computes merge-base,
- * patch-ids, code-only diff metrics, and PR-unique incremental line ranges.
+ * Inspects PR merge-base, patch-ids, diff metrics, and incremental ranges inside an isolated
+ * ephemeral bare directory deleted immediately in `finally` (zero persistent shared mirrors).
  */
 export async function ensureRepoMirrorAndInspect(options: {
   repo: string;
@@ -1436,14 +1302,23 @@ export async function ensureRepoMirrorAndInspect(options: {
   lastReviewedSha?: string;
   token: string;
   workspaceBaseDir?: string;
+  signal?: AbortSignal;
 }): Promise<InspectedPrMirror> {
   const baseDir = options.workspaceBaseDir ?? process.env.AGENT_WORKSPACE_DIR ?? os.tmpdir();
-  const mirrorDir = mirrorPathForRepo(baseDir, options.repo);
+  await fs.mkdir(baseDir, { recursive: true });
+  const gitDir = await fs.mkdtemp(path.join(baseDir, 'pr-preflight-'));
 
-  return withRepoLock(options.repo, async () => {
-    await ensureBareMirrorSynced({
-      baseDir,
-      mirrorDir,
+  try {
+    const initRes = await runHardenedGit({
+      args: ['init', '--bare', '-q', gitDir],
+      signal: options.signal,
+    });
+    if (initRes.code !== 0) {
+      throw new Error(`git init --bare failed: ${initRes.stderr}`);
+    }
+
+    await fetchPrCommitsIntoGitDir({
+      gitDir,
       repo: options.repo,
       token: options.token,
       prNumber: options.prNumber,
@@ -1451,54 +1326,52 @@ export async function ensureRepoMirrorAndInspect(options: {
       baseSha: options.baseSha,
       headSha: options.headSha,
       lastReviewedSha: options.lastReviewedSha,
+      blobless: true,
+      signal: options.signal,
     });
 
     let mergeBase = options.baseSha;
-    try {
-      const { stdout } = await execFileAsync('git', [
-        '--git-dir',
-        mirrorDir,
-        'merge-base',
-        options.baseSha,
-        options.headSha,
-      ]);
-      const trimmed = stdout.trim();
-      if (trimmed) mergeBase = trimmed;
-    } catch {
-      mergeBase = options.baseSha;
+    const mbRes = await runHardenedGit({
+      args: ['--git-dir', gitDir, 'merge-base', options.baseSha, options.headSha],
+      signal: options.signal,
+    }).catch(() => ({ code: 1, stdout: '', stderr: '' }));
+    if (mbRes.code === 0 && mbRes.stdout.trim()) {
+      mergeBase = mbRes.stdout.trim();
     }
 
     const patchIds: string[] = [];
     let patchIdsComplete = false;
     try {
-      const { stdout: revsRaw } = await execFileAsync('git', [
-        '--git-dir',
-        mirrorDir,
-        'rev-list',
-        '--max-count',
-        String(MAX_PATCH_ID_COMMITS + 1),
-        `${mergeBase}..${options.headSha}`,
-      ]);
-      const commits = revsRaw
+      const revsRes = await runHardenedGit({
+        args: [
+          '--git-dir',
+          gitDir,
+          'rev-list',
+          '--max-count',
+          String(MAX_PATCH_ID_COMMITS + 1),
+          `${mergeBase}..${options.headSha}`,
+        ],
+        signal: options.signal,
+      });
+      if (revsRes.code !== 0) {
+        throw new Error(revsRes.stderr);
+      }
+      const commits = revsRes.stdout
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
       if (commits.length <= MAX_PATCH_ID_COMMITS) {
         let allResolved = true;
         for (const sha of commits) {
-          const pid = await computePatchId(mirrorDir, sha);
+          const pid = await computePatchId(gitDir, sha, options.signal);
           if (pid) {
             patchIds.push(pid);
           } else {
-            // Empty commit (e.g. commit message edit or empty merge) still walks cleanly.
-            const { stdout: diffStat } = await execFileAsync('git', [
-              '--git-dir',
-              mirrorDir,
-              'show',
-              '--format=',
-              sha,
-            ]);
-            if (diffStat.trim()) {
+            const diffStatRes = await runHardenedGit({
+              args: ['--git-dir', gitDir, 'show', '--format=', sha],
+              signal: options.signal,
+            });
+            if (diffStatRes.stdout.trim()) {
               allResolved = false;
             }
           }
@@ -1509,7 +1382,7 @@ export async function ensureRepoMirrorAndInspect(options: {
       patchIdsComplete = false;
     }
 
-    const fullStats = await computeDiffStats(mirrorDir, mergeBase, options.headSha);
+    const fullStats = await computeDiffStats(gitDir, mergeBase, options.headSha, options.signal);
 
     let incrementalChangedFiles = fullStats.changedFiles;
     let incrementalAdditions = fullStats.additions;
@@ -1522,38 +1395,39 @@ export async function ensureRepoMirrorAndInspect(options: {
       leftLinesByFile: {},
     };
 
-    if (options.lastReviewedSha && (await hasCommitObject(mirrorDir, options.lastReviewedSha))) {
-      const isAncestor = await isAncestorCommit(mirrorDir, options.lastReviewedSha, options.headSha);
+    if (options.lastReviewedSha && (await hasCommitObject(gitDir, options.lastReviewedSha, options.signal))) {
+      const isAncestor = await isAncestorCommit(gitDir, options.lastReviewedSha, options.headSha, options.signal);
       if (isAncestor) {
         let prevMergeBase = options.baseSha;
-        try {
-          const { stdout } = await execFileAsync('git', [
-            '--git-dir',
-            mirrorDir,
-            'merge-base',
-            options.baseSha,
-            options.lastReviewedSha,
-          ]);
-          if (stdout.trim()) prevMergeBase = stdout.trim();
-        } catch {
-          prevMergeBase = options.baseSha;
+        const prevMbRes = await runHardenedGit({
+          args: ['--git-dir', gitDir, 'merge-base', options.baseSha, options.lastReviewedSha],
+          signal: options.signal,
+        }).catch(() => ({ code: 1, stdout: '', stderr: '' }));
+        if (prevMbRes.code === 0 && prevMbRes.stdout.trim()) {
+          prevMergeBase = prevMbRes.stdout.trim();
         }
 
-        // Only compute incremental range cleanly when base merge did not pollute lastReviewedSha..headSha.
         if (prevMergeBase === mergeBase) {
-          const incStats = await computeDiffStats(mirrorDir, options.lastReviewedSha, options.headSha);
+          const incStats = await computeDiffStats(
+            gitDir,
+            options.lastReviewedSha,
+            options.headSha,
+            options.signal,
+          );
           try {
-            const parsedAllDiff = await execFileAsync(
-              'git',
-              [
+            const parsedAllDiff = await runHardenedGit({
+              args: [
                 '--git-dir',
-                mirrorDir,
+                gitDir,
                 'diff',
                 '--unified=0',
                 `${options.lastReviewedSha}..${options.headSha}`,
               ],
-              { maxBuffer: 32 * 1024 * 1024 },
-            );
+              signal: options.signal,
+            });
+            if (parsedAllDiff.code !== 0) {
+              throw new Error(parsedAllDiff.stderr);
+            }
             const ranges = parseUnifiedZeroDiffRanges(parsedAllDiff.stdout);
 
             incrementalChangedFiles = incStats.changedFiles;
@@ -1594,7 +1468,9 @@ export async function ensureRepoMirrorAndInspect(options: {
       incrementalDiffText,
       incrementalScope,
     };
-  });
+  } finally {
+    await fs.rm(gitDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 export interface AcquiredWorktreeSlot {
@@ -1603,43 +1479,32 @@ export interface AcquiredWorktreeSlot {
   release(): Promise<void>;
 }
 
-async function syncCodegraphInSlot(slotDir: string): Promise<boolean> {
+async function syncCodegraphInSlot(slotDir: string, signal?: AbortSignal): Promise<boolean> {
+  const cgEnv: Record<string, string> = {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    HOME: process.env.HOME ?? '/tmp',
+    TMPDIR: process.env.TMPDIR ?? '/tmp',
+    LANG: 'C.UTF-8',
+    CODEGRAPH_NO_DOWNLOAD: '1',
+  };
   try {
-    await execFileAsync('codegraph', ['unlock', slotDir]).catch(() => undefined);
-    const cgDir = path.join(slotDir, '.codegraph');
-    let hasIndex = false;
-    try {
-      await fs.access(cgDir);
-      hasIndex = true;
-    } catch {
-      hasIndex = false;
-    }
-
-    if (hasIndex) {
-      try {
-        await execFileAsync('codegraph', ['sync', '-q', slotDir], { timeout: 60_000 });
-        return true;
-      } catch (err) {
-        console.warn(
-          `[worktree-slot] codegraph sync failed in ${slotDir}, re-initializing: ${(err as Error).message}`,
-        );
-        await execFileAsync('codegraph', ['uninit', '-f', slotDir]).catch(() => undefined);
-      }
-    }
-
+    await execFileAsync('codegraph', ['unlock', slotDir], { env: cgEnv, signal }).catch(() => undefined);
     await execFileAsync('codegraph', ['init', '--yes', '--local-only', slotDir], {
+      env: cgEnv,
       timeout: 120_000,
+      signal,
     });
     return true;
   } catch (err) {
-    console.warn(`[worktree-slot] codegraph prep skipped for ${slotDir}: ${(err as Error).message}`);
+    console.warn(`[pr-review-workspace] codegraph prep skipped for ${slotDir}: ${(err as Error).message}`);
     return false;
   }
 }
 
 /**
- * Checks out the PR head into a reusable per-repo worktree slot (`slot-0`, `slot-1`, ...),
- * preserving `.codegraph/` across runs so `codegraph sync -q` handles incremental updates/cleanup.
+ * Checks out the PR head into a completely isolated ephemeral directory (`pr-review-*`)
+ * via hardened git and removes the entire directory in `release()`. Zero shared writable
+ * mirrors or worktrees persist across PR reviews.
  */
 export async function acquirePrWorktreeSlot(options: {
   repo: string;
@@ -1650,118 +1515,62 @@ export async function acquirePrWorktreeSlot(options: {
   token?: string;
   workspaceBaseDir?: string;
   enableCodeGraph?: boolean;
+  signal?: AbortSignal;
 }): Promise<AcquiredWorktreeSlot> {
   const baseDir = options.workspaceBaseDir ?? process.env.AGENT_WORKSPACE_DIR ?? os.tmpdir();
-  const mirrorDir = mirrorPathForRepo(baseDir, options.repo);
+  await fs.mkdir(baseDir, { recursive: true });
+  const reviewRoot = await fs.mkdtemp(path.join(baseDir, 'pr-review-'));
+  const repoRoot = path.join(reviewRoot, 'repo');
 
-  let used = activeWorktreeSlots.get(options.repo);
-  if (!used) {
-    used = new Set<number>();
-    activeWorktreeSlots.set(options.repo, used);
-  }
-  let slotIndex = 0;
-  while (used.has(slotIndex)) {
-    slotIndex += 1;
-  }
-  used.add(slotIndex);
-
-  const slotDir = worktreeSlotPath(baseDir, options.repo, slotIndex);
-  const releaseSlotIndex = () => {
-    used!.delete(slotIndex);
+  const release = async (): Promise<void> => {
+    await fs.rm(reviewRoot, { recursive: true, force: true }).catch(() => undefined);
   };
 
   try {
-    await withRepoLock(options.repo, async () => {
-      if (options.token) {
-        let mirrorReady = false;
-        try {
-          await fs.access(path.join(mirrorDir, 'HEAD'));
-          mirrorReady = await hasCommitObject(mirrorDir, options.headSha);
-        } catch {
-          mirrorReady = false;
-        }
-        if (!mirrorReady) {
-          await ensureBareMirrorSynced({
-            baseDir,
-            mirrorDir,
-            repo: options.repo,
-            token: options.token,
-            prNumber: options.prNumber,
-            baseRef: options.baseRef,
-            baseSha: options.baseSha,
-            headSha: options.headSha,
-          });
-        }
-      }
-      await fs.mkdir(path.dirname(slotDir), { recursive: true });
-      await execFileAsync('git', ['--git-dir', mirrorDir, 'worktree', 'prune']).catch(
-        () => undefined,
-      );
+    await fs.mkdir(repoRoot, { recursive: true });
+    const initRes = await runHardenedGit({
+      args: ['init', '-q', repoRoot],
+      signal: options.signal,
+    });
+    if (initRes.code !== 0) {
+      throw new Error(`git init failed: ${initRes.stderr}`);
+    }
 
-      let hasGitMarker = false;
-      try {
-        await fs.access(path.join(slotDir, '.git'));
-        hasGitMarker = true;
-      } catch {
-        hasGitMarker = false;
-      }
+    if (!options.token) {
+      throw new Error('GitHub read token is required to fetch ephemeral PR checkout');
+    }
 
-      if (hasGitMarker) {
-        try {
-          await execFileAsync('git', [
-            '-C',
-            slotDir,
-            'checkout',
-            '-q',
-            '--force',
-            '--detach',
-            options.headSha,
-          ]);
-          await execFileAsync('git', ['-C', slotDir, 'clean', '-fdx', '-e', '.codegraph']);
-        } catch {
-          hasGitMarker = false;
-        }
-      }
-
-      if (!hasGitMarker) {
-        await fs.rm(slotDir, { recursive: true, force: true }).catch(() => undefined);
-        await execFileAsync('git', ['--git-dir', mirrorDir, 'worktree', 'prune']).catch(
-          () => undefined,
-        );
-        await execFileAsync('git', [
-          '--git-dir',
-          mirrorDir,
-          'worktree',
-          'add',
-          '--detach',
-          '--force',
-          slotDir,
-          options.headSha,
-        ]);
-      }
+    await fetchPrCommitsIntoGitDir({
+      gitDir: path.join(repoRoot, '.git'),
+      repo: options.repo,
+      token: options.token,
+      prNumber: options.prNumber,
+      baseRef: options.baseRef,
+      baseSha: options.baseSha,
+      headSha: options.headSha,
+      blobless: false,
+      signal: options.signal,
     });
 
+    const checkoutRes = await runHardenedGit({
+      args: ['-C', repoRoot, 'checkout', '-q', '--force', '--detach', options.headSha],
+      signal: options.signal,
+    });
+    if (checkoutRes.code !== 0) {
+      throw new Error(`git checkout failed: ${checkoutRes.stderr}`);
+    }
+
     const codegraphSynced = options.enableCodeGraph
-      ? await syncCodegraphInSlot(slotDir)
+      ? await syncCodegraphInSlot(repoRoot, options.signal)
       : false;
 
-    const release = async (): Promise<void> => {
-      try {
-        await execFileAsync('git', ['-C', slotDir, 'clean', '-fdx', '-e', '.codegraph']).catch(
-          () => undefined,
-        );
-      } finally {
-        releaseSlotIndex();
-      }
-    };
-
     return {
-      repoRoot: slotDir,
+      repoRoot,
       codegraphSynced,
       release,
     };
   } catch (err) {
-    releaseSlotIndex();
+    await release();
     throw err;
   }
 }

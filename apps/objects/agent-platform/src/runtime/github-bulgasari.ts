@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -21,135 +20,26 @@ import type {
   PrFindingsSnapshot,
   PrReviewThreadSummaryForRepair,
 } from '../bulgasari/workflow-utils.js';
+import { scanAddedBlobsForSecrets } from '../gateway/dlp.js';
+import { runHardenedGit, withRepoLock } from '../gateway/git-exec.js';
+import {
+  GITHUB_API_BASE,
+  GITHUB_GRAPHQL_URL,
+  githubHeaders,
+  isBotAccountLogin,
+  sameLogin,
+} from '../gateway/github-http.js';
 import { isMaintainerLogin, listPullReviewsPaginated } from './github.js';
 
-const GITHUB_API_BASE = 'https://api.github.com';
-const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
 const SHA_RE = /^[0-9a-f]{40}$/i;
 const MANAGED_PUSH_BRANCH_RE = /^bulgasaribot\/issue-[0-9]+$/;
-const PR_HEAD_WAIT_MS = 15_000;
+const PR_HEAD_WAIT_MS = 30_000;
 const PR_HEAD_WAIT_INTERVAL_MS = 2_000;
+const PR_POST_BOUNCE_POLL_MS = 10_000;
 const PENDING_STATUS_STATES = new Set(['PENDING', 'EXPECTED']);
-const SECRET_SCAN_PATTERNS = [
-  /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/,
-  /\b(?:ghp|ghs|gho|ghu|ghr)_[A-Za-z0-9]{20,}\b/,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
-];
 
-// Serialize all bare-mirror & git-push mutations per repo on control-worker.
-const repoLocks = new Map<string, Promise<void>>();
-
-export async function withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
-  const prev = repoLocks.get(repo) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chained = prev.then(() => gate);
-  repoLocks.set(repo, chained);
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (repoLocks.get(repo) === chained) {
-      repoLocks.delete(repo);
-    }
-  }
-}
-
-function githubHeaders(token: string): Record<string, string> {
-  return {
-    Authorization: `Bearer ${token}`,
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'homelab-agent-platform/1.0',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-}
-
-function scrubTokens(text: string, tokens: string[]): string {
-  let out = text;
-  for (const t of tokens) {
-    if (t) {
-      out = out.replaceAll(t, '[REDACTED]');
-      out = out.replaceAll(Buffer.from(`x-access-token:${t}`, 'utf8').toString('base64'), '[REDACTED]');
-    }
-  }
-  return out;
-}
-
-export async function runHardenedGit(params: {
-  args: string[];
-  cwd?: string;
-  token?: string;
-  extraEnv?: Record<string, string>;
-  stdinText?: string;
-  timeoutMs?: number;
-  allowFileProtocol?: boolean;
-}): Promise<{ code: number; stdout: string; stderr: string }> {
-  const args = [
-    '-c',
-    'core.hooksPath=/dev/null',
-    '-c',
-    'core.fsmonitor=false',
-    '-c',
-    'credential.helper=',
-    '-c',
-    params.allowFileProtocol ? 'protocol.file.allow=always' : 'protocol.file.allow=never',
-    '-c',
-    'transfer.fsckObjects=true',
-    '-c',
-    'fetch.fsckObjects=true',
-    ...params.args,
-  ];
-  if (params.token) {
-    const basic = Buffer.from(`x-access-token:${params.token}`, 'utf8').toString('base64');
-    args.unshift('-c', `http.https://github.com/.extraheader=Authorization: Basic ${basic}`);
-  }
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-    HOME: process.env.HOME ?? '/tmp',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_ASKPASS: 'false',
-    LANG: 'C.UTF-8',
-    ...(params.extraEnv ?? {}),
-  };
-
-  return new Promise((resolve, reject) => {
-    const child = spawn('git', args, {
-      cwd: params.cwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const outChunks: Buffer[] = [];
-    const errChunks: Buffer[] = [];
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`git ${params.args[0] ?? ''} timed out after ${params.timeoutMs ?? 120_000}ms`));
-    }, params.timeoutMs ?? 120_000);
-
-    child.stdout.on('data', (c) => outChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-    child.stderr.on('data', (c) => errChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      const secrets = params.token ? [params.token] : [];
-      resolve({
-        code: code ?? 1,
-        stdout: scrubTokens(Buffer.concat(outChunks).toString('utf8'), secrets),
-        stderr: scrubTokens(Buffer.concat(errChunks).toString('utf8'), secrets),
-      });
-    });
-    if (params.stdinText !== undefined) {
-      child.stdin.write(params.stdinText);
-    }
-    child.stdin.end();
-  });
+function controlLockKey(repo: string): string {
+  return `control:${repo}`;
 }
 
 export async function verifyVisualMagicHeader(
@@ -216,7 +106,7 @@ export async function postCommentReaction(params: {
     headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: params.content }),
   });
-  if (!res.ok && res.status !== 200 && res.status !== 201) {
+  if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new Error(`Reaction failed HTTP ${res.status}: ${text.slice(0, 200)}`);
   }
@@ -310,7 +200,9 @@ export async function postIdempotentIssueComment(params: {
   markerKey: string;
   body: string;
   token: string;
+  botLogin?: string;
 }): Promise<{ id: number; htmlUrl: string; created: boolean }> {
+  const botLogin = params.botLogin ?? BULGASARI_BOT_LOGIN;
   const marker = `<!-- issue-agent:${params.markerKey} -->`;
   let url: string | null = `${GITHUB_API_BASE}/repos/${params.repo}/issues/${params.issueNumber}/comments?per_page=100`;
   let pages = 0;
@@ -320,8 +212,18 @@ export async function postIdempotentIssueComment(params: {
     if (!res.ok) {
       throw new Error(`List issue comments HTTP ${res.status}`);
     }
-    const items = (await res.json()) as Array<{ id: number; body?: string; html_url?: string }>;
-    const existing = items.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+    const items = (await res.json()) as Array<{
+      id: number;
+      body?: string;
+      html_url?: string;
+      user?: { login?: string | null } | null;
+    }>;
+    const existing = items.find(
+      (c) =>
+        isBotAccountLogin(c.user?.login, botLogin) &&
+        typeof c.body === 'string' &&
+        c.body.includes(marker),
+    );
     if (existing) {
       return { id: existing.id, htmlUrl: existing.html_url ?? '', created: false };
     }
@@ -411,6 +313,7 @@ async function ensureCleanControlBareMirror(params: {
   token: string;
   defaultBranch: string;
   branchName?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
   const mirrorDir = path.join(params.mirrorsRoot, `${params.repo.replace('/', '__')}.git`);
   await fs.mkdir(path.dirname(mirrorDir), { recursive: true });
@@ -418,7 +321,7 @@ async function ensureCleanControlBareMirror(params: {
     await fs.access(path.join(mirrorDir, 'HEAD'));
   } catch {
     await fs.rm(mirrorDir, { recursive: true, force: true });
-    const initRes = await runHardenedGit({ args: ['init', '--bare', mirrorDir] });
+    const initRes = await runHardenedGit({ args: ['init', '--bare', mirrorDir], signal: params.signal });
     if (initRes.code !== 0) {
       throw new Error(`git init --bare failed: ${initRes.stderr}`);
     }
@@ -433,6 +336,7 @@ async function ensureCleanControlBareMirror(params: {
     args: ['--git-dir', mirrorDir, 'fetch', '--quiet', '--no-tags', '--', url, ...refspecs],
     token: params.token,
     timeoutMs: 180_000,
+    signal: params.signal,
   });
   if (fetchRes.code !== 0) {
     // Retry with only default branch if issue branch doesn't exist remotely yet.
@@ -449,53 +353,13 @@ async function ensureCleanControlBareMirror(params: {
       ],
       token: params.token,
       timeoutMs: 180_000,
+      signal: params.signal,
     });
     if (fallbackFetch.code !== 0) {
       throw new Error(`git fetch ${params.repo} failed: ${fallbackFetch.stderr}`);
     }
   }
   return mirrorDir;
-}
-
-export async function scanAddedBlobsForSecrets(params: {
-  mirrorDir: string;
-  baseSha: string;
-  headSha: string;
-  extraForbiddenPrefixes?: string[];
-}): Promise<void> {
-  const diffRes = await runHardenedGit({
-    args: ['--git-dir', params.mirrorDir, 'diff-tree', '-r', '--no-commit-id', '--raw', params.baseSha, params.headSha],
-  });
-  if (diffRes.code !== 0) {
-    throw new Error(`Secret scan git diff-tree failed: ${diffRes.stderr.trim() || `exit ${diffRes.code}`}`);
-  }
-
-  for (const line of diffRes.stdout.split('\n')) {
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 6) continue;
-    const newBlob = parts[3];
-    const mode = parts[1];
-    if (!newBlob || /^0+$/.test(newBlob) || mode === '160000') continue;
-    const sizeRes = await runHardenedGit({
-      args: ['--git-dir', params.mirrorDir, 'cat-file', '-s', newBlob],
-    });
-    const size = Number.parseInt(sizeRes.stdout.trim(), 10);
-    if (!Number.isFinite(size) || size > 2 * 1024 * 1024) continue;
-    const contentRes = await runHardenedGit({
-      args: ['--git-dir', params.mirrorDir, 'cat-file', '-p', newBlob],
-    });
-    if (contentRes.code !== 0) continue;
-    for (const pat of SECRET_SCAN_PATTERNS) {
-      if (pat.test(contentRes.stdout)) {
-        throw new Error(`Secret pattern detected in outgoing git blob ${newBlob}; refusing push`);
-      }
-    }
-    for (const prefix of params.extraForbiddenPrefixes ?? []) {
-      if (prefix.length >= 12 && contentRes.stdout.includes(prefix)) {
-        throw new Error(`Protected credential substring detected in outgoing git blob ${newBlob}; refusing push`);
-      }
-    }
-  }
 }
 
 const VISUAL_EVIDENCE_SECTION_RE =
@@ -528,7 +392,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
   existingPrNumber?: number;
   mirrorsRoot: string;
   token: string;
-  extraForbiddenSecretValues?: string[];
+  signal?: AbortSignal;
 }): Promise<{ prNumber: number; url: string; headSha: string; created: boolean }> {
   if (!MANAGED_PUSH_BRANCH_RE.test(params.branchName)) {
     throw new Error(`Refusing push to non-managed branch "${params.branchName}"`);
@@ -537,13 +401,36 @@ export async function pushBundleAndUpsertPullRequest(params: {
     throw new Error('Invalid baseSha or expectedHeadSha');
   }
 
-  return withRepoLock(params.repo, async () => {
+  const owner = params.repo.split('/', 1)[0]!;
+  const findOpenPr = async (): Promise<Record<string, unknown> | null> => {
+    if (params.existingPrNumber) {
+      const res = await fetch(
+        `${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.existingPrNumber}`,
+        { headers: githubHeaders(params.token), signal: params.signal },
+      );
+      if (res.ok) {
+        const obj = (await res.json()) as Record<string, unknown>;
+        if (obj.state === 'open') return obj;
+      }
+    }
+    const q = new URLSearchParams({ state: 'open', head: `${owner}:${params.branchName}` });
+    const res = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls?${q.toString()}`, {
+      headers: githubHeaders(params.token),
+      signal: params.signal,
+    });
+    if (!res.ok) throw new Error(`List open PRs HTTP ${res.status}`);
+    const arr = (await res.json()) as Array<Record<string, unknown>>;
+    return arr[0] ?? null;
+  };
+
+  return withRepoLock(controlLockKey(params.repo), async () => {
     const mirrorDir = await ensureCleanControlBareMirror({
       repo: params.repo,
       mirrorsRoot: params.mirrorsRoot,
       token: params.token,
       defaultBranch: params.defaultBranch,
       branchName: params.branchName,
+      signal: params.signal,
     });
 
     // Check remote branch head hasn't diverged unexpectedly.
@@ -556,6 +443,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
         params.branchName,
       ],
       token: params.token,
+      signal: params.signal,
     });
     if (remoteRefRes.code !== 0) {
       throw new Error(`git ls-remote failed: ${remoteRefRes.stderr}`);
@@ -569,9 +457,15 @@ export async function pushBundleAndUpsertPullRequest(params: {
       currentRemoteSha !== params.expectedRemoteOldSha &&
       currentRemoteSha !== params.expectedHeadSha
     ) {
-      throw new Error(
-        `superseded: remote branch ${params.branchName} moved from ${params.expectedRemoteOldSha} to ${currentRemoteSha}`,
-      );
+      // If a previous bounce rewind left remote at open PR head.sha, allow forward restore
+      // after unbundling confirms currentRemoteSha is an ancestor of expectedHeadSha.
+      const openPr = await findOpenPr().catch(() => null);
+      const openPrHeadSha = (openPr?.head as { sha?: string } | undefined)?.sha ?? null;
+      if (openPrHeadSha !== currentRemoteSha) {
+        throw new Error(
+          `superseded: remote branch ${params.branchName} moved from ${params.expectedRemoteOldSha} to ${currentRemoteSha}`,
+        );
+      }
     }
     if (!params.expectedRemoteOldSha && currentRemoteSha && currentRemoteSha !== params.expectedHeadSha) {
       throw new Error(
@@ -582,6 +476,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
     if (currentRemoteSha !== params.expectedHeadSha) {
       const verifyRes = await runHardenedGit({
         args: ['--git-dir', mirrorDir, 'bundle', 'verify', params.bundleFilePath],
+        signal: params.signal,
       });
       if (verifyRes.code !== 0) {
         throw new Error(`git bundle verify failed: ${verifyRes.stderr}`);
@@ -596,6 +491,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
           `+refs/heads/${params.branchName}:refs/heads/${params.branchName}`,
         ],
         allowFileProtocol: true,
+        signal: params.signal,
       });
       if (unbundleRes.code !== 0) {
         throw new Error(`git bundle fetch failed: ${unbundleRes.stderr}`);
@@ -603,6 +499,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
 
       const tipRes = await runHardenedGit({
         args: ['--git-dir', mirrorDir, 'rev-parse', '--verify', `refs/heads/${params.branchName}`],
+        signal: params.signal,
       });
       const unbundledTip = tipRes.stdout.trim();
       if (unbundledTip !== params.expectedHeadSha) {
@@ -613,6 +510,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
 
       const defaultTipRes = await runHardenedGit({
         args: ['--git-dir', mirrorDir, 'rev-parse', '--verify', `refs/heads/${params.defaultBranch}`],
+        signal: params.signal,
       });
       const authoritativeDefaultSha = defaultTipRes.stdout.trim();
       if (!SHA_RE.test(authoritativeDefaultSha)) {
@@ -623,6 +521,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
       }
       const mergeBaseRes = await runHardenedGit({
         args: ['--git-dir', mirrorDir, 'merge-base', authoritativeDefaultSha, params.expectedHeadSha],
+        signal: params.signal,
       });
       const authoritativeBaseSha = mergeBaseRes.stdout.trim();
       if (mergeBaseRes.code !== 0 || !SHA_RE.test(authoritativeBaseSha) || authoritativeBaseSha === params.expectedHeadSha) {
@@ -635,12 +534,12 @@ export async function pushBundleAndUpsertPullRequest(params: {
         mirrorDir,
         baseSha: authoritativeBaseSha,
         headSha: params.expectedHeadSha,
-        extraForbiddenPrefixes: params.extraForbiddenSecretValues,
       });
 
       if (currentRemoteSha) {
         const hasRemoteObj = await runHardenedGit({
           args: ['--git-dir', mirrorDir, 'cat-file', '-e', `${currentRemoteSha}^{commit}`],
+          signal: params.signal,
         });
         if (hasRemoteObj.code !== 0) {
           const remoteFetchRes = await runHardenedGit({
@@ -656,6 +555,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
             ],
             token: params.token,
             timeoutMs: 180_000,
+            signal: params.signal,
           });
           if (remoteFetchRes.code !== 0) {
             throw new Error(
@@ -665,6 +565,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
         }
         const ancCheck = await runHardenedGit({
           args: ['--git-dir', mirrorDir, 'merge-base', '--is-ancestor', currentRemoteSha, params.expectedHeadSha],
+          signal: params.signal,
         });
         if (ancCheck.code !== 0) {
           throw new Error(
@@ -693,40 +594,21 @@ export async function pushBundleAndUpsertPullRequest(params: {
         args: pushArgs,
         token: params.token,
         timeoutMs: 180_000,
+        signal: params.signal,
       });
       if (pushRes.code !== 0) {
         throw new Error(`non_fast_forward or push_failed: ${pushRes.stderr || pushRes.stdout}`);
       }
     }
 
-    // Upsert Pull Request + await GitHub PR head propagation (+ stale_sha bounce fallback).
-    const owner = params.repo.split('/', 1)[0]!;
-    const findOpenPr = async (): Promise<Record<string, unknown> | null> => {
-      if (params.existingPrNumber) {
-        const res = await fetch(
-          `${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.existingPrNumber}`,
-          { headers: githubHeaders(params.token) },
-        );
-        if (res.ok) {
-          const obj = (await res.json()) as Record<string, unknown>;
-          if (obj.state === 'open') return obj;
-        }
-      }
-      const q = new URLSearchParams({ state: 'open', head: `${owner}:${params.branchName}` });
-      const res = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls?${q.toString()}`, {
-        headers: githubHeaders(params.token),
-      });
-      if (!res.ok) throw new Error(`List open PRs HTTP ${res.status}`);
-      const arr = (await res.json()) as Array<Record<string, unknown>>;
-      return arr[0] ?? null;
-    };
-
+    // Upsert Pull Request + await GitHub PR head propagation (+ hardened stale_sha bounce fallback).
     let pr = await findOpenPr();
     let created = false;
     if (!pr) {
       const createRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls`, {
         method: 'POST',
         headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
+        signal: params.signal,
         body: JSON.stringify({
           title: params.title.trim().slice(0, 256),
           body: params.body,
@@ -749,29 +631,38 @@ export async function pushBundleAndUpsertPullRequest(params: {
 
     const prNumber = pr.number as number;
     if (!created) {
-      // Wait up to 15s for PR head propagation; if stale, bounce with force-with-lease.
-      const prHeadSha = (pr.head as { sha?: string } | undefined)?.sha ?? '';
-      if (prHeadSha !== params.expectedHeadSha) {
-        const waitUntil = Date.now() + PR_HEAD_WAIT_MS;
-        let synced = false;
-        while (Date.now() < waitUntil) {
-          await new Promise((r) => setTimeout(r, PR_HEAD_WAIT_INTERVAL_MS));
-          const checkRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls/${prNumber}`, {
-            headers: githubHeaders(params.token),
-          });
-          if (checkRes.ok) {
-            const latest = (await checkRes.json()) as Record<string, unknown>;
-            if ((latest.head as { sha?: string } | undefined)?.sha === params.expectedHeadSha) {
-              pr = latest;
-              synced = true;
-              break;
+      let latestPrHeadSha = (pr.head as { sha?: string } | undefined)?.sha ?? '';
+      if (latestPrHeadSha !== params.expectedHeadSha) {
+        const pollPrHead = async (durationMs: number): Promise<boolean> => {
+          const waitUntil = Date.now() + durationMs;
+          while (Date.now() < waitUntil) {
+            if (params.signal?.aborted) {
+              throw new Error('Aborted while awaiting PR head sync');
+            }
+            await new Promise((r) => setTimeout(r, PR_HEAD_WAIT_INTERVAL_MS));
+            const checkRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls/${prNumber}`, {
+              headers: githubHeaders(params.token),
+              signal: params.signal,
+            });
+            if (checkRes.ok) {
+              const latest = (await checkRes.json()) as Record<string, unknown>;
+              const sha = (latest.head as { sha?: string } | undefined)?.sha ?? '';
+              if (sha) latestPrHeadSha = sha;
+              if (sha === params.expectedHeadSha) {
+                pr = latest;
+                return true;
+              }
             }
           }
-        }
-        if (!synced && prHeadSha && SHA_RE.test(prHeadSha)) {
-          // stale_sha bounce only if ancestor
+          return false;
+        };
+
+        const synced = await pollPrHead(PR_HEAD_WAIT_MS);
+        if (!synced && latestPrHeadSha && SHA_RE.test(latestPrHeadSha)) {
+          // GitHub async PR-head desync fallback: bounce ancestor head with lease, then restore.
           const anc = await runHardenedGit({
-            args: ['--git-dir', mirrorDir, 'merge-base', '--is-ancestor', prHeadSha, params.expectedHeadSha],
+            args: ['--git-dir', mirrorDir, 'merge-base', '--is-ancestor', latestPrHeadSha, params.expectedHeadSha],
+            signal: params.signal,
           });
           if (anc.code === 0) {
             const rewindRes = await runHardenedGit({
@@ -784,45 +675,50 @@ export async function pushBundleAndUpsertPullRequest(params: {
                 `--force-with-lease=refs/heads/${params.branchName}:${params.expectedHeadSha}`,
                 '--',
                 `https://github.com/${params.repo}.git`,
-                `${prHeadSha}:refs/heads/${params.branchName}`,
+                `${latestPrHeadSha}:refs/heads/${params.branchName}`,
               ],
               token: params.token,
+              signal: params.signal,
             });
-            if (rewindRes.code === 0) {
-              let restoreRes = await runHardenedGit({
+            if (rewindRes.code !== 0) {
+              throw new Error(
+                `stale_sha bounce rewind failed at ${latestPrHeadSha}: ${rewindRes.stderr || rewindRes.stdout}`,
+              );
+            }
+
+            const backoffsMs = [0, 2_000, 5_000];
+            let restoreRes: { code: number; stdout: string; stderr: string } = {
+              code: 1,
+              stdout: '',
+              stderr: 'not executed',
+            };
+            for (const waitMs of backoffsMs) {
+              if (waitMs > 0) {
+                await new Promise((r) => setTimeout(r, waitMs));
+              }
+              restoreRes = await runHardenedGit({
                 args: [
                   '--git-dir',
                   mirrorDir,
                   'push',
                   '--quiet',
                   '--no-verify',
+                  `--force-with-lease=refs/heads/${params.branchName}:${latestPrHeadSha}`,
                   '--',
                   `https://github.com/${params.repo}.git`,
                   `${params.expectedHeadSha}:refs/heads/${params.branchName}`,
                 ],
                 token: params.token,
+                signal: params.signal,
               });
-              if (restoreRes.code !== 0) {
-                restoreRes = await runHardenedGit({
-                  args: [
-                    '--git-dir',
-                    mirrorDir,
-                    'push',
-                    '--quiet',
-                    '--no-verify',
-                    '--',
-                    `https://github.com/${params.repo}.git`,
-                    `${params.expectedHeadSha}:refs/heads/${params.branchName}`,
-                  ],
-                  token: params.token,
-                });
-              }
-              if (restoreRes.code !== 0) {
-                throw new Error(
-                  `stale_sha bounce forward push failed after rewind to ${prHeadSha}: ${restoreRes.stderr || restoreRes.stdout}`,
-                );
-              }
+              if (restoreRes.code === 0) break;
             }
+            if (restoreRes.code !== 0) {
+              throw new Error(
+                `stale_sha bounce forward push failed after rewind to ${latestPrHeadSha}: ${restoreRes.stderr || restoreRes.stdout}`,
+              );
+            }
+            await pollPrHead(PR_POST_BOUNCE_POLL_MS).catch(() => false);
           }
         }
       }
@@ -832,6 +728,7 @@ export async function pushBundleAndUpsertPullRequest(params: {
       const patchRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls/${prNumber}`, {
         method: 'PATCH',
         headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
+        signal: params.signal,
         body: JSON.stringify({
           title: params.title.trim().slice(0, 256),
           body: mergedBody,
@@ -884,7 +781,7 @@ export async function publishVisualEvidenceBranchAndPatchPr(params: {
   const ref = `issue-agent-visual/${marker}`;
   const markerText = `Marker: <!-- issue-agent:visual-evidence:${marker} -->`;
 
-  return withRepoLock(params.repo, async () => {
+  return withRepoLock(controlLockKey(params.repo), async () => {
     const mirrorDir = await ensureCleanControlBareMirror({
       repo: params.repo,
       mirrorsRoot: params.mirrorsRoot,
@@ -892,189 +789,200 @@ export async function publishVisualEvidenceBranchAndPatchPr(params: {
       defaultBranch: params.defaultBranch,
     });
 
-    // Fetch exact PR head commit into mirror so read-tree works cleanly.
+    const tempMirrorRefs = [`refs/remotes/origin/${marker}-head`];
     const url = `https://github.com/${params.repo}.git`;
-    await runHardenedGit({
-      args: ['--git-dir', mirrorDir, 'fetch', '--quiet', '--no-tags', '--', url, `+${params.headSha}:refs/remotes/origin/${marker}-head`],
-      token: params.token,
-    });
-
-    // Re-verify bytes, sha256, magic header, and source_sha ancestry.
-    const indexed: Array<{ item: StagedVisualArtifactInput; blobSha: string; repoPath: string }> = [];
-    for (const item of params.artifacts) {
-      if (item.bytes <= 0 || item.bytes > MAX_VISUAL_ARTIFACT_BYTES || !VISUAL_MEDIA_TYPES.includes(item.media_type)) {
-        throw new Error(`Invalid visual artifact metadata for ${item.id}`);
-      }
-      if (!(await verifyVisualMagicHeader(item.media_type, item.localFilePath))) {
-        throw new Error(`Visual artifact magic bytes mismatch for ${item.id} (${item.media_type})`);
-      }
-      const buf = await fs.readFile(item.localFilePath);
-      const actualHash = crypto.createHash('sha256').update(buf).digest('hex');
-      if (buf.length !== item.bytes || actualHash !== item.sha256) {
-        throw new Error(`Visual artifact digest/bytes mismatch for ${item.id}`);
-      }
-      if (item.source_sha !== params.headSha) {
-        await runHardenedGit({
-          args: ['--git-dir', mirrorDir, 'fetch', '--quiet', '--no-tags', '--', url, `+${item.source_sha}:refs/remotes/origin/src-${item.id}`],
-          token: params.token,
-        });
-        const anc = await runHardenedGit({
-          args: ['--git-dir', mirrorDir, 'merge-base', '--is-ancestor', item.source_sha, params.headSha],
-        });
-        if (anc.code !== 0) {
-          throw new Error(`Visual artifact ${item.id} source_sha ${item.source_sha} is not ancestor of ${params.headSha}`);
-        }
-      }
-      const hashObj = await runHardenedGit({
-        args: ['--git-dir', mirrorDir, 'hash-object', '-w', '--', item.localFilePath],
+    try {
+      // Fetch exact PR head commit into mirror so read-tree works cleanly.
+      await runHardenedGit({
+        args: ['--git-dir', mirrorDir, 'fetch', '--quiet', '--no-tags', '--', url, `+${params.headSha}:refs/remotes/origin/${marker}-head`],
+        token: params.token,
       });
-      if (hashObj.code !== 0) throw new Error(`hash-object failed: ${hashObj.stderr}`);
-      const base = path.basename(item.relpath).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 160) || 'artifact';
-      const repoPath = `.issue-agent/visual-evidence/pr-${params.prNumber}/${params.headSha}/${item.id}-${base}`;
-      indexed.push({ item, blobSha: hashObj.stdout.trim(), repoPath });
-    }
 
-    // Check existing remote visual ref
-    const lsRemote = await runHardenedGit({
-      args: ['ls-remote', '--', url, `refs/heads/${ref}`],
-      token: params.token,
-    });
-    if (lsRemote.code !== 0) {
-      throw new Error(`git ls-remote failed for visual ref ${ref}: ${lsRemote.stderr.trim() || `exit ${lsRemote.code}`}`);
-    }
-    const remoteCommit = lsRemote.stdout.trim().split(/\s+/)[0] || null;
-    let alreadyPublished = false;
-
-    if (!remoteCommit || !params.reuseExisting) {
-      const idxPath = path.join(params.tempDir, `visual-index-${crypto.randomUUID()}.idx`);
-      let treeSha = '';
-      try {
-        const rt = await runHardenedGit({
-          args: ['--git-dir', mirrorDir, 'read-tree', params.headSha],
-          extraEnv: { GIT_INDEX_FILE: idxPath },
+      // Re-verify bytes, sha256, magic header, and source_sha ancestry.
+      const indexed: Array<{ item: StagedVisualArtifactInput; blobSha: string; repoPath: string }> = [];
+      for (const item of params.artifacts) {
+        if (item.bytes <= 0 || item.bytes > MAX_VISUAL_ARTIFACT_BYTES || !VISUAL_MEDIA_TYPES.includes(item.media_type)) {
+          throw new Error(`Invalid visual artifact metadata for ${item.id}`);
+        }
+        if (!(await verifyVisualMagicHeader(item.media_type, item.localFilePath))) {
+          throw new Error(`Visual artifact magic bytes mismatch for ${item.id} (${item.media_type})`);
+        }
+        const buf = await fs.readFile(item.localFilePath);
+        const actualHash = crypto.createHash('sha256').update(buf).digest('hex');
+        if (buf.length !== item.bytes || actualHash !== item.sha256) {
+          throw new Error(`Visual artifact digest/bytes mismatch for ${item.id}`);
+        }
+        if (item.source_sha !== params.headSha) {
+          const srcRef = `refs/remotes/origin/src-${item.id}`;
+          tempMirrorRefs.push(srcRef);
+          await runHardenedGit({
+            args: ['--git-dir', mirrorDir, 'fetch', '--quiet', '--no-tags', '--', url, `+${item.source_sha}:${srcRef}`],
+            token: params.token,
+          });
+          const anc = await runHardenedGit({
+            args: ['--git-dir', mirrorDir, 'merge-base', '--is-ancestor', item.source_sha, params.headSha],
+          });
+          if (anc.code !== 0) {
+            throw new Error(`Visual artifact ${item.id} source_sha ${item.source_sha} is not ancestor of ${params.headSha}`);
+          }
+        }
+        const hashObj = await runHardenedGit({
+          args: ['--git-dir', mirrorDir, 'hash-object', '-w', '--', item.localFilePath],
         });
-        if (rt.code !== 0) throw new Error(`read-tree failed: ${rt.stderr}`);
-        for (const entry of indexed) {
-          const ui = await runHardenedGit({
-            args: [
-              '--git-dir',
-              mirrorDir,
-              'update-index',
-              '--add',
-              '--cacheinfo',
-              `100644,${entry.blobSha},${entry.repoPath}`,
-            ],
+        if (hashObj.code !== 0) throw new Error(`hash-object failed: ${hashObj.stderr}`);
+        const base = path.basename(item.relpath).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 160) || 'artifact';
+        const repoPath = `.issue-agent/visual-evidence/pr-${params.prNumber}/${params.headSha}/${item.id}-${base}`;
+        indexed.push({ item, blobSha: hashObj.stdout.trim(), repoPath });
+      }
+
+      // Check existing remote visual ref
+      const lsRemote = await runHardenedGit({
+        args: ['ls-remote', '--', url, `refs/heads/${ref}`],
+        token: params.token,
+      });
+      if (lsRemote.code !== 0) {
+        throw new Error(`git ls-remote failed for visual ref ${ref}: ${lsRemote.stderr.trim() || `exit ${lsRemote.code}`}`);
+      }
+      const remoteCommit = lsRemote.stdout.trim().split(/\s+/)[0] || null;
+      let alreadyPublished = false;
+
+      if (!remoteCommit || !params.reuseExisting) {
+        const idxPath = path.join(params.tempDir, `visual-index-${crypto.randomUUID()}.idx`);
+        let treeSha = '';
+        try {
+          const rt = await runHardenedGit({
+            args: ['--git-dir', mirrorDir, 'read-tree', params.headSha],
             extraEnv: { GIT_INDEX_FILE: idxPath },
           });
-          if (ui.code !== 0) throw new Error(`update-index failed: ${ui.stderr}`);
+          if (rt.code !== 0) throw new Error(`read-tree failed: ${rt.stderr}`);
+          for (const entry of indexed) {
+            const ui = await runHardenedGit({
+              args: [
+                '--git-dir',
+                mirrorDir,
+                'update-index',
+                '--add',
+                '--cacheinfo',
+                `100644,${entry.blobSha},${entry.repoPath}`,
+              ],
+              extraEnv: { GIT_INDEX_FILE: idxPath },
+            });
+            if (ui.code !== 0) throw new Error(`update-index failed: ${ui.stderr}`);
+          }
+          const wt = await runHardenedGit({
+            args: ['--git-dir', mirrorDir, 'write-tree'],
+            extraEnv: { GIT_INDEX_FILE: idxPath },
+          });
+          if (wt.code !== 0) throw new Error(`write-tree failed: ${wt.stderr}`);
+          treeSha = wt.stdout.trim();
+        } finally {
+          await fs.rm(idxPath, { force: true }).catch(() => undefined);
         }
-        const wt = await runHardenedGit({
-          args: ['--git-dir', mirrorDir, 'write-tree'],
-          extraEnv: { GIT_INDEX_FILE: idxPath },
+
+        const msgLines = [
+          'Issue-agent visual evidence',
+          '',
+          markerText,
+          `Head: ${params.headSha}`,
+          ...indexed.map(
+            (e) => `Artifact: ${e.item.id} ${e.item.sha256} ${e.blobSha} ${e.repoPath}`,
+          ),
+        ];
+        const ct = await runHardenedGit({
+          args: ['--git-dir', mirrorDir, 'commit-tree', treeSha, '-p', params.headSha, '-F', '-'],
+          extraEnv: {
+            GIT_AUTHOR_NAME: 'bulgasaribot[bot]',
+            GIT_AUTHOR_EMAIL: '333478113+bulgasaribot[bot]@users.noreply.github.com',
+            GIT_COMMITTER_NAME: 'bulgasaribot[bot]',
+            GIT_COMMITTER_EMAIL: '333478113+bulgasaribot[bot]@users.noreply.github.com',
+          },
+          stdinText: `${msgLines.join('\n')}\n`,
         });
-        if (wt.code !== 0) throw new Error(`write-tree failed: ${wt.stderr}`);
-        treeSha = wt.stdout.trim();
-      } finally {
-        await fs.rm(idxPath, { force: true }).catch(() => undefined);
+        if (ct.code !== 0) throw new Error(`commit-tree failed: ${ct.stderr}`);
+        const commitSha = ct.stdout.trim();
+
+        const pushArgs = [
+          '--git-dir',
+          mirrorDir,
+          'push',
+          '--quiet',
+          '--porcelain',
+          '--no-verify',
+          ...(remoteCommit ? [`--force-with-lease=refs/heads/${ref}:${remoteCommit}`] : []),
+          '--',
+          url,
+          `${commitSha}:refs/heads/${ref}`,
+        ];
+        const pushRes = await runHardenedGit({ args: pushArgs, token: params.token, timeoutMs: 120_000 });
+        if (pushRes.code !== 0) throw new Error(`push evidence ref failed: ${pushRes.stderr}`);
+      } else {
+        alreadyPublished = true;
       }
 
-      const msgLines = [
-        'Issue-agent visual evidence',
+      const encodedRef = encodeURIComponent(ref).replace(/%2F/g, '/');
+      const evidenceUrl = `https://github.com/${params.repo}/tree/${encodedRef}`;
+      const begin = `<!-- issue-agent:visual-evidence:${marker} -->`;
+      const end = `<!-- issue-agent:visual-evidence-end:${marker} -->`;
+      const sectionLines = [
+        begin,
+        '## Visual evidence',
         '',
-        markerText,
-        `Head: ${params.headSha}`,
-        ...indexed.map(
-          (e) => `Artifact: ${e.item.id} ${e.item.sha256} ${e.blobSha} ${e.repoPath}`,
-        ),
+        params.bodyIntro.trim(),
+        '',
+        'Videos open from the evidence link; images open in GitHub.',
+        ...indexed.map((e) => {
+          const blobUrl = `https://github.com/${params.repo}/blob/${encodedRef}/${e.repoPath.split('/').map(encodeURIComponent).join('/')}`;
+          const label = e.item.role.charAt(0).toUpperCase() + e.item.role.slice(1);
+          const cap = e.item.caption.replace(/\n+/g, ' ');
+          return `- ${label}: ${cap} ([Open in GitHub](${blobUrl}))`;
+        }),
+        `- [Open evidence ref](${evidenceUrl})`,
+        end,
       ];
-      const ct = await runHardenedGit({
-        args: ['--git-dir', mirrorDir, 'commit-tree', treeSha, '-p', params.headSha, '-F', '-'],
-        extraEnv: {
-          GIT_AUTHOR_NAME: 'bulgasaribot[bot]',
-          GIT_AUTHOR_EMAIL: '333478113+bulgasaribot[bot]@users.noreply.github.com',
-          GIT_COMMITTER_NAME: 'bulgasaribot[bot]',
-          GIT_COMMITTER_EMAIL: '333478113+bulgasaribot[bot]@users.noreply.github.com',
-        },
-        stdinText: `${msgLines.join('\n')}\n`,
+      const section = sectionLines.join('\n');
+
+      const prRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.prNumber}`, {
+        headers: githubHeaders(params.token),
       });
-      if (ct.code !== 0) throw new Error(`commit-tree failed: ${ct.stderr}`);
-      const commitSha = ct.stdout.trim();
-
-      const pushArgs = [
-        '--git-dir',
-        mirrorDir,
-        'push',
-        '--quiet',
-        '--porcelain',
-        '--no-verify',
-        ...(remoteCommit ? [`--force-with-lease=refs/heads/${ref}:${remoteCommit}`] : []),
-        '--',
-        url,
-        `${commitSha}:refs/heads/${ref}`,
-      ];
-      const pushRes = await runHardenedGit({ args: pushArgs, token: params.token, timeoutMs: 120_000 });
-      if (pushRes.code !== 0) throw new Error(`push evidence ref failed: ${pushRes.stderr}`);
-    } else {
-      alreadyPublished = true;
-    }
-
-    const encodedRef = encodeURIComponent(ref).replace(/%2F/g, '/');
-    const evidenceUrl = `https://github.com/${params.repo}/tree/${encodedRef}`;
-    const begin = `<!-- issue-agent:visual-evidence:${marker} -->`;
-    const end = `<!-- issue-agent:visual-evidence-end:${marker} -->`;
-    const sectionLines = [
-      begin,
-      '## Visual evidence',
-      '',
-      params.bodyIntro.trim(),
-      '',
-      'Videos open from the evidence link; images open in GitHub.',
-      ...indexed.map((e) => {
-        const blobUrl = `https://github.com/${params.repo}/blob/${encodedRef}/${e.repoPath.split('/').map(encodeURIComponent).join('/')}`;
-        const label = e.item.role.charAt(0).toUpperCase() + e.item.role.slice(1);
-        const cap = e.item.caption.replace(/\n+/g, ' ');
-        return `- ${label}: ${cap} ([Open in GitHub](${blobUrl}))`;
-      }),
-      `- [Open evidence ref](${evidenceUrl})`,
-      end,
-    ];
-    const section = sectionLines.join('\n');
-
-    const prRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.prNumber}`, {
-      headers: githubHeaders(params.token),
-    });
-    if (!prRes.ok) throw new Error(`Read PR for visual section HTTP ${prRes.status}`);
-    const pr = (await prRes.json()) as { body?: string | null; head?: { sha?: string } };
-    if (pr.head?.sha !== params.headSha) {
-      throw new Error(`PR head moved to ${pr.head?.sha} while embedding visual evidence`);
-    }
-    const priorBody = pr.body ?? '';
-    const existingPattern = new RegExp(
-      `${begin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${end.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
-    );
-    let updatedBody = priorBody;
-    if (alreadyPublished && existingPattern.test(priorBody)) {
-      updatedBody = priorBody;
-    } else if (existingPattern.test(priorBody)) {
-      updatedBody = priorBody.replace(existingPattern, () => section);
-    } else {
-      updatedBody = priorBody.trim() ? `${priorBody.trimEnd()}\n\n${section}` : section;
-    }
-
-    let bodyUpdated = false;
-    if (updatedBody !== priorBody) {
-      const patchRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.prNumber}`, {
-        method: 'PATCH',
-        headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: updatedBody }),
-      });
-      if (!patchRes.ok) {
-        throw new Error(`Patch PR body with visual evidence HTTP ${patchRes.status}`);
+      if (!prRes.ok) throw new Error(`Read PR for visual section HTTP ${prRes.status}`);
+      const pr = (await prRes.json()) as { body?: string | null; head?: { sha?: string } };
+      if (pr.head?.sha !== params.headSha) {
+        throw new Error(`PR head moved to ${pr.head?.sha} while embedding visual evidence`);
       }
-      bodyUpdated = true;
-    }
+      const priorBody = pr.body ?? '';
+      const existingPattern = new RegExp(
+        `${begin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${end.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+      );
+      let updatedBody = priorBody;
+      if (alreadyPublished && existingPattern.test(priorBody)) {
+        updatedBody = priorBody;
+      } else if (existingPattern.test(priorBody)) {
+        updatedBody = priorBody.replace(existingPattern, () => section);
+      } else {
+        updatedBody = priorBody.trim() ? `${priorBody.trimEnd()}\n\n${section}` : section;
+      }
 
-    return { evidenceUrl, bodyUpdated };
+      let bodyUpdated = false;
+      if (updatedBody !== priorBody) {
+        const patchRes = await fetch(`${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.prNumber}`, {
+          method: 'PATCH',
+          headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ body: updatedBody }),
+        });
+        if (!patchRes.ok) {
+          throw new Error(`Patch PR body with visual evidence HTTP ${patchRes.status}`);
+        }
+        bodyUpdated = true;
+      }
+
+      return { evidenceUrl, bodyUpdated };
+    } finally {
+      for (const tempRef of tempMirrorRefs) {
+        await runHardenedGit({
+          args: ['--git-dir', mirrorDir, 'update-ref', '-d', tempRef],
+        }).catch(() => undefined);
+      }
+    }
   });
 }
 
@@ -1127,6 +1035,11 @@ export interface FullPrReconciliationState {
   known: boolean;
   ready: boolean;
   checksPending: boolean;
+  mergeable: string;
+  mergeState: string;
+  reviewStatusState: 'SUCCESS' | 'PENDING' | 'FAILURE' | 'MISSING';
+  reviewStatusFailed: boolean;
+  expectsHaechiReview: boolean;
   headSha: string;
   headBranch: string;
   baseSha: string;
@@ -1149,9 +1062,15 @@ export function isPrReconciliationMergeReady(params: {
   failedCheckCount: number;
   reviewStatusFailed: boolean;
   reviewStatusState?: 'SUCCESS' | 'PENDING' | 'FAILURE' | 'MISSING';
+  expectsHaechiReview?: boolean;
   changeRequestCount: number;
   reviewThreadCount: number;
 }): boolean {
+  const expectsHaechi = params.expectsHaechiReview ?? true;
+  const reviewGateOk = !expectsHaechi
+    ? !params.reviewStatusFailed
+    : !params.reviewStatusFailed &&
+      (params.reviewStatusState === undefined || params.reviewStatusState === 'SUCCESS');
   return (
     params.known &&
     params.state === 'OPEN' &&
@@ -1160,8 +1079,7 @@ export function isPrReconciliationMergeReady(params: {
     params.mergeState === 'CLEAN' &&
     !params.checksPending &&
     params.failedCheckCount === 0 &&
-    !params.reviewStatusFailed &&
-    (params.reviewStatusState === undefined || params.reviewStatusState === 'SUCCESS') &&
+    reviewGateOk &&
     params.changeRequestCount === 0 &&
     params.reviewThreadCount === 0
   );
@@ -1172,6 +1090,7 @@ export async function getFullPrReconciliationState(params: {
   prNumber: number;
   token: string;
   projectOwner?: string;
+  expectsHaechiReview?: boolean;
 }): Promise<FullPrReconciliationState> {
   const [owner, name] = params.repo.split('/', 2);
   if (!owner || !name) throw new Error(`Invalid repo slug "${params.repo}"`);
@@ -1294,7 +1213,9 @@ export async function getFullPrReconciliationState(params: {
       });
     }
   }
+  const expectsHaechiReview = params.expectsHaechiReview ?? true;
   if (
+    expectsHaechiReview &&
     prStateStr === 'OPEN' &&
     !isDraft &&
     known &&
@@ -1303,16 +1224,8 @@ export async function getFullPrReconciliationState(params: {
     checksPending = true;
   }
 
-  const haechiShort = HAECHI_BOT_LOGIN.replace(/\[bot\]$/, '');
-  const bulgasariShort = BULGASARI_BOT_LOGIN.replace(/\[bot\]$/, '');
-  const isHaechiActor = (login: string): boolean => {
-    const lower = login.toLowerCase();
-    return lower === HAECHI_BOT_LOGIN || lower === haechiShort;
-  };
-  const isBulgasariActor = (login: string): boolean => {
-    const lower = login.toLowerCase();
-    return lower === BULGASARI_BOT_LOGIN || lower === bulgasariShort;
-  };
+  const isHaechiActor = (login: string): boolean => isBotAccountLogin(login, HAECHI_BOT_LOGIN);
+  const isBulgasariActor = (login: string): boolean => isBotAccountLogin(login, BULGASARI_BOT_LOGIN);
 
   const reviewerTrustCache = new Map<string, boolean>();
   const isTrustedPrReviewer = async (login: string): Promise<boolean> => {
@@ -1451,6 +1364,7 @@ export async function getFullPrReconciliationState(params: {
     failedCheckCount: failedChecks.length,
     reviewStatusFailed,
     reviewStatusState,
+    expectsHaechiReview,
     changeRequestCount: changeRequests.length,
     reviewThreadCount: reviewThreads.length,
   });
@@ -1462,6 +1376,11 @@ export async function getFullPrReconciliationState(params: {
     known,
     ready,
     checksPending,
+    mergeable,
+    mergeState,
+    reviewStatusState,
+    reviewStatusFailed,
+    expectsHaechiReview,
     headSha,
     headBranch: String(prNode!.headRefName ?? ''),
     baseSha: String(prNode!.baseRefOid ?? ''),
@@ -1488,6 +1407,7 @@ export async function assignAndNotifyPrReady(params: {
   projectOwner: string;
   expectedHeadSha: string;
   token: string;
+  expectsHaechiReview?: boolean;
 }): Promise<{ notified: boolean; assigned: boolean }> {
   const assignRes = await fetch(
     `${GITHUB_API_BASE}/repos/${params.repo}/issues/${params.prNumber}/assignees`,
@@ -1501,8 +1421,8 @@ export async function assignAndNotifyPrReady(params: {
     throw new Error(`Assign owner HTTP ${assignRes.status}`);
   }
   const assignedData = (await assignRes.json()) as { assignees?: Array<{ login?: string }> };
-  const okAssigned = (assignedData.assignees ?? []).some(
-    (a) => a.login?.toLowerCase() === params.projectOwner.toLowerCase(),
+  const okAssigned = (assignedData.assignees ?? []).some((a) =>
+    sameLogin(a.login, params.projectOwner),
   );
   if (!okAssigned) {
     throw new Error(`GitHub did not assign configured owner ${params.projectOwner}`);
@@ -1514,51 +1434,18 @@ export async function assignAndNotifyPrReady(params: {
     prNumber: params.prNumber,
     projectOwner: params.projectOwner,
     token: params.token,
+    expectsHaechiReview: params.expectsHaechiReview,
   });
   if (!fresh.ready || fresh.headSha !== params.expectedHeadSha || fresh.checksPending) {
     return { notified: false, assigned: true };
   }
 
-  const res = await postIdempotentIssueComment({
+  await postIdempotentIssueComment({
     repo: params.repo,
     issueNumber: params.prNumber,
     markerKey: `pr-ready:${params.prNumber}:${params.expectedHeadSha}`,
-    body: `@${params.projectOwner} GitHub reports this pull request merge-ready at \`${params.expectedHeadSha}\`. Please merge it when ready; the automation will not merge it.`,
+    body: `@${params.projectOwner} GitHub reports this pull request merge-ready at \`${params.expectedHeadSha}\`. Please review and merge when ready.`,
     token: params.token,
   });
-  return { notified: res.created, assigned: true };
-}
-
-export async function squashMergePullRequest(params: {
-  repo: string;
-  prNumber: number;
-  expectedHeadSha: string;
-  token: string;
-}): Promise<{ merged: boolean; error?: string }> {
-  const mergeRes = await fetch(
-    `${GITHUB_API_BASE}/repos/${params.repo}/pulls/${params.prNumber}/merge`,
-    {
-      method: 'PUT',
-      headers: { ...githubHeaders(params.token), 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sha: params.expectedHeadSha,
-        merge_method: 'squash',
-      }),
-    },
-  );
-  if (mergeRes.status === 200) {
-    const data = (await mergeRes.json()) as { merged?: boolean };
-    if (data.merged) {
-      await postIdempotentIssueComment({
-        repo: params.repo,
-        issueNumber: params.prNumber,
-        markerKey: `pr-merged:${params.prNumber}:${params.expectedHeadSha}`,
-        body: `Merged this pull request at \`${params.expectedHeadSha}\` as requested.`,
-        token: params.token,
-      });
-      return { merged: true };
-    }
-  }
-  const text = await mergeRes.text().catch(() => '');
-  return { merged: false, error: `HTTP ${mergeRes.status}: ${text.slice(0, 200)}` };
+  return { notified: true, assigned: true };
 }

@@ -9,8 +9,9 @@
 //	issue-agent-chown-sweep sweep CHECKOUTS
 //	    chown <owner>/<repo>-worktrees/<name>/** to 1000:1000 (same filesystem
 //	    only, symlinks themselves); prints the number of entries changed.
-//	issue-agent-chown-sweep status CHECKOUTS CHECKED_AT USED_PCT LAST_PRUNE_AT LAST_PRUNE_LEASE LAST_PRUNE_RESULT
-//	    atomically write .issue-agent-janitor/status ("-" = null).
+//	issue-agent-chown-sweep status CHECKOUTS CHECKED_AT USED_PCT LAST_PRUNE_AT LAST_PRUNE_LEASE LAST_PRUNE_RESULT LAST_SEEN_LEASE
+//	    atomically write status ("-" = null) to ISSUE_AGENT_JANITOR_STATUS_DIR (if set, root-owned 0644)
+//	    or <CHECKOUTS>/.issue-agent-janitor/status (owned by 1000:1000).
 //	issue-agent-chown-sweep read-request CHECKOUTS
 //	    print the prune request's lease_until. Exit 3: no request; exit 4:
 //	    unusable request (drop it).
@@ -47,7 +48,12 @@ func run(args []string) int {
 		return exitUsage
 	}
 	cmd, checkouts, rest := args[0], args[1], args[2:]
-	files := janitorFiles{checkouts: checkouts, uid: agentUID, gid: agentGID}
+	files := janitorFiles{
+		checkouts: checkouts,
+		statusDir: os.Getenv("ISSUE_AGENT_JANITOR_STATUS_DIR"),
+		uid:       agentUID,
+		gid:       agentGID,
+	}
 	switch {
 	case cmd == "sweep" && len(rest) == 0:
 		s := &sweeper{ops: sysOps{}, uid: agentUID, gid: agentGID, logf: log.Printf}

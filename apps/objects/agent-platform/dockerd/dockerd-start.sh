@@ -115,6 +115,7 @@ done
   while :; do
     status=0
     ISSUE_AGENT_CHECKOUTS="$CHECKOUTS" ISSUE_AGENT_DOCKER_SOCK="$SOCK" \
+      ISSUE_AGENT_JANITOR_STATUS_DIR="${ISSUE_AGENT_JANITOR_STATUS_DIR:-/run/issue-agent-janitor}" \
       /opt/issue-agent/bin/dockerd-janitor || status=$?
     printf 'dockerd-start: janitor exited (status %s); restarting in 60s\n' "$status" >&2
     sleep 60
