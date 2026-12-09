@@ -404,8 +404,10 @@ async function runStructuredCodexTurn<T>(
   }
 
   let telemetry: StreamedTurnTelemetry;
+  const promptForTurn =
+    !resumed && params.buildFallbackPrompt ? params.buildFallbackPrompt() : params.initialPrompt;
   try {
-    const { events } = await thread.runStreamed(params.initialPrompt, {
+    const { events } = await thread.runStreamed(promptForTurn, {
       outputSchema: params.outputSchema,
       signal: params.signal,
     });

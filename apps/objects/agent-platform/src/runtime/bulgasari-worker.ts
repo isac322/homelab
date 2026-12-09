@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -19,7 +18,7 @@ import {
   validateRelativeConfinedPath,
 } from '../bulgasari/contracts.js';
 import { loadAllRepoProfiles, resolveBulgasariRepoProfile } from '../config/profiles.js';
-import { runHardenedGitChecked, withRepoLock } from '../gateway/git-exec.js';
+import { runHardenedGit, runHardenedGitChecked, withRepoLock } from '../gateway/git-exec.js';
 import { runBulgasariCodexTask } from '../harness/codex-runner.js';
 import { readTokenFromFile } from './github.js';
 import { verifyVisualMagicHeader } from './github-bulgasari.js';
@@ -33,13 +32,18 @@ const SAFE_VISUAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 let activeCodingActivities = 0;
 let activeJanitorLeaseUntil = 0;
 
-function allowlistedToolEnv(): Record<string, string> {
-  return {
+export function allowlistedToolEnv(): Record<string, string> {
+  const env: Record<string, string> = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     HOME: process.env.HOME ?? '/tmp',
     TMPDIR: process.env.TMPDIR ?? '/tmp',
     LANG: 'C.UTF-8',
+    CODEGRAPH_NO_DOWNLOAD: process.env.CODEGRAPH_NO_DOWNLOAD ?? '1',
   };
+  if (process.env.DOCKER_HOST) {
+    env.DOCKER_HOST = process.env.DOCKER_HOST;
+  }
+  return env;
 }
 
 async function dirMaxMtimeMs(rootDir: string, maxDepth = 4): Promise<number> {
@@ -446,12 +450,12 @@ async function readAndValidateVisualManifest(params: {
 
     // Verify source_sha is headSha, baseSha, or ancestor of headSha.
     if (sourceSha !== params.headSha && sourceSha !== params.baseSha) {
-      const anc = await execFileAsync(
-        'git',
-        ['merge-base', '--is-ancestor', sourceSha, params.headSha],
-        { cwd: params.worktreePath },
-      ).catch(() => ({ stdout: '', stderr: 'not-ancestor' }));
-      if (anc.stderr === 'not-ancestor') {
+      const anc = await runHardenedGit({
+        args: ['merge-base', '--is-ancestor', sourceSha, params.headSha],
+        cwd: params.worktreePath,
+        timeoutMs: 10_000,
+      });
+      if (anc.code !== 0) {
         throw new Error(`Visual artifact ${id} source_sha ${sourceSha} is not an ancestor of ${params.headSha}`);
       }
     }

@@ -71,6 +71,8 @@ spec:
                 path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/RecordWorkerHeartbeat$"
               - method: "^POST$"
                 path: "^/temporal\\.api\\.workflowservice\\.v1\\.WorkflowService/ShutdownWorker$"
+    # Public GitOps repo omits private model-api hostnames (injected via SSM);
+    # enforce private RFC1918/link-local exclusion on :443 egress instead of toFQDNs.
     - toCIDRSet:
         - cidr: 0.0.0.0/0
           except:

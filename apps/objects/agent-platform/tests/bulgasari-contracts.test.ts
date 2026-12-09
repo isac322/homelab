@@ -5,7 +5,6 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
-  BULGASARI_BOT_LOGIN,
   CODEX_IMPLEMENT_OUTPUT_SCHEMA,
   CODEX_TRIAGE_OUTPUT_SCHEMA,
   LABEL_CATALOG,
@@ -31,7 +30,11 @@ import { classifyPrDisposition } from '../src/core/readiness.js';
 import { scanAddedBlobsForSecrets } from '../src/gateway/dlp.js';
 import { runHardenedGit } from '../src/gateway/git-exec.js';
 import { CODEX_PR_REVIEW_OUTPUT_SCHEMA } from '../src/harness/codex-runner.js';
-import { buildJanitorPruneRequest, isLostTurnRetry } from '../src/runtime/bulgasari-worker.js';
+import {
+  allowlistedToolEnv,
+  buildJanitorPruneRequest,
+  isLostTurnRetry,
+} from '../src/runtime/bulgasari-worker.js';
 import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
 import { isPrReconciliationMergeReady } from '../src/runtime/github-bulgasari.js';
 
@@ -552,5 +555,33 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
       ...collectViolations('CODEX_IMPLEMENT_OUTPUT_SCHEMA', CODEX_IMPLEMENT_OUTPUT_SCHEMA),
       ...collectViolations('CODEX_PR_REVIEW_OUTPUT_SCHEMA', CODEX_PR_REVIEW_OUTPUT_SCHEMA),
     ]).toEqual([]);
+  });
+
+  it('allowlistedToolEnv preserves DOCKER_HOST and CODEGRAPH_NO_DOWNLOAD while stripping secrets', () => {
+    const oldDockerHost = process.env.DOCKER_HOST;
+    const oldNoDownload = process.env.CODEGRAPH_NO_DOWNLOAD;
+    const oldModelKey = process.env.MODEL_API_KEY;
+    const oldGhToken = process.env.GITHUB_TOKEN;
+    try {
+      process.env.DOCKER_HOST = 'unix:///run/issue-agent-docker/docker.sock';
+      delete process.env.CODEGRAPH_NO_DOWNLOAD;
+      process.env.MODEL_API_KEY = 'secret-model-key';
+      process.env.GITHUB_TOKEN = 'ghp_secret_token';
+
+      const env = allowlistedToolEnv();
+      expect(env.DOCKER_HOST).toBe('unix:///run/issue-agent-docker/docker.sock');
+      expect(env.CODEGRAPH_NO_DOWNLOAD).toBe('1');
+      expect(env.MODEL_API_KEY).toBeUndefined();
+      expect(env.GITHUB_TOKEN).toBeUndefined();
+    } finally {
+      if (oldDockerHost === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = oldDockerHost;
+      if (oldNoDownload === undefined) delete process.env.CODEGRAPH_NO_DOWNLOAD;
+      else process.env.CODEGRAPH_NO_DOWNLOAD = oldNoDownload;
+      if (oldModelKey === undefined) delete process.env.MODEL_API_KEY;
+      else process.env.MODEL_API_KEY = oldModelKey;
+      if (oldGhToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = oldGhToken;
+    }
   });
 });

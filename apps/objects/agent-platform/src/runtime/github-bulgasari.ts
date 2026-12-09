@@ -1218,7 +1218,6 @@ export async function getFullPrReconciliationState(params: {
     expectsHaechiReview &&
     prStateStr === 'OPEN' &&
     !isDraft &&
-    known &&
     (reviewStatusState === 'MISSING' || reviewStatusState === 'PENDING')
   ) {
     checksPending = true;
