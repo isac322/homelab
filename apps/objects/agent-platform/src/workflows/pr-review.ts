@@ -12,6 +12,24 @@ import {
 } from '@temporalio/workflow';
 import type { HaechiActivities } from '../activities/index.js';
 import {
+  applyCarryoverPublished,
+  applyClosedSignal,
+  applyDraftSignal,
+  applyInternalRereviewSignal,
+  applyMentionSignal,
+  applyReviewError,
+  applyReviewPublished,
+  applySynchronizeSignal,
+  buildCarryoverIdempotencyKey,
+  buildReviewContinueAsNewInput,
+  buildReviewIdempotencyKey,
+  createInitialReviewMachine,
+  handleInterruptOrRequeue,
+  mergeMentions,
+  planReviewTurn,
+  selectEligiblePreviousPatchIds,
+} from '../core/review-machine.js';
+import {
   CONTINUE_AS_NEW_HISTORY_THRESHOLD,
   DEFAULT_NORMAL_DEBOUNCE_MS,
   type MentionEvent,
@@ -29,8 +47,6 @@ export const draftSignal = defineSignal('draft');
 export const closedSignal = defineSignal('closed');
 export const getReviewStateQuery = defineQuery<PrReviewWorkflowState>('getReviewState');
 
-const MAX_TRACKED_MENTION_IDS = 200;
-
 const publishActivities = proxyActivities<
   Pick<HaechiActivities, 'publishReviewActivity' | 'setReviewStatusActivity'>
 >({
@@ -42,44 +58,6 @@ const publishActivities = proxyActivities<
     backoffCoefficient: 2,
   },
 });
-
-function mergeMentions(existing: MentionEvent[], incoming: MentionEvent[]): MentionEvent[] {
-  if (existing.length === 0) return [...incoming];
-  if (incoming.length === 0) return [...existing];
-  const seenIds = new Set(existing.filter((m) => m.commentId > 0).map((m) => m.commentId));
-  const merged = [...existing];
-  for (const m of incoming) {
-    if (m.commentId > 0) {
-      if (!seenIds.has(m.commentId)) {
-        seenIds.add(m.commentId);
-        merged.push(m);
-      }
-    } else if (
-      !merged.some(
-        (e) =>
-          e.commentId === 0 &&
-          e.author === m.author &&
-          e.body === m.body &&
-          e.targetHeadSha === m.targetHeadSha,
-      )
-    ) {
-      merged.push(m);
-    }
-  }
-  return merged;
-}
-
-function recordMentionIdLru(cache: Set<number>, id: number): void {
-  if (id <= 0) return;
-  if (cache.has(id)) {
-    cache.delete(id);
-  }
-  cache.add(id);
-  if (cache.size > MAX_TRACKED_MENTION_IDS) {
-    const oldest = cache.values().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-}
 
 /**
  * Durable per-PR review entity workflow (`pr-review:<repo>#<num>`):
@@ -117,192 +95,102 @@ export async function prReviewWorkflow(
     },
   });
 
-  const state: PrReviewWorkflowState = {
-    repo: input.repo,
-    prNumber: input.prNumber,
-    currentHeadSha: input.headSha,
-    lastReviewedSha: input.lastReviewedSha,
-    lastReviewedAt: input.lastReviewedAt,
-    round: input.round ?? 1,
-    status: input.isContinueAsNew ? 'idle' : 'debouncing',
-    publishedCount: input.publishedCount ?? 0,
-    carryoverSkippedCount: input.carryoverSkippedCount ?? 0,
-    cancelledRunsCount: input.cancelledRunsCount ?? 0,
-    lastVerdictEvent: input.lastVerdictEvent,
-    ownerNotified: input.ownerNotified ?? false,
-  };
-
-  let currentBaseSha = input.baseSha;
-  let lastPatchIds = input.lastPatchIds ?? [];
-  let pendingSync: SynchronizeEvent | null = input.isContinueAsNew
-    ? (input.initialPendingSync ?? null)
-    : {
-        headSha: input.headSha,
-        baseSha: input.baseSha,
-      };
-  let pendingMentions: MentionEvent[] = [...(input.initialPendingMentions ?? [])];
-  const processedMentionIds = new Set<number>(input.initialProcessedMentionIds ?? []);
+  const machine = createInitialReviewMachine(input);
   let activeScope: CancellationScope | null = null;
-  let isClosed = false;
-  let isDraft = false;
 
-  const enqueueMention = (event: MentionEvent) => {
-    isDraft = false;
-    pendingMentions = mergeMentions(pendingMentions, [event]);
-    if (!pendingSync) {
-      pendingSync = {
-        headSha: event.targetHeadSha ?? state.currentHeadSha,
-        baseSha: currentBaseSha,
-      };
-    } else if (event.targetHeadSha) {
-      pendingSync = {
-        ...pendingSync,
-        headSha: event.targetHeadSha,
-      };
-    }
-    if (activeScope) {
-      state.cancelledRunsCount += 1;
+  const cancelScopeIfRequested = (shouldCancelScope: boolean) => {
+    if (shouldCancelScope && activeScope) {
       activeScope.cancel();
     }
   };
 
-  setHandler(getReviewStateQuery, () => state);
+  setHandler(getReviewStateQuery, () => machine.state);
 
   setHandler(closedSignal, () => {
-    isClosed = true;
-    state.status = 'closed';
-    if (activeScope) {
-      activeScope.cancel();
-    }
+    const { shouldCancelScope } = applyClosedSignal(machine);
+    cancelScopeIfRequested(shouldCancelScope);
   });
 
   setHandler(draftSignal, () => {
-    isDraft = true;
-    pendingSync = null;
-    pendingMentions = [];
-    if (activeScope) {
-      state.cancelledRunsCount += 1;
-      activeScope.cancel();
-    }
+    const { shouldCancelScope } = applyDraftSignal(machine, Boolean(activeScope));
+    cancelScopeIfRequested(shouldCancelScope);
   });
 
   setHandler(synchronizeSignal, (event) => {
-    isDraft = false;
-    currentBaseSha = event.baseSha;
-    state.currentHeadSha = event.headSha;
-    pendingSync = event;
-    if (activeScope) {
-      state.cancelledRunsCount += 1;
-      activeScope.cancel();
-    }
+    const { shouldCancelScope } = applySynchronizeSignal(machine, event, Boolean(activeScope));
+    cancelScopeIfRequested(shouldCancelScope);
   });
 
-  setHandler(mentionSignal, enqueueMention);
+  setHandler(mentionSignal, (event) => {
+    const { shouldCancelScope } = applyMentionSignal(machine, event, Boolean(activeScope));
+    cancelScopeIfRequested(shouldCancelScope);
+  });
 
   setHandler(internalRereviewSignal, (event) => {
-    enqueueMention({
-      commentId: 0,
-      author: 'bulgasaribot[bot]',
-      body: event.reason,
-      targetHeadSha: event.headSha,
-    });
+    const { shouldCancelScope } = applyInternalRereviewSignal(machine, event, Boolean(activeScope));
+    cancelScopeIfRequested(shouldCancelScope);
   });
 
-  while (!isClosed) {
-    if (!pendingSync && pendingMentions.length === 0) {
-      if (state.status !== 'error') {
-        state.status = 'idle';
+  while (!machine.isClosed) {
+    if (!machine.pendingSync && machine.pendingMentions.length === 0) {
+      if (machine.state.status !== 'error') {
+        machine.state.status = 'idle';
       }
-      await condition(() => pendingSync !== null || pendingMentions.length > 0 || isClosed);
-      if (isClosed) break;
+      await condition(
+        () => machine.pendingSync !== null || machine.pendingMentions.length > 0 || machine.isClosed,
+      );
+      if (machine.isClosed) break;
     }
 
-    if (isDraft && !pendingSync && pendingMentions.length === 0) {
+    if (machine.isDraft && !machine.pendingSync && machine.pendingMentions.length === 0) {
       continue;
     }
 
-    state.status = 'debouncing';
-    while ((pendingSync || pendingMentions.length > 0) && !isClosed) {
+    machine.state.status = 'debouncing';
+    while ((machine.pendingSync || machine.pendingMentions.length > 0) && !machine.isClosed) {
       const useV2 = patched('pr-review-v2-clean-arch');
-      const target = pendingSync ?? {
-        headSha: state.currentHeadSha,
-        baseSha: currentBaseSha,
-      };
-      const rawMentions = [...pendingMentions];
-      const targetMentions = useV2
-        ? rawMentions.filter((m) => m.commentId <= 0 || !processedMentionIds.has(m.commentId))
-        : rawMentions;
-      if (
-        useV2 &&
-        targetMentions.length === 0 &&
-        state.lastReviewedSha &&
-        target.headSha === state.lastReviewedSha
-      ) {
-        pendingSync = null;
-        pendingMentions = [];
+      const turn = planReviewTurn(machine, { useV2, normalDebounceMs });
+      if (turn.kind === 'skip_duplicate') {
         break;
       }
-
-      const mentionOnly =
-        targetMentions.length > 0 &&
-        Boolean(state.lastReviewedSha) &&
-        target.headSha === state.lastReviewedSha;
-      const delayMs = mentionOnly ? Math.min(normalDebounceMs, 1000) : normalDebounceMs;
-
-      pendingSync = null;
-      pendingMentions = [];
+      const { target, targetMentions, delayMs } = turn;
 
       const interrupted = await condition(
-        () => pendingSync !== null || pendingMentions.length > 0 || isClosed || isDraft,
+        () =>
+          machine.pendingSync !== null ||
+          machine.pendingMentions.length > 0 ||
+          machine.isClosed ||
+          machine.isDraft,
         delayMs,
       );
-      if (isClosed) break;
-      if (isDraft) {
-        pendingSync = null;
-        pendingMentions = [];
-        break;
-      }
-      if (interrupted) {
-        pendingMentions = mergeMentions(targetMentions, pendingMentions);
-        continue;
-      }
+      const debounceOutcome = handleInterruptOrRequeue(machine, targetMentions, interrupted);
+      if (debounceOutcome === 'closed' || debounceOutcome === 'draft') break;
+      if (debounceOutcome === 'requeued') continue;
 
       let targetHeadSha = target.headSha;
       let targetBaseSha = target.baseSha;
-      state.currentHeadSha = targetHeadSha;
-      currentBaseSha = targetBaseSha;
+      machine.state.currentHeadSha = targetHeadSha;
+      machine.currentBaseSha = targetBaseSha;
 
-      const requeueIfInterrupted = (): boolean => {
-        if (isClosed) return true;
-        if (isDraft) {
-          pendingSync = null;
-          pendingMentions = [];
-          return true;
-        }
-        if (pendingSync !== null || pendingMentions.length > 0) {
-          pendingMentions = mergeMentions(targetMentions, pendingMentions);
-          return true;
-        }
-        return false;
-      };
+      const requeueIfInterrupted = (): boolean =>
+        handleInterruptOrRequeue(machine, targetMentions) !== 'none';
 
       try {
-        state.status = 'preflight';
-        const eligiblePreviousPatchIds =
-          targetMentions.length > 0
-            ? []
-            : state.lastVerdictEvent === 'APPROVE'
-              ? lastPatchIds
-              : [];
+        machine.state.status = 'preflight';
+        const eligiblePreviousPatchIds = selectEligiblePreviousPatchIds(
+          targetMentions,
+          machine.state.lastVerdictEvent,
+          machine.lastPatchIds,
+        );
 
         const preflight = await preflightActivities.preflightPrActivity({
-          repo: state.repo,
-          prNumber: state.prNumber,
+          repo: machine.state.repo,
+          prNumber: machine.state.prNumber,
           baseSha: targetBaseSha,
           headSha: targetHeadSha,
           previousPatchIds: eligiblePreviousPatchIds,
-          lastReviewedSha: state.lastReviewedSha,
-          lastReviewedAt: state.lastReviewedAt,
+          lastReviewedSha: machine.state.lastReviewedSha,
+          lastReviewedAt: machine.state.lastReviewedAt,
           mentions: targetMentions,
         });
 
@@ -312,17 +200,16 @@ export async function prReviewWorkflow(
 
         if (preflight.baseSha) {
           targetBaseSha = preflight.baseSha;
-          currentBaseSha = targetBaseSha;
+          machine.currentBaseSha = targetBaseSha;
         }
         if (preflight.headSha) {
           targetHeadSha = preflight.headSha;
-          state.currentHeadSha = targetHeadSha;
+          machine.state.currentHeadSha = targetHeadSha;
         }
 
         if (!preflight.shouldReview) {
           if (useV2 && preflight.skipReason === 'closed') {
-            isClosed = true;
-            state.status = 'closed';
+            applyClosedSignal(machine);
             break;
           }
           if (preflight.skipReason === 'clean_carryover') {
@@ -330,10 +217,10 @@ export async function prReviewWorkflow(
               continue;
             }
             const carryPublish = await publishActivities.publishReviewActivity({
-              repo: state.repo,
-              prNumber: state.prNumber,
+              repo: machine.state.repo,
+              prNumber: machine.state.prNumber,
               headSha: targetHeadSha,
-              round: state.round,
+              round: machine.state.round,
               verdict: {
                 event: 'APPROVE',
                 blockingFindings: [],
@@ -343,14 +230,23 @@ export async function prReviewWorkflow(
                 suppressedWaivedFingerprints: [],
                 escalateToOwner: false,
               },
-              summary: `Clean merge/rebase carryover from ${state.lastReviewedSha?.slice(0, 8) ?? 'previous approved head'} (identical patch-ids).`,
-              reviewBody: `Clean merge/rebase carryover from previously approved commit \`${state.lastReviewedSha ?? ''}\` (verified identical \`git patch-id\`).`,
+              summary: `Clean merge/rebase carryover from ${machine.state.lastReviewedSha?.slice(0, 8) ?? 'previous approved head'} (identical patch-ids).`,
+              reviewBody: `Clean merge/rebase carryover from previously approved commit \`${machine.state.lastReviewedSha ?? ''}\` (verified identical \`git patch-id\`).`,
               carryover: true,
-              idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:carryover-r${state.round}`,
+              idempotencyKey: buildCarryoverIdempotencyKey(
+                machine.state.repo,
+                machine.state.prNumber,
+                targetHeadSha,
+                machine.state.round,
+              ),
             });
             if (carryPublish.status === 'skipped:stale') {
-              if (targetMentions.length > 0 && !isClosed && !isDraft) {
-                pendingMentions = mergeMentions(targetMentions, pendingMentions);
+              if (
+                targetMentions.length > 0 &&
+                !machine.isClosed &&
+                !machine.isDraft &&
+                handleInterruptOrRequeue(machine, targetMentions, true) === 'requeued'
+              ) {
                 continue;
               }
               if (requeueIfInterrupted()) {
@@ -358,27 +254,22 @@ export async function prReviewWorkflow(
               }
             } else if (carryPublish.status === 'skipped:closed') {
               if (useV2) {
-                isClosed = true;
-                state.status = 'closed';
+                applyClosedSignal(machine);
               }
             } else {
-              state.publishedCount += 1;
-              state.lastVerdictEvent = 'APPROVE';
-              state.lastReviewedSha = targetHeadSha;
-              if (carryPublish.publishedAt) {
-                state.lastReviewedAt = carryPublish.publishedAt;
-              }
-              state.carryoverSkippedCount += 1;
-              state.lastError = undefined;
+              applyCarryoverPublished(machine, {
+                headSha: targetHeadSha,
+                publishedAt: carryPublish.publishedAt,
+              });
             }
           }
           break;
         }
 
-        state.status = 'reviewing';
+        machine.state.status = 'reviewing';
         await publishActivities
           .setReviewStatusActivity({
-            repo: state.repo,
+            repo: machine.state.repo,
             headSha: targetHeadSha,
             state: 'pending',
             description: 'Review in progress',
@@ -395,19 +286,19 @@ export async function prReviewWorkflow(
         try {
           reviewOutput = await scope.run(() =>
             reviewActivities.runCodexReviewActivity({
-              repo: state.repo,
-              prNumber: state.prNumber,
+              repo: machine.state.repo,
+              prNumber: machine.state.prNumber,
               baseRef: preflight.baseRef,
               baseSha: targetBaseSha,
               headSha: targetHeadSha,
-              round: state.round,
+              round: machine.state.round,
               projectOwner: preflight.projectOwner,
               reviewTier: preflight.reviewTier,
               reasoningEffort: preflight.reasoningEffort,
               enableCodeGraph: preflight.enableCodeGraph,
               tierTriggers: preflight.tierTriggers,
-              lastReviewedSha: state.lastReviewedSha,
-              ownerNotified: state.ownerNotified,
+              lastReviewedSha: machine.state.lastReviewedSha,
+              ownerNotified: machine.state.ownerNotified,
               mentions: targetMentions,
               threads: preflight.threads,
               openBlockingThreads: preflight.openBlockingThreads,
@@ -420,8 +311,8 @@ export async function prReviewWorkflow(
         } catch (err) {
           activeScope = null;
           if (isCancellation(err) || requeueIfInterrupted()) {
-            if (!isClosed && !isDraft) {
-              pendingMentions = mergeMentions(targetMentions, pendingMentions);
+            if (!machine.isClosed && !machine.isDraft) {
+              machine.pendingMentions = mergeMentions(targetMentions, machine.pendingMentions);
               continue;
             }
             break;
@@ -435,31 +326,38 @@ export async function prReviewWorkflow(
         }
 
         const verdict = reviewOutput.verdict;
-        state.status = 'publishing';
-        const mentionTag =
-          useV2 && targetMentions.length > 0
-            ? `:m${targetMentions.map((m) => m.commentId).sort((a, b) => a - b).join(',')}`
-            : '';
+        machine.state.status = 'publishing';
         const publishResult = await publishActivities.publishReviewActivity({
-          repo: state.repo,
-          prNumber: state.prNumber,
+          repo: machine.state.repo,
+          prNumber: machine.state.prNumber,
           headSha: targetHeadSha,
-          round: state.round,
+          round: machine.state.round,
           verdict,
           summary: reviewOutput.summary,
           reviewBody: reviewOutput.reviewBody,
-          idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:r${state.round}${mentionTag}`,
+          idempotencyKey: buildReviewIdempotencyKey({
+            repo: machine.state.repo,
+            prNumber: machine.state.prNumber,
+            headSha: targetHeadSha,
+            round: machine.state.round,
+            useV2,
+            targetMentions,
+          }),
           modelSummary: reviewOutput.modelSummary,
         });
 
         if (publishResult.status === 'skipped:stale' || publishResult.status === 'skipped:closed') {
           if (publishResult.status === 'skipped:closed' && useV2) {
-            isClosed = true;
-            state.status = 'closed';
+            applyClosedSignal(machine);
             break;
           }
-          if (publishResult.status === 'skipped:stale' && targetMentions.length > 0 && !isClosed && !isDraft) {
-            pendingMentions = mergeMentions(targetMentions, pendingMentions);
+          if (
+            publishResult.status === 'skipped:stale' &&
+            targetMentions.length > 0 &&
+            !machine.isClosed &&
+            !machine.isDraft &&
+            handleInterruptOrRequeue(machine, targetMentions, true) === 'requeued'
+          ) {
             continue;
           }
           if (requeueIfInterrupted()) {
@@ -468,47 +366,30 @@ export async function prReviewWorkflow(
           break;
         }
 
-        if (useV2) {
-          for (const m of targetMentions) {
-            recordMentionIdLru(processedMentionIds, m.commentId);
-          }
-        }
-        state.publishedCount += 1;
-        state.lastReviewedSha = targetHeadSha;
-        if (publishResult.publishedAt) {
-          state.lastReviewedAt = publishResult.publishedAt;
-        }
-        state.lastVerdictEvent = verdict.event;
-        if (verdict.escalateToOwner) {
-          state.ownerNotified = true;
-        }
-        lastPatchIds = preflight.currentPatchIds;
-        state.lastError = undefined;
-        state.status = 'idle';
-        state.round += 1;
+        applyReviewPublished(machine, {
+          headSha: targetHeadSha,
+          publishedAt: publishResult.publishedAt,
+          verdictEvent: verdict.event,
+          escalateToOwner: verdict.escalateToOwner,
+          currentPatchIds: preflight.currentPatchIds,
+          targetMentions,
+          useV2,
+        });
         break;
       } catch (err) {
         activeScope = null;
         if (isCancellation(err)) {
-          if (isClosed) break;
-          if (isDraft) {
-            pendingSync = null;
-            pendingMentions = [];
-            break;
-          }
-          if (pendingSync !== null || pendingMentions.length > 0) {
-            pendingMentions = mergeMentions(targetMentions, pendingMentions);
+          const outcome = handleInterruptOrRequeue(machine, targetMentions);
+          if (outcome === 'requeued') {
             continue;
           }
           break;
         }
         // Keep the durable PR entity workflow alive across non-cancellation transient failures.
-        const message = err instanceof Error ? err.message : String(err);
-        state.status = 'error';
-        state.lastError = message.slice(0, 300);
+        applyReviewError(machine, err);
         await publishActivities
           .setReviewStatusActivity({
-            repo: state.repo,
+            repo: machine.state.repo,
             headSha: targetHeadSha,
             state: 'error',
             description: 'Review errored; push or mention to retry',
@@ -521,28 +402,11 @@ export async function prReviewWorkflow(
     if (
       (workflowInfo().continueAsNewSuggested ||
         workflowInfo().historyLength >= CONTINUE_AS_NEW_HISTORY_THRESHOLD) &&
-      !isClosed
+      !machine.isClosed
     ) {
-      await continueAsNew<typeof prReviewWorkflow>({
-        ...input,
-        baseSha: currentBaseSha,
-        headSha: state.currentHeadSha,
-        round: state.round,
-        lastReviewedSha: state.lastReviewedSha,
-        lastReviewedAt: state.lastReviewedAt,
-        lastPatchIds,
-        lastVerdictEvent: state.lastVerdictEvent,
-        ownerNotified: state.ownerNotified,
-        publishedCount: state.publishedCount,
-        carryoverSkippedCount: state.carryoverSkippedCount,
-        cancelledRunsCount: state.cancelledRunsCount,
-        isContinueAsNew: true,
-        initialPendingSync: pendingSync,
-        initialPendingMentions: pendingMentions,
-        initialProcessedMentionIds: [...processedMentionIds],
-      });
+      await continueAsNew<typeof prReviewWorkflow>(buildReviewContinueAsNewInput(input, machine));
     }
   }
 
-  return state;
+  return machine.state;
 }

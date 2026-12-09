@@ -22,9 +22,20 @@ import {
   type ManualPrSignal,
   type PrFindingsSnapshot,
   createEmptyRepairStreaks,
-  formatDefaultManagedBranch,
-  planAutoRepair,
 } from '../bulgasari/workflow-utils.js';
+import {
+  buildIssueContinueAsNewInput,
+  buildSyntheticRetryComment,
+  computeMonitoringPollTimeoutMs,
+  computeRepairFingerprint,
+  createInitialIssueState,
+  decideRepairExecution,
+  enqueueBounded,
+  isInImplementationPhase,
+  planAttentionAction,
+  shouldRunInitialTriage,
+  shouldWakeIssueWorkflow,
+} from '../core/issue-machine.js';
 import { classifyPrDisposition } from '../core/readiness.js';
 import {
   CONTINUE_AS_NEW_HISTORY_THRESHOLD,
@@ -42,12 +53,6 @@ export const closedSignal = defineSignal('closed');
 export const operatorRetrySignal = defineSignal('operatorRetry');
 export const operatorDismissSignal = defineSignal('operatorDismiss');
 export const getIssueStateQuery = defineQuery<IssueLifecycleState>('getIssueState');
-
-const MAX_QUEUED_SIGNALS = 50;
-const CHECKS_PENDING_POLL_MS = 5 * 60_000;
-const POST_PUSH_PENDING_POLL_MS = 30_000;
-const POST_PUSH_POLL_WINDOW_MS = 90_000;
-const OPEN_PR_IDLE_SWEEP_MS = 6 * 3600_000;
 
 function errorSummary(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
@@ -135,21 +140,7 @@ export async function issueLifecycleWorkflow(
     },
   });
 
-  const state: IssueLifecycleState = {
-    repo: input.repo,
-    issueNumber: input.issueNumber,
-    phase: input.phase ?? (input.prNumber ? 'monitoring' : 'triage'),
-    prNumber: input.prNumber,
-    branchName: input.branchName ?? formatDefaultManagedBranch(input.issueNumber),
-    headSha: input.headSha,
-    notifiedHead: input.notifiedHead,
-    repairStreaks: input.repairStreaks ?? createEmptyRepairStreaks(),
-    securityAdvisoryLocked: input.securityAdvisoryLocked ?? false,
-    codexThreadId: input.codexThreadId ?? null,
-    codexTurnCount: input.codexTurnCount ?? 0,
-    attentionState: input.attentionState ?? { active: false, reason: '', stage: '' },
-    lastSummary: input.lastSummary,
-  };
+  const state = createInitialIssueState(input);
 
   let currentTitle = input.title;
   let currentBody = input.body;
@@ -187,9 +178,7 @@ export async function issueLifecycleWorkflow(
   });
 
   setHandler(issueCommentSignal, (event) => {
-    if (pendingComments.length < MAX_QUEUED_SIGNALS) {
-      pendingComments.push(event);
-    }
+    enqueueBounded(pendingComments, event);
     if (
       state.phase === 'needs_attention' &&
       event.actorTrusted &&
@@ -202,9 +191,7 @@ export async function issueLifecycleWorkflow(
   setHandler(issueEditedSignal, (event) => {
     currentTitle = event.title;
     currentBody = event.body;
-    if (pendingEdits.length < MAX_QUEUED_SIGNALS) {
-      pendingEdits.push(event);
-    }
+    enqueueBounded(pendingEdits, event);
   });
 
   setHandler(prSignal, (event) => {
@@ -218,9 +205,7 @@ export async function issueLifecycleWorkflow(
       return;
     }
     prDirty = true;
-    if (pendingPrSignals.length < MAX_QUEUED_SIGNALS) {
-      pendingPrSignals.push(event);
-    }
+    enqueueBounded(pendingPrSignals, event);
     if (state.phase === 'needs_attention' && event.manual?.actorTrusted) {
       attentionActionRequested = 'retry';
     }
@@ -647,11 +632,12 @@ export async function issueLifecycleWorkflow(
 
   // Initial triage if launched directly via issues.opened (comments go through signalWithStart -> pendingComments)
   if (
-    !input.isContinueAsNew &&
-    input.triggerKind !== 'pr_signal' &&
-    input.triggerKind !== 'issue_comment' &&
-    state.phase === 'triage' &&
-    !isClosed
+    shouldRunInitialTriage({
+      isContinueAsNew: input.isContinueAsNew,
+      triggerKind: input.triggerKind,
+      phase: state.phase,
+      isClosed,
+    })
   ) {
     const initialDelivery = input.deliveryId ?? workflowInfo().runId;
     try {
@@ -688,30 +674,36 @@ export async function issueLifecycleWorkflow(
       break;
     }
 
-    if (attentionActionRequested === 'dismiss') {
+    if (attentionActionRequested !== null) {
+      const action = attentionActionRequested;
       attentionActionRequested = null;
-      pendingManual = null;
+      if (action === 'dismiss') {
+        pendingManual = null;
+      }
       await clearAttentionIfActive();
-      state.phase = state.prNumber ? 'monitoring' : 'triaged';
-    } else if (attentionActionRequested === 'retry') {
-      attentionActionRequested = null;
-      await clearAttentionIfActive();
-      if (state.prNumber) {
-        state.phase = 'monitoring';
+      const plan = planAttentionAction({
+        action,
+        hasPr: Boolean(state.prNumber),
+        hasPendingComments: pendingComments.length > 0,
+      });
+      if (plan.clearPendingManual) {
+        pendingManual = null;
+      }
+      state.phase = plan.nextPhase;
+      if (plan.resetRepairStreaks) {
         state.repairStreaks = createEmptyRepairStreaks();
+      }
+      if (plan.setPrDirty) {
         prDirty = true;
-      } else {
-        state.phase = 'triage';
-        if (pendingComments.length === 0) {
-          pendingComments.unshift({
+      }
+      if (plan.enqueueSyntheticRetryComment) {
+        pendingComments.unshift(
+          buildSyntheticRetryComment({
             deliveryId: `retry-${nextSeq()}`,
-            commentId: 0,
-            author: input.projectOwner,
-            actorTrusted: true,
+            projectOwner: input.projectOwner,
             title: currentTitle,
-            body: 'Operator requested retry.',
-          });
-        }
+          }),
+        );
       }
     }
 
@@ -729,11 +721,7 @@ export async function issueLifecycleWorkflow(
       }
       currentTitle = comment.title || currentTitle;
       try {
-        const inImplPhase =
-          Boolean(state.prNumber) ||
-          state.phase === 'implementing' ||
-          state.phase === 'monitoring' ||
-          state.phase === 'pr_repair';
+        const inImplPhase = isInImplementationPhase(state);
 
         if (inImplPhase) {
           state.phase = 'implementing';
@@ -782,11 +770,7 @@ export async function issueLifecycleWorkflow(
 
     if (pendingEdits.length > 0 && state.phase !== 'needs_attention') {
       const latestEdit = pendingEdits.splice(0, pendingEdits.length).pop()!;
-      const inImplPhase =
-        Boolean(state.prNumber) ||
-        state.phase === 'implementing' ||
-        state.phase === 'monitoring' ||
-        state.phase === 'pr_repair';
+      const inImplPhase = isInImplementationPhase(state);
       if (inImplPhase) {
         try {
           const out = await runCodingStage({
@@ -893,46 +877,35 @@ export async function issueLifecycleWorkflow(
             continue;
           }
           case 'needs_repair': {
-            const fingerprint = JSON.stringify({
-              head: recon.headSha,
-              base: recon.defaultSha,
+            const fingerprint = computeRepairFingerprint({
+              headSha: recon.headSha,
+              defaultSha: recon.defaultSha,
               cause: disposition.cause,
               findings: disposition.findings,
               manualId: activeManual?.id ?? null,
             });
-            const unchanged = state.repairStreaks.attemptedFingerprint === fingerprint;
-            const nowMs = Date.now();
+            const decision = decideRepairExecution({
+              activeManual,
+              repairStreaks: state.repairStreaks,
+              findings: disposition.findings,
+              fingerprint,
+              nowMs: Date.now(),
+            });
 
-            let shouldRepair = false;
-            if (activeManual) {
-              if (!unchanged) {
-                shouldRepair = true;
-                state.repairStreaks = {
-                  ...createEmptyRepairStreaks(),
-                  attemptedFingerprint: fingerprint,
-                };
+            if (decision.kind === 'stop') {
+              state.repairStreaks = decision.streaks;
+              if (decision.reason) {
+                await control.postIdempotentCommentActivity({
+                  repo: state.repo,
+                  issueNumber: recon.prNumber,
+                  markerKey: `pr-repair-limit:${recon.prNumber}:${recon.headSha.slice(0, 8)}:${nextSeq()}`,
+                  body: `**Automatic repair stopped** — bulgasaribot stopped repairing this pull request at \`${recon.headSha}\`: ${decision.reason}. Mention \`@bulgasaribot\` in a comment to request another repair, or fix the cause manually; the limits reset when the pull request becomes merge-ready.`,
+                });
               }
-            } else {
-              const plan = planAutoRepair(state.repairStreaks, disposition.findings, unchanged, nowMs);
-              if (plan.kind === 'stop') {
-                state.repairStreaks = { ...plan.streaks, attemptedFingerprint: fingerprint };
-                if (plan.reason) {
-                  await control.postIdempotentCommentActivity({
-                    repo: state.repo,
-                    issueNumber: recon.prNumber,
-                    markerKey: `pr-repair-limit:${recon.prNumber}:${recon.headSha.slice(0, 8)}:${nextSeq()}`,
-                    body: `**Automatic repair stopped** — bulgasaribot stopped repairing this pull request at \`${recon.headSha}\`: ${plan.reason}. Mention \`@bulgasaribot\` in a comment to request another repair, or fix the cause manually; the limits reset when the pull request becomes merge-ready.`,
-                  });
-                }
-              } else if (plan.kind === 'start_cooling') {
-                state.repairStreaks = plan.streaks;
-              } else if (plan.kind === 'queue') {
-                state.repairStreaks = { ...plan.streaks, attemptedFingerprint: fingerprint };
-                shouldRepair = true;
-              }
-            }
-
-            if (shouldRepair) {
+            } else if (decision.kind === 'cooling') {
+              state.repairStreaks = decision.streaks;
+            } else if (decision.kind === 'repair') {
+              state.repairStreaks = decision.streaks;
               state.phase = 'pr_repair';
               const consumedManual = activeManual;
               pendingManual = null;
@@ -975,55 +948,46 @@ export async function issueLifecycleWorkflow(
         workflowInfo().historyLength >= CONTINUE_AS_NEW_HISTORY_THRESHOLD) &&
       !isClosed
     ) {
-      await continueAsNew<typeof issueLifecycleWorkflow>({
-        ...input,
-        title: currentTitle,
-        body: currentBody,
-        isContinueAsNew: true,
-        phase: state.phase,
-        prNumber: state.prNumber,
-        branchName: state.branchName,
-        headSha: state.headSha,
-        notifiedHead: state.notifiedHead,
-        repairStreaks: state.repairStreaks,
-        securityAdvisoryLocked: state.securityAdvisoryLocked,
-        implementationBrief,
-        lastSummary: state.lastSummary,
-        codexThreadId: state.codexThreadId,
-        codexTurnCount: state.codexTurnCount,
-        codexLastTurnAtMs,
-        codexLastInputTokens,
-        attentionState: state.attentionState,
-        checksPending,
-        prDirty,
-        pendingComments,
-        pendingEdits,
-        pendingPrSignals,
-        pendingManual,
-        eventSeq,
-      });
+      await continueAsNew<typeof issueLifecycleWorkflow>(
+        buildIssueContinueAsNewInput({
+          input,
+          state,
+          currentTitle,
+          currentBody,
+          implementationBrief,
+          codexLastTurnAtMs,
+          codexLastInputTokens,
+          checksPending,
+          prDirty,
+          pendingComments,
+          pendingEdits,
+          pendingPrSignals,
+          pendingManual,
+          eventSeq,
+        }),
+      );
     }
 
     const wakePredicate = () =>
-      isClosed ||
-      attentionActionRequested !== null ||
-      (state.phase !== 'needs_attention' &&
-        (pendingComments.length > 0 ||
-          pendingEdits.length > 0 ||
-          (Boolean(state.prNumber) && (pendingPrSignals.length > 0 || prDirty))));
+      shouldWakeIssueWorkflow({
+        isClosed,
+        attentionActionRequested,
+        phase: state.phase,
+        pendingCommentsCount: pendingComments.length,
+        pendingEditsCount: pendingEdits.length,
+        prNumber: state.prNumber,
+        pendingPrSignalsCount: pendingPrSignals.length,
+        prDirty,
+      });
 
     if (state.prNumber && state.phase !== 'needs_attention') {
-      const nowMs = Date.now();
-      let timeoutMs = OPEN_PR_IDLE_SWEEP_MS;
-      if (checksPending) {
-        timeoutMs =
-          lastPushAtMs > 0 && nowMs - lastPushAtMs < POST_PUSH_POLL_WINDOW_MS
-            ? POST_PUSH_PENDING_POLL_MS
-            : CHECKS_PENDING_POLL_MS;
-      } else if (state.repairStreaks.coolUntilMs && state.repairStreaks.coolUntilMs > nowMs) {
-        timeoutMs = Math.min(OPEN_PR_IDLE_SWEEP_MS, state.repairStreaks.coolUntilMs - nowMs);
-      }
-      const fired = await condition(wakePredicate, Math.max(1000, timeoutMs));
+      const timeoutMs = computeMonitoringPollTimeoutMs({
+        checksPending,
+        lastPushAtMs,
+        coolUntilMs: state.repairStreaks.coolUntilMs,
+        nowMs: Date.now(),
+      });
+      const fired = await condition(wakePredicate, timeoutMs);
       if (!fired && !isClosed && state.prNumber) {
         prDirty = true;
       }
