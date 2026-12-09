@@ -39,7 +39,7 @@ spec:
                       - rock5bp
       containers:
         - name: worker
-          image: ghcr.io/isac322/agent-platform:sha-84d3ea6af3bd@sha256:d46042a67e0207aa0433868e62d2b102d9d9904cfc2759697fcf058ca00ed935
+          image: ghcr.io/isac322/agent-platform:sha-9aaa0699d19a@sha256:bfce39e2a303715769c0909cfec0df9ac4e781104bc24cdc981b514789f2e070
           ports:
             - name: health
               containerPort: 8084
