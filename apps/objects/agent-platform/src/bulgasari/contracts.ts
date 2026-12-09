@@ -573,26 +573,26 @@ export function buildBulgasariTaskPrompt(params: {
   const modeInstructions: string[] = [];
   if (params.mode === 'triage') {
     modeInstructions.push(
-      'Mode: triage. Follow `isac-issue-triage` (along with `issue-validation`, `five-whys-root-cause-analysis`, `isac-multi-agent-consensus`, `isac-decision-brief`, `isac-github-publishing`).',
+      'Mode: triage. Follow `/etc/codex/playbooks/issue-triage.md`.',
       `Valid catalog labels: ${AGENT_VISIBLE_LABELS.join(', ')}.`,
       'Establish reproduction by isolated execution, identify root cause or evaluate the proposal, choose catalog labels and one concise English comment, and file `security_advisory` ONLY if a vulnerability is suspected/confirmed (with zero public comment/labels).',
       'Do NOT edit tracked files or commit during triage.',
     );
   } else if (params.mode === 'implement') {
     modeInstructions.push(
-      'Mode: implement. Follow `isac-issue-to-pr` strictly: agree on a QA list before coding, implement with TDD, run fast local gates (`local_checks`), verify old-fails/new-passes, run an independent subagent review before finishing, commit everything cleanly on the issue branch, and return ImplementResult JSON.',
+      'Mode: implement. Follow `/etc/codex/playbooks/issue-implement.md` strictly: agree on a QA list before coding, implement with TDD, run fast local gates (`local_checks`), verify old-fails/new-passes, run an independent subagent review before finishing, commit everything cleanly on the issue branch, and return ImplementResult JSON.',
     );
     if (params.implementationBrief) {
       modeInstructions.push(`Implementation brief from triage:\n${params.implementationBrief}`);
     }
   } else if (params.mode === 'followup') {
     modeInstructions.push(
-      'Mode: followup. Follow `isac-issue-to-pr` (followup mode) and `receiving-code-review`.',
+      'Mode: followup. Follow `/etc/codex/playbooks/issue-implement.md` (`followup` section).',
       `Evaluate the new issue comment or edit on branch ${branch} against repository evidence, commit updates if needed (merging origin/${params.defaultBranch} first if updating base — never rebase or force-push), run fast local gates, and return ImplementResult JSON.`,
     );
   } else {
     modeInstructions.push(
-      'Mode: pr_repair. Follow `isac-issue-to-pr` (followup mode) and `receiving-code-review`.',
+      'Mode: pr_repair. Follow `/etc/codex/playbooks/issue-implement.md` (`pr_repair` section).',
       `First fetch origin and inspect existing commits on origin/${branch}; merge origin/${params.defaultBranch} if behind or conflicting (never rebase or force-push).`,
       'Resolve all failing CI checks, change requests, unresolved review threads, and any manual maintainer instructions in one coherent pass, run targeted local checks, commit on the issue branch, and return ImplementResult JSON.',
       'For any `haechibot[bot]` `REQUEST_CHANGES` unresolved suspicion ("prove or fix"), respond either with a code fix or a failing-before/passing-after probe test commit (`status: "ready"`). Return `status: "no_change"` only if every blocker is demonstrably invalid as-is.',

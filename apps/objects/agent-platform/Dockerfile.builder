@@ -91,7 +91,7 @@ RUN usermod --login agent --home /home/agent node \
   && groupmod --new-name agent node \
   && install -d -o 1000 -g 1000 -m 0700 /home/agent
 
-RUN install -d -m 0755 /etc/issue-agent /opt/issue-agent/bin /opt/issue-agent/sccache-bin /etc/codex /etc/codex/skills /etc/codex/hooks
+RUN install -d -m 0755 /etc/issue-agent /opt/issue-agent/bin /opt/issue-agent/sccache-bin /etc/codex /etc/codex/playbooks /etc/codex/hooks
 COPY --chmod=0755 agent-platform/builder/sccache-cc /opt/issue-agent/sccache-bin/cc
 RUN for name in gcc c++ g++; do ln -s cc "/opt/issue-agent/sccache-bin/$name"; done
 COPY --chmod=0644 agent-platform/builder/gitconfig /etc/issue-agent/gitconfig
@@ -100,8 +100,7 @@ COPY --chmod=0755 agent-platform/builder/docker-smoke /opt/issue-agent/bin/docke
 
 COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md /etc/codex/
 COPY --chmod=0644 agent-platform/codex/builder_managed_config.toml /etc/codex/managed_config.toml
-COPY agent-platform/skills/ /etc/codex/skills/
-RUN find /etc/codex/skills -type d -exec chmod 0755 {} + && find /etc/codex/skills -type f -exec chmod 0644 {} +
+COPY --chmod=0644 agent-platform/codex/playbooks/issue-triage.md agent-platform/codex/playbooks/issue-implement.md /etc/codex/playbooks/
 
 WORKDIR /app
 

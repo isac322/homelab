@@ -673,7 +673,7 @@ export async function runCodexPrReview(
       `Base branch: ${options.baseRef} (${options.baseSha}), PR head SHA: ${options.headSha}.`,
       roundGuidance,
       tierGuidance,
-      `Follow /etc/codex/pr-review.md, discovering repository conventions strictly from \`origin/${options.baseRef}\` (\`AGENTS.md\`, \`CLAUDE.md\`, \`**/AGENTS.md\`).`,
+      `Follow /etc/codex/playbooks/pr-review.md, discovering repository conventions strictly from \`origin/${options.baseRef}\` (\`AGENTS.md\`, \`CLAUDE.md\`, \`**/AGENTS.md\`).`,
       'Platform sandbox rule: do NOT run repository test suites, full builds, linters, typecheckers, or Docker builds (CI owns those checks); use read-only git/rg, CodeGraph (when enabled), and short self-contained math/parsing checks only.',
       'Only P0 and P1 findings block merge; classify P2/P3 as advisory. Return valid JSON matching outputSchema.',
       ...(memoryLines.length > 0 ? ['', ...memoryLines] : []),

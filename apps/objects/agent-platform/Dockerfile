@@ -49,8 +49,9 @@ RUN cd /opt/agent-platform/tools \
   && ln -s /opt/agent-platform/tools/node_modules/@colbymchenry/codegraph/npm-shim.js /usr/local/bin/codegraph \
   && codegraph --version
 
-RUN install -d -m 0755 /etc/codex /etc/codex/hooks
-COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md agent-platform/codex/pr-review.md /etc/codex/
+RUN install -d -m 0755 /etc/codex /etc/codex/playbooks /etc/codex/hooks
+COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md /etc/codex/
+COPY --chmod=0644 agent-platform/codex/playbooks/pr-review.md /etc/codex/playbooks/
 
 WORKDIR /app
 
