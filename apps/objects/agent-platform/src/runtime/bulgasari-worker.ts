@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { ApplicationFailure, Context } from '@temporalio/activity';
-import { NativeConnection, Worker } from '@temporalio/worker';
+import { Worker } from '@temporalio/worker';
 import type { BulgasariBuilderActivities } from '../activities/index.js';
 import {
   MAX_VISUAL_ARTIFACTS,
@@ -19,10 +19,12 @@ import {
   validateRelativeConfinedPath,
 } from '../bulgasari/contracts.js';
 import { loadAllRepoProfiles, resolveBulgasariRepoProfile } from '../config/profiles.js';
+import { runHardenedGitChecked, withRepoLock } from '../gateway/git-exec.js';
 import { runBulgasariCodexTask } from '../harness/codex-runner.js';
 import { readTokenFromFile } from './github.js';
 import { verifyVisualMagicHeader } from './github-bulgasari.js';
 import { uploadFileViaPresignedUrl } from './s3.js';
+import { connectTemporalNativeWithRetry } from './temporal-client.js';
 
 const execFileAsync = promisify(execFile);
 const SHA_RE = /^[0-9a-f]{40}$/i;
@@ -30,25 +32,47 @@ const SAFE_VISUAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 let activeCodingActivities = 0;
 let activeJanitorLeaseUntil = 0;
-const builderRepoLocks = new Map<string, Promise<void>>();
 
-async function withBuilderRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
-  const prev = builderRepoLocks.get(repo) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chained = prev.then(() => current, () => current);
-  builderRepoLocks.set(repo, chained);
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (builderRepoLocks.get(repo) === chained) {
-      builderRepoLocks.delete(repo);
+function allowlistedToolEnv(): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    HOME: process.env.HOME ?? '/tmp',
+    TMPDIR: process.env.TMPDIR ?? '/tmp',
+    LANG: 'C.UTF-8',
+  };
+}
+
+async function dirMaxMtimeMs(rootDir: string, maxDepth = 4): Promise<number> {
+  const rootStat = await fs.stat(rootDir);
+  let maxMtime = rootStat.mtimeMs;
+  if (!rootStat.isDirectory() || maxDepth <= 0) {
+    return maxMtime;
+  }
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }];
+  while (stack.length > 0) {
+    const item = stack.pop()!;
+    let entries;
+    try {
+      entries = await fs.readdir(item.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(item.dir, entry.name);
+      try {
+        const st = await fs.lstat(fullPath);
+        if (st.mtimeMs > maxMtime) {
+          maxMtime = st.mtimeMs;
+        }
+        if (st.isDirectory() && item.depth + 1 < maxDepth) {
+          stack.push({ dir: fullPath, depth: item.depth + 1 });
+        }
+      } catch {
+        // Ignore transiently disappearing cache files
+      }
     }
   }
+  return maxMtime;
 }
 
 export function buildJanitorPruneRequest(nowSec = Math.floor(Date.now() / 1000)): {
@@ -64,19 +88,6 @@ export function buildJanitorPruneRequest(nowSec = Math.floor(Date.now() / 1000))
 /** True when workflow explicitly flagged a lost turn or Temporal is retrying the activity. */
 export function isLostTurnRetry(inputFlag: boolean | undefined, attempt: number): boolean {
   return Boolean(inputFlag) || attempt > 1;
-}
-
-async function connectWithRetry(address: string): Promise<NativeConnection> {
-  let attempt = 0;
-  while (true) {
-    attempt += 1;
-    try {
-      return await NativeConnection.connect({ address });
-    } catch (err) {
-      if (attempt >= 30) throw err;
-      await new Promise((r) => setTimeout(r, Math.min(5000, attempt * 1000)));
-    }
-  }
 }
 
 function repoSlugToParts(repo: string): { owner: string; name: string; safeSlug: string } {
@@ -107,28 +118,6 @@ export function issueWorktreePaths(params: {
   return { mirrorDir, worktreesParent, worktreePath, codexHomeDir, scratchDir };
 }
 
-async function runGitAuth(
-  args: string[],
-  opts: { cwd?: string; token?: string; timeoutMs?: number },
-): Promise<{ stdout: string; stderr: string }> {
-  const fullArgs = [...args];
-  if (opts.token) {
-    const basic = Buffer.from(`x-access-token:${opts.token}`, 'utf8').toString('base64');
-    fullArgs.unshift('-c', `http.https://github.com/.extraheader=Authorization: Basic ${basic}`);
-  }
-  const res = await execFileAsync('git', fullArgs, {
-    cwd: opts.cwd,
-    timeout: opts.timeoutMs ?? 120_000,
-    maxBuffer: 16 * 1024 * 1024,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_ASKPASS: 'false',
-    },
-  });
-  return { stdout: res.stdout, stderr: res.stderr };
-}
-
 async function ensurePersistentIssueWorktree(params: {
   checkoutsDir: string;
   repo: string;
@@ -137,7 +126,13 @@ async function ensurePersistentIssueWorktree(params: {
   defaultBranch: string;
   mode: string;
   token: string;
-}): Promise<{ worktreePath: string; mirrorDir: string; scratchDir: string; codexHomeDir: string }> {
+}): Promise<{
+  worktreePath: string;
+  mirrorDir: string;
+  scratchDir: string;
+  codexHomeDir: string;
+  codegraphSynced: boolean;
+}> {
   const paths = issueWorktreePaths({
     checkoutsDir: params.checkoutsDir,
     repo: params.repo,
@@ -148,31 +143,32 @@ async function ensurePersistentIssueWorktree(params: {
   await fs.mkdir(paths.worktreesParent, { recursive: true });
   await fs.mkdir(paths.scratchDir, { recursive: true });
 
-  await withBuilderRepoLock(params.repo, async () => {
+  await withRepoLock(`builder:${params.repo}`, async () => {
     const remoteUrl = `https://github.com/${params.repo}.git`;
     let mirrorReady = false;
     try {
       await fs.access(path.join(paths.mirrorDir, 'HEAD'));
-      await runGitAuth(['--git-dir', paths.mirrorDir, 'remote', 'get-url', 'origin'], {});
+      await runHardenedGitChecked({ args: ['--git-dir', paths.mirrorDir, 'remote', 'get-url', 'origin'] });
       mirrorReady = true;
     } catch {
       mirrorReady = false;
     }
     if (!mirrorReady) {
       await fs.rm(paths.mirrorDir, { recursive: true, force: true });
-      await runGitAuth(['init', '--bare', paths.mirrorDir], {});
-      await runGitAuth(['--git-dir', paths.mirrorDir, 'remote', 'add', 'origin', remoteUrl], {});
+      await runHardenedGitChecked({ args: ['init', '--bare', paths.mirrorDir] });
+      await runHardenedGitChecked({ args: ['--git-dir', paths.mirrorDir, 'remote', 'add', 'origin', remoteUrl] });
     }
 
-    await runGitAuth(
-      ['--git-dir', paths.mirrorDir, 'fetch', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'],
-      { token: params.token, timeoutMs: 180_000 },
-    );
+    await runHardenedGitChecked({
+      args: ['--git-dir', paths.mirrorDir, 'fetch', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'],
+      token: params.token,
+      timeoutMs: 180_000,
+    });
 
     let worktreeExists = false;
     try {
       await fs.access(path.join(paths.worktreePath, '.git'));
-      await runGitAuth(['rev-parse', '--is-inside-work-tree'], { cwd: paths.worktreePath });
+      await runHardenedGitChecked({ args: ['rev-parse', '--is-inside-work-tree'], cwd: paths.worktreePath });
       worktreeExists = true;
     } catch {
       worktreeExists = false;
@@ -180,39 +176,43 @@ async function ensurePersistentIssueWorktree(params: {
 
     if (worktreeExists) {
       try {
-        const remoteBranchRes = await runGitAuth(
-          ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${params.branchName}`],
-          {},
-        ).catch(() => null);
+        const remoteBranchRes = await runHardenedGitChecked({
+          args: ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${params.branchName}`],
+        }).catch(() => null);
         const remoteBranchTip = remoteBranchRes?.stdout.trim() || null;
         if (remoteBranchTip && SHA_RE.test(remoteBranchTip)) {
           const localHeadTip = (
-            await runGitAuth(['rev-parse', '--verify', 'HEAD'], { cwd: paths.worktreePath })
+            await runHardenedGitChecked({ args: ['rev-parse', '--verify', 'HEAD'], cwd: paths.worktreePath })
           ).stdout.trim();
           if (localHeadTip !== remoteBranchTip) {
-            const remoteIsAncestor = await runGitAuth(
-              ['merge-base', '--is-ancestor', remoteBranchTip, localHeadTip],
-              { cwd: paths.worktreePath },
-            )
+            const remoteIsAncestor = await runHardenedGitChecked({
+              args: ['merge-base', '--is-ancestor', remoteBranchTip, localHeadTip],
+              cwd: paths.worktreePath,
+            })
               .then(() => true)
               .catch(() => false);
             if (!remoteIsAncestor) {
               // Human pushed commit(s) to the PR branch on GitHub; sync local worktree to origin tip.
-              await runGitAuth(['checkout', '-B', params.branchName, remoteBranchTip], {
+              await runHardenedGitChecked({
+                args: ['checkout', '--force', '-B', params.branchName, remoteBranchTip],
                 cwd: paths.worktreePath,
               });
-              await runGitAuth(['clean', '-fd', '-e', '.codegraph'], { cwd: paths.worktreePath });
+              await runHardenedGitChecked({
+                args: ['clean', '-fd', '-e', '.codegraph'],
+                cwd: paths.worktreePath,
+              });
             }
           }
         }
         if (params.mode === 'triage') {
           // Keep triage clean on latest default branch if branch has no unique commits
-          const countRes = await runGitAuth(
-            ['rev-list', '--count', `origin/${params.defaultBranch}..HEAD`],
-            { cwd: paths.worktreePath },
-          ).catch(() => ({ stdout: '0', stderr: '' }));
+          const countRes = await runHardenedGitChecked({
+            args: ['rev-list', '--count', `origin/${params.defaultBranch}..HEAD`],
+            cwd: paths.worktreePath,
+          }).catch(() => ({ stdout: '0', stderr: '', code: 0 }));
           if (Number.parseInt(countRes.stdout.trim(), 10) === 0) {
-            await runGitAuth(['checkout', '-B', params.branchName, `origin/${params.defaultBranch}`], {
+            await runHardenedGitChecked({
+              args: ['checkout', '--force', '-B', params.branchName, `origin/${params.defaultBranch}`],
               cwd: paths.worktreePath,
             });
           }
@@ -224,49 +224,50 @@ async function ensurePersistentIssueWorktree(params: {
 
     if (!worktreeExists) {
       await fs.rm(paths.worktreePath, { recursive: true, force: true });
-      await runGitAuth(['--git-dir', paths.mirrorDir, 'worktree', 'prune'], {});
+      await runHardenedGitChecked({ args: ['--git-dir', paths.mirrorDir, 'worktree', 'prune'] });
 
       // Check if branch exists on origin or locally; prefer remote origin/<branchName>
       let startPoint = `origin/${params.defaultBranch}`;
       try {
-        await runGitAuth(
-          ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${params.branchName}`],
-          {},
-        );
+        await runHardenedGitChecked({
+          args: ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${params.branchName}`],
+        });
         startPoint = `origin/${params.branchName}`;
       } catch {
         try {
-          await runGitAuth(
-            ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/heads/${params.branchName}`],
-            {},
-          );
+          await runHardenedGitChecked({
+            args: ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/heads/${params.branchName}`],
+          });
           startPoint = params.branchName;
         } catch {
           startPoint = `origin/${params.defaultBranch}`;
         }
       }
 
-      await runGitAuth(
-        [
+      await runHardenedGitChecked({
+        args: [
           '--git-dir',
           paths.mirrorDir,
           'worktree',
           'add',
+          '--force',
           '-B',
           params.branchName,
           paths.worktreePath,
           startPoint,
         ],
-        {},
-      );
+      });
     }
   });
 
   // Sync CodeGraph index best-effort (init if absent, matching haechi-worker)
+  let codegraphSynced = false;
+  const toolEnv = allowlistedToolEnv();
   try {
     await execFileAsync('codegraph', ['unlock', paths.worktreePath], {
       cwd: paths.worktreePath,
       timeout: 15_000,
+      env: toolEnv,
     }).catch(() => undefined);
     let hasIndex = false;
     try {
@@ -280,12 +281,14 @@ async function ensurePersistentIssueWorktree(params: {
         await execFileAsync('codegraph', ['sync', '-q', paths.worktreePath], {
           cwd: paths.worktreePath,
           timeout: 90_000,
+          env: toolEnv,
         });
-        hasIndex = true;
+        codegraphSynced = true;
       } catch {
         await execFileAsync('codegraph', ['uninit', '-f', paths.worktreePath], {
           cwd: paths.worktreePath,
           timeout: 30_000,
+          env: toolEnv,
         }).catch(() => undefined);
         hasIndex = false;
       }
@@ -294,10 +297,13 @@ async function ensurePersistentIssueWorktree(params: {
       await execFileAsync('codegraph', ['init', '--yes', '--local-only', paths.worktreePath], {
         cwd: paths.worktreePath,
         timeout: 120_000,
+        env: toolEnv,
       });
+      codegraphSynced = true;
     }
   } catch {
     // CodeGraph indexing is best-effort
+    codegraphSynced = false;
   }
 
   return {
@@ -305,28 +311,49 @@ async function ensurePersistentIssueWorktree(params: {
     mirrorDir: paths.mirrorDir,
     scratchDir: paths.scratchDir,
     codexHomeDir: paths.codexHomeDir,
+    codegraphSynced,
   };
 }
 
 async function cleanupContainersReferencingPath(targetPath: string): Promise<void> {
   try {
-    const { stdout } = await execFileAsync('docker', ['ps', '-q'], { timeout: 10_000 });
+    const toolEnv = allowlistedToolEnv();
+    const { stdout } = await execFileAsync('docker', ['ps', '-q'], { timeout: 10_000, env: toolEnv });
     const ids = stdout.trim().split(/\s+/).filter(Boolean);
     if (ids.length === 0) return;
     const { stdout: inspectOut } = await execFileAsync(
       'docker',
-      ['inspect', '--format', '{{.Id}} {{json .Mounts}}', ...ids],
-      { timeout: 10_000 },
+      ['inspect', '--format', '{{.Id}}\t{{json .Mounts}}', ...ids],
+      { timeout: 10_000, env: toolEnv },
     );
     const matches: string[] = [];
+    const targetPrefix = `${targetPath.replace(/\/+$/, '')}/`;
+    const normalizedTarget = targetPath.replace(/\/+$/, '');
     for (const line of inspectOut.split('\n')) {
-      if (line.includes(targetPath)) {
-        const id = line.split(' ', 1)[0];
-        if (id) matches.push(id);
+      const tabIdx = line.indexOf('\t');
+      if (tabIdx <= 0) continue;
+      const id = line.slice(0, tabIdx).trim();
+      const mountsRaw = line.slice(tabIdx + 1).trim();
+      try {
+        const mounts = JSON.parse(mountsRaw) as Array<{ Source?: string }>;
+        if (
+          Array.isArray(mounts) &&
+          mounts.some(
+            (m) =>
+              typeof m.Source === 'string' &&
+              (m.Source === normalizedTarget || m.Source.startsWith(targetPrefix)),
+          )
+        ) {
+          matches.push(id);
+        }
+      } catch {
+        // Ignore unparseable mount metadata
       }
     }
     if (matches.length > 0) {
-      await execFileAsync('docker', ['rm', '-f', ...matches], { timeout: 20_000 }).catch(() => undefined);
+      await execFileAsync('docker', ['rm', '-f', ...matches], { timeout: 20_000, env: toolEnv }).catch(
+        () => undefined,
+      );
     }
   } catch {
     // Best-effort cleanup on cancellation
@@ -475,8 +502,8 @@ export function createBulgasariBuilderActivities(options: {
     async runBulgasariCodingActivity(input) {
       const ctx = Context.current();
       const janitorDir = path.join(options.checkoutsDir, '.issue-agent-janitor');
-      const janitorStatusFile = path.join(janitorDir, 'status');
-      const janitorPruneRequestFile = path.join(janitorDir, 'prune-request');
+      const janitorStatusDir = process.env.ISSUE_AGENT_JANITOR_STATUS_DIR ?? janitorDir;
+      const janitorStatusFile = path.join(janitorStatusDir, 'status');
       const observedLease = activeJanitorLeaseUntil;
       while (observedLease > Math.floor(Date.now() / 1000) && activeJanitorLeaseUntil === observedLease) {
         if (ctx.cancellationSignal.aborted) {
@@ -486,16 +513,9 @@ export function createBulgasariBuilderActivities(options: {
         try {
           const st = JSON.parse(await fs.readFile(janitorStatusFile, 'utf8')) as {
             last_prune_lease?: number | null;
-            checked_at?: number | null;
+            last_seen_lease?: number | null;
           };
-          if (st.last_prune_lease === observedLease) {
-            break;
-          }
-          const requestExists = await fs
-            .access(janitorPruneRequestFile)
-            .then(() => true)
-            .catch(() => false);
-          if (!requestExists && (st.checked_at ?? 0) >= observedLease - 1200 + 5) {
+          if (st.last_seen_lease === observedLease || st.last_prune_lease === observedLease) {
             break;
           }
         } catch {
@@ -559,6 +579,8 @@ export function createBulgasariBuilderActivities(options: {
           profile,
           repoRoot: ws.worktreePath,
           persistentCodexHome: ws.codexHomeDir,
+          scratchDir: ws.scratchDir,
+          enableCodeGraph: ws.codegraphSynced,
           resumeThreadId: input.resumeThreadId,
           priorTurnCount: input.priorTurnCount,
           priorLastTurnAtMs: input.priorLastTurnAtMs,
@@ -582,12 +604,16 @@ export function createBulgasariBuilderActivities(options: {
         // Best-effort turn JSONL log upload via presigned PUT (keeps Temporal history clean)
         if (input.logPutUrl && result.eventLogs.length > 0) {
           const tmpLog = path.join(ws.scratchDir, `${input.runId}.jsonl`);
-          await fs.writeFile(tmpLog, `${result.eventLogs.join('\n')}\n`, 'utf8');
-          await uploadFileViaPresignedUrl({
-            presignedUrl: input.logPutUrl,
-            filePath: tmpLog,
-            contentType: 'application/x-ndjson',
-          }).catch(() => undefined);
+          try {
+            await fs.writeFile(tmpLog, `${result.eventLogs.join('\n')}\n`, 'utf8');
+            await uploadFileViaPresignedUrl({
+              presignedUrl: input.logPutUrl,
+              filePath: tmpLog,
+              contentType: 'application/x-ndjson',
+            }).catch(() => undefined);
+          } finally {
+            await fs.rm(tmpLog, { force: true }).catch(() => undefined);
+          }
         }
 
         return {
@@ -627,38 +653,41 @@ export function createBulgasariBuilderActivities(options: {
         repo: input.repo,
         issueNumber: input.issueNumber,
       });
-      const symRes = await runGitAuth(['symbolic-ref', '--short', 'HEAD'], {
+      const symRes = await runHardenedGitChecked({
+        args: ['symbolic-ref', '--short', 'HEAD'],
         cwd: paths.worktreePath,
-      }).catch(() => ({ stdout: '', stderr: '' }));
+      }).catch(() => ({ stdout: '', stderr: '', code: 0 }));
       const attachedBranch = symRes.stdout.trim();
       if (attachedBranch !== input.branchName) {
         throw new Error(
           `Worktree HEAD is "${attachedBranch || 'detached'}", expected branch "${input.branchName}"`,
         );
       }
-      const headRes = await runGitAuth(['rev-parse', '--verify', 'HEAD'], { cwd: paths.worktreePath });
+      const headRes = await runHardenedGitChecked({ args: ['rev-parse', '--verify', 'HEAD'], cwd: paths.worktreePath });
       const headSha = headRes.stdout.trim();
-      const baseRes = await runGitAuth(['merge-base', `origin/${input.defaultBranch}`, 'HEAD'], {
+      const baseRes = await runHardenedGitChecked({
+        args: ['merge-base', `origin/${input.defaultBranch}`, 'HEAD'],
         cwd: paths.worktreePath,
       });
       const baseSha = baseRes.stdout.trim();
-      const remoteRes = await runGitAuth(
-        ['rev-parse', '--verify', `refs/remotes/origin/${input.branchName}`],
-        { cwd: paths.worktreePath },
-      ).catch(() => ({ stdout: '', stderr: '' }));
+      const remoteRes = await runHardenedGitChecked({
+        args: ['rev-parse', '--verify', `refs/remotes/origin/${input.branchName}`],
+        cwd: paths.worktreePath,
+      }).catch(() => ({ stdout: '', stderr: '', code: 0 }));
       const remoteHeadSha = SHA_RE.test(remoteRes.stdout.trim()) ? remoteRes.stdout.trim() : null;
 
       // Guard against empty diff / no new commits relative to default branch
-      const aheadCountRes = await runGitAuth(
-        ['rev-list', '--count', `${baseSha}..${headSha}`],
-        { cwd: paths.worktreePath },
-      );
+      const aheadCountRes = await runHardenedGitChecked({
+        args: ['rev-list', '--count', `${baseSha}..${headSha}`],
+        cwd: paths.worktreePath,
+      });
       const aheadCount = Number.parseInt(aheadCountRes.stdout.trim(), 10);
 
       let bundleInfo: { bytes: number; sha256: string } | null = null;
       if (aheadCount > 0 && headSha !== remoteHeadSha) {
         if (remoteHeadSha) {
-          await runGitAuth(['merge-base', '--is-ancestor', remoteHeadSha, headSha], {
+          await runHardenedGitChecked({
+            args: ['merge-base', '--is-ancestor', remoteHeadSha, headSha],
             cwd: paths.worktreePath,
           }).catch(() => {
             throw new Error(
@@ -672,11 +701,13 @@ export function createBulgasariBuilderActivities(options: {
         await fs.mkdir(paths.scratchDir, { recursive: true });
         const tmpBundle = path.join(paths.scratchDir, `handoff-${headSha.slice(0, 12)}.bundle`);
         try {
-          await runGitAuth(['bundle', 'create', tmpBundle, `^${baseSha}`, `refs/heads/${input.branchName}`], {
+          await runHardenedGitChecked({
+            args: ['bundle', 'create', tmpBundle, `^${baseSha}`, `refs/heads/${input.branchName}`],
             cwd: paths.worktreePath,
             timeoutMs: 120_000,
           }).catch(async () => {
-            await runGitAuth(['bundle', 'create', tmpBundle, bundleRange], {
+            await runHardenedGitChecked({
+              args: ['bundle', 'create', tmpBundle, bundleRange],
               cwd: paths.worktreePath,
               timeoutMs: 120_000,
             });
@@ -753,16 +784,17 @@ export function createBulgasariBuilderActivities(options: {
 
       let removedWorktree = false;
       try {
-        await withBuilderRepoLock(input.repo, async () => {
-          await runGitAuth(
-            ['--git-dir', paths.mirrorDir, 'worktree', 'remove', '--force', paths.worktreePath],
-            {},
-          ).catch(() => undefined);
+        await withRepoLock(`builder:${input.repo}`, async () => {
+          await runHardenedGitChecked({
+            args: ['--git-dir', paths.mirrorDir, 'worktree', 'remove', '--force', paths.worktreePath],
+          }).catch(() => undefined);
           await fs.rm(paths.worktreePath, { recursive: true, force: true });
-          await runGitAuth(['--git-dir', paths.mirrorDir, 'worktree', 'prune'], {}).catch(() => undefined);
-          await runGitAuth(['--git-dir', paths.mirrorDir, 'branch', '-D', input.branchName], {}).catch(
+          await runHardenedGitChecked({ args: ['--git-dir', paths.mirrorDir, 'worktree', 'prune'] }).catch(
             () => undefined,
           );
+          await runHardenedGitChecked({
+            args: ['--git-dir', paths.mirrorDir, 'branch', '-D', input.branchName],
+          }).catch(() => undefined);
         });
         removedWorktree = true;
       } catch {
@@ -785,31 +817,34 @@ export function createBulgasariBuilderActivities(options: {
       let prunedCaches = false;
       let requestedDockerJanitor = false;
 
-      // Clean stale tmp caches older than 14 days
-      const homeRoot = path.dirname(options.checkoutsDir);
-      const staleCacheDirs = [
-        path.join(homeRoot, '.cache/go-build'),
-        path.join(homeRoot, '.cache/golangci-lint'),
-        path.join(homeRoot, '.cache/ms-playwright'),
-        path.join(homeRoot, '.npm/_cacache'),
-        path.join(homeRoot, '.bun/install/cache'),
-      ];
-      const cutoffMs = Date.now() - 14 * 24 * 3600_000;
-      for (const dir of staleCacheDirs) {
-        try {
-          const st = await fs.stat(dir);
-          if (st.mtimeMs < cutoffMs) {
-            await fs.rm(dir, { recursive: true, force: true });
-            prunedCaches = true;
+      // Clean stale tmp caches older than 14 days only while no coding activity is active
+      if (activeCodingActivities === 0) {
+        const homeRoot = path.dirname(options.checkoutsDir);
+        const staleCacheDirs = [
+          path.join(homeRoot, '.cache/go-build'),
+          path.join(homeRoot, '.cache/golangci-lint'),
+          path.join(homeRoot, '.cache/ms-playwright'),
+          path.join(homeRoot, '.npm/_cacache'),
+          path.join(homeRoot, '.bun/install/cache'),
+        ];
+        const cutoffMs = Date.now() - 14 * 24 * 3600_000;
+        for (const dir of staleCacheDirs) {
+          try {
+            const latestMtimeMs = await dirMaxMtimeMs(dir);
+            if (latestMtimeMs < cutoffMs) {
+              await fs.rm(dir, { recursive: true, force: true });
+              prunedCaches = true;
+            }
+          } catch {
+            // ignore missing cache dir
           }
-        } catch {
-          // ignore missing cache dir
         }
       }
 
       // Check dockerd-janitor status and issue maintenance lease when idle & >=70%
       const janitorDir = path.join(options.checkoutsDir, '.issue-agent-janitor');
-      const statusFile = path.join(janitorDir, 'status');
+      const janitorStatusDir = process.env.ISSUE_AGENT_JANITOR_STATUS_DIR ?? janitorDir;
+      const statusFile = path.join(janitorStatusDir, 'status');
       try {
         const statusRaw = await fs.readFile(statusFile, 'utf8');
         const statusObj = JSON.parse(statusRaw) as {
@@ -820,14 +855,22 @@ export function createBulgasariBuilderActivities(options: {
         if (
           activeCodingActivities === 0 &&
           ageSec < 900 &&
-          (statusObj.docker_used_pct ?? 0) > 70
+          (statusObj.docker_used_pct ?? 0) >= 70
         ) {
+          await fs.mkdir(janitorDir, { recursive: true });
           const req = buildJanitorPruneRequest();
           const tmpReqFile = path.join(janitorDir, `prune-request.tmp.${process.pid}.${Date.now()}`);
-          await fs.writeFile(tmpReqFile, JSON.stringify(req), 'utf8');
-          await fs.rename(tmpReqFile, path.join(janitorDir, 'prune-request'));
+          const prevLease = activeJanitorLeaseUntil;
           activeJanitorLeaseUntil = req.lease_until;
-          requestedDockerJanitor = true;
+          try {
+            await fs.writeFile(tmpReqFile, JSON.stringify(req), 'utf8');
+            await fs.rename(tmpReqFile, path.join(janitorDir, 'prune-request'));
+            requestedDockerJanitor = true;
+          } catch (writeErr) {
+            activeJanitorLeaseUntil = prevLease;
+            await fs.rm(tmpReqFile, { force: true }).catch(() => undefined);
+            throw writeErr;
+          }
         }
       } catch {
         // janitor status optional on cold start
@@ -855,7 +898,24 @@ export async function startBulgasariWorkerFromEnv(): Promise<void> {
   const healthPort = Number.parseInt(process.env.HEALTH_PORT ?? '8082', 10);
   const maxConcurrentActivities = Number.parseInt(process.env.MAX_CONCURRENT_ACTIVITIES ?? '2', 10);
 
-  const connection = await connectWithRetry(temporalAddress);
+  // Recover any active unexpired dockerd-janitor lease persisted on PVC across worker restarts.
+  try {
+    const reqRaw = await fs.readFile(path.join(checkoutsDir, '.issue-agent-janitor', 'prune-request'), 'utf8');
+    const reqObj = JSON.parse(reqRaw) as { lease_until?: unknown };
+    if (typeof reqObj.lease_until === 'number' && Number.isFinite(reqObj.lease_until)) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (reqObj.lease_until > nowSec) {
+        activeJanitorLeaseUntil = reqObj.lease_until;
+      }
+    }
+  } catch {
+    // No active prune-request on cold start
+  }
+
+  const connection = await connectTemporalNativeWithRetry({
+    address: temporalAddress,
+    role: 'bulgasari-worker',
+  });
   const activities = createBulgasariBuilderActivities({
     profilesDir,
     checkoutsDir,

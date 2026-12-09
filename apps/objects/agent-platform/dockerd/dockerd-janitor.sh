@@ -63,10 +63,13 @@ PS_TIMEOUT=30
 CONTAINER_PRUNE_TIMEOUT=60
 PRUNE_TIMEOUT=110
 
-# This container's own /run: lost with the container. The worker then simply
-# waits out its lease instead of releasing it early.
-STATE_DIR=/run/issue-agent-janitor
+# State & root-owned status live in /run/issue-agent-janitor (`emptyDir`
+# mounted read-only in the worker, read-write here). The worker simply waits out
+# its lease if this container restarts before writing status.
+STATE_DIR="${ISSUE_AGENT_JANITOR_STATUS_DIR:-/run/issue-agent-janitor}"
+export ISSUE_AGENT_JANITOR_STATUS_DIR="$STATE_DIR"
 LAST_PRUNE="$STATE_DIR/last-prune"
+LAST_SEEN="$STATE_DIR/last-seen-lease"
 
 export DOCKER_HOST="unix://$SOCK"
 
@@ -99,6 +102,22 @@ if [ -f "$LAST_PRUNE" ]; then
   *) last_prune_result=- ;;
   esac
 fi
+
+last_seen_lease="$last_prune_lease"
+if [ -f "$LAST_SEEN" ]; then
+  read -r seen_val <"$LAST_SEEN" || :
+  if is_uint "$seen_val"; then
+    last_seen_lease="$seen_val"
+  fi
+fi
+
+record_seen_lease() { # LEASE
+  last_seen_lease="$1"
+  mkdir -p "$STATE_DIR" &&
+    printf '%s\n' "$1" >"$LAST_SEEN.tmp" &&
+    mv -f "$LAST_SEEN.tmp" "$LAST_SEEN" ||
+    log "cannot persist the last seen lease in $STATE_DIR"
+}
 
 record_prune() { # AT LEASE RESULT
   last_prune_at="$1"
@@ -148,15 +167,18 @@ maybe_prune() {
     return 0
   fi
   if [ "$lease" = "$last_prune_lease" ]; then
+    record_seen_lease "$lease"
     drop_request "lease $lease already served"
     return 0
   fi
   left=$((lease - $(date +%s)))
   if [ "$left" -lt "$MIN_LEASE" ]; then
+    record_seen_lease "$lease"
     drop_request "lease $lease has ${left}s left (< ${MIN_LEASE}s)"
     return 0
   fi
   if [ "$left" -gt "$MAX_LEASE" ]; then
+    record_seen_lease "$lease"
     drop_request "lease $lease is ${left}s away (> ${MAX_LEASE}s)"
     return 0
   fi
@@ -177,12 +199,14 @@ maybe_prune() {
   if [ "$before" -le "$PRUNE_PCT" ]; then
     # Nothing to do under this lease: report it served so the worker resumes.
     record_prune "$now" "$lease" ok
+    record_seen_lease "$lease"
     drop_request "$DOCKER_DATA at ${before}% (threshold ${PRUNE_PCT}%)"
     return 0
   fi
   # docker ps may have used part of the lease.
   left=$((lease - now))
   if [ "$left" -lt "$MIN_LEASE" ]; then
+    record_seen_lease "$lease"
     drop_request "lease $lease has ${left}s left (< ${MIN_LEASE}s)"
     return 0
   fi
@@ -200,6 +224,7 @@ maybe_prune() {
     docker_step "$PRUNE_TIMEOUT" builder prune -af || result=error
   fi
   record_prune "$(date +%s)" "$lease" "$result"
+  record_seen_lease "$lease"
   log "prune done ($result): $DOCKER_DATA ${before}% -> $(usage_pct)%"
 }
 
@@ -224,7 +249,7 @@ write_status() {
     return 0
   fi
   "$FS_HELPER" status "$CHECKOUTS" "$(date +%s)" "$used" \
-    "$last_prune_at" "$last_prune_lease" "$last_prune_result"
+    "$last_prune_at" "$last_prune_lease" "$last_prune_result" "$last_seen_lease"
 }
 
 if ! is_uint "$PRESSURE_PCT"; then

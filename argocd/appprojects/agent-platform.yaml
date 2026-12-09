@@ -6,7 +6,7 @@ spec:
   description: Temporal-orchestrated agent platform (haechibot & bulgasaribot)
   sourceRepos:
     - https://github.com/isac322/homelab.git
-    - https://cloudnative-pg.github.io/charts/
+    - oci://ghcr.io/cloudnative-pg/charts/cluster
   destinations:
     - namespace: agent-control
       name: backbone

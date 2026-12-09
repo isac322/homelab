@@ -82,6 +82,7 @@ export interface PrReviewWorkflowInput {
   isContinueAsNew?: boolean;
   initialPendingSync?: SynchronizeEvent | null;
   initialPendingMentions?: MentionEvent[];
+  initialProcessedMentionIds?: number[];
   sandboxTaskQueue?: string;
 }
 
@@ -219,7 +220,6 @@ export interface IssueLifecycleWorkflowInput {
   prNumber?: number;
   branchName?: string;
   headSha?: string;
-  autoMerge?: boolean;
   notifiedHead?: string;
   repairStreaks?: RepairStreaksState;
   securityAdvisoryLocked?: boolean;
@@ -235,6 +235,8 @@ export interface IssueLifecycleWorkflowInput {
   pendingComments?: IssueCommentSignalEvent[];
   pendingEdits?: IssueEditedSignalEvent[];
   pendingPrSignals?: PrSignalEvent[];
+  pendingManual?: ManualPrSignal | null;
+  eventSeq?: number;
 }
 
 export interface IssueLifecycleState {
@@ -252,7 +254,6 @@ export interface IssueLifecycleState {
   prNumber?: number;
   branchName: string;
   headSha?: string;
-  autoMerge: boolean;
   notifiedHead?: string;
   repairStreaks: RepairStreaksState;
   securityAdvisoryLocked: boolean;

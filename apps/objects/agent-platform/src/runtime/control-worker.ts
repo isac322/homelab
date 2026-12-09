@@ -4,12 +4,14 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Context } from '@temporalio/activity';
 import { Client } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import type { BulgasariControlActivities, HaechiActivities } from '../activities/index.js';
 import { MAX_VISUAL_ARTIFACT_BYTES } from '../bulgasari/contracts.js';
+import { type RepoProfile, loadAllRepoProfiles } from '../config/profiles.js';
 import { formatFindingMarker, type EvaluatedReviewVerdict } from '../context-pack/r2-policy.js';
-import { mentionSignal } from '../workflows/pr-review.js';
+import { internalRereviewSignal, prReviewWorkflow } from '../workflows/pr-review.js';
 import {
   readTokenFromFile,
   setReviewCommitStatus,
@@ -26,9 +28,17 @@ import {
   postIdempotentIssueComment,
   publishVisualEvidenceBranchAndPatchPr,
   pushBundleAndUpsertPullRequest,
-  squashMergePullRequest,
 } from './github-bulgasari.js';
 import { createS3JsonStore, loadS3ConfigFromEnv, type JsonObjectStore } from './s3.js';
+import { connectTemporalNativeWithRetry } from './temporal-client.js';
+
+function maybeActivityContext(): ReturnType<typeof Context.current> | null {
+  try {
+    return Context.current();
+  } catch {
+    return null;
+  }
+}
 
 const SAFE_VISUAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const LOG_PUT_TTL_SECONDS = 28_800;
@@ -115,23 +125,6 @@ async function ensureMaintenanceSchedule(client: Client, taskQueue: string): Pro
   }
 }
 
-async function connectWithRetry(address: string): Promise<NativeConnection> {
-  let attempt = 0;
-  while (true) {
-    attempt += 1;
-    try {
-      return await NativeConnection.connect({ address });
-    } catch (err) {
-      if (attempt >= 30) throw err;
-      const delayMs = Math.min(5000, attempt * 1000);
-      console.warn(
-        `[control-worker] waiting for Temporal at ${address} (attempt ${attempt}): ${(err as Error).message}`,
-      );
-      await new Promise((r) => setTimeout(r, delayMs));
-    }
-  }
-}
-
 function formatLiveReviewPayload(input: {
   round: number;
   summary: string;
@@ -207,46 +200,15 @@ function formatLiveReviewPayload(input: {
   return { body: parts.join('\n\n'), comments };
 }
 
-export async function collectForbiddenSecretValues(params: {
-  extraValues?: string[];
-  secretFiles?: Array<string | undefined>;
-  envValues?: Array<string | undefined>;
-}): Promise<string[]> {
-  const collected = new Set<string>();
-  const addValue = (raw: string | undefined) => {
-    const trimmed = raw?.trim();
-    if (trimmed && trimmed.length >= 12) {
-      collected.add(trimmed);
-    }
-  };
-
-  for (const val of params.extraValues ?? []) {
-    addValue(val);
-  }
-  for (const val of params.envValues ?? []) {
-    addValue(val);
-  }
-  for (const filePath of params.secretFiles ?? []) {
-    if (!filePath) continue;
-    try {
-      const content = await fs.readFile(filePath, 'utf8');
-      addValue(content);
-    } catch {
-      // Missing optional secret file or unit-test setup: skip without logging.
-    }
-  }
-  return [...collected];
-}
-
 export function createControlActivities(options: {
   store: JsonObjectStore | null;
   githubTokenFile?: string;
   bulgasariTokenFile?: string;
-  s3AccessKeyFile?: string;
-  s3SecretKeyFile?: string;
-  extraForbiddenSecretValues?: string[];
   mirrorsRoot?: string;
   temporalClient?: Pick<Client, 'workflow'> | null;
+  profiles?: ReadonlyMap<string, RepoProfile>;
+  controlTaskQueue?: string;
+  sandboxTaskQueue?: string;
 }): Pick<HaechiActivities, 'publishReviewActivity' | 'setReviewStatusActivity'> &
   BulgasariControlActivities {
   const resolveBulgasariToken = () => {
@@ -420,6 +382,16 @@ export function createControlActivities(options: {
         throw new Error('S3 store is required on control-worker to unbundle PR changes');
       }
       assertScopedStagingKey(input.bundleS3Key, input.repo, input.issueNumber, '/changes.bundle');
+      const ctx = maybeActivityContext();
+      const hbTimer = ctx
+        ? setInterval(() => {
+            if (!ctx.cancellationSignal.aborted) {
+              ctx.heartbeat({ stage: 'publish-bundle', repo: input.repo, issueNumber: input.issueNumber });
+            }
+          }, 25_000)
+        : undefined;
+      ctx?.heartbeat({ stage: 'downloading-bundle', repo: input.repo, issueNumber: input.issueNumber });
+
       const token = await resolveBulgasariToken();
       const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bulgasari-bundle-'));
       const bundlePath = path.join(workDir, 'changes.bundle');
@@ -434,16 +406,7 @@ export function createControlActivities(options: {
             `Bundle integrity mismatch for ${input.bundleS3Key}: expected ${input.bundleSha256} (${input.bundleBytes}B), got ${dl.sha256} (${dl.bytes}B)`,
           );
         }
-        const extraForbiddenSecretValues = await collectForbiddenSecretValues({
-          extraValues: [token, ...(options.extraForbiddenSecretValues ?? [])],
-          secretFiles: [
-            options.githubTokenFile,
-            options.s3AccessKeyFile,
-            options.s3SecretKeyFile,
-          ],
-          envValues: [process.env.AWS_ACCESS_KEY_ID, process.env.AWS_SECRET_ACCESS_KEY],
-        });
-        const result = await pushBundleAndUpsertPullRequest({
+        return await pushBundleAndUpsertPullRequest({
           repo: input.repo,
           issueNumber: input.issueNumber,
           branchName: input.branchName,
@@ -457,11 +420,10 @@ export function createControlActivities(options: {
           existingPrNumber: input.existingPrNumber,
           mirrorsRoot,
           token,
-          extraForbiddenSecretValues,
+          signal: ctx?.cancellationSignal,
         });
-        await options.store.deleteObject(input.bundleS3Key).catch(() => undefined);
-        return result;
       } finally {
+        if (hbTimer) clearInterval(hbTimer);
         await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
       }
     },
@@ -487,7 +449,7 @@ export function createControlActivities(options: {
           }
           staged.push({ ...item, localFilePath });
         }
-        const result = await publishVisualEvidenceBranchAndPatchPr({
+        return await publishVisualEvidenceBranchAndPatchPr({
           repo: input.repo,
           prNumber: input.prNumber,
           headSha: input.headSha,
@@ -499,10 +461,6 @@ export function createControlActivities(options: {
           tempDir: workDir,
           token,
         });
-        for (const item of input.artifacts) {
-          await options.store.deleteObject(item.s3Key).catch(() => undefined);
-        }
-        return result;
       } finally {
         await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
       }
@@ -510,49 +468,57 @@ export function createControlActivities(options: {
 
     async reconcilePrStateActivity(input) {
       const token = await resolveBulgasariToken();
+      const expectsHaechiReview = options.profiles ? options.profiles.has(input.repo) : true;
       return getFullPrReconciliationState({
         repo: input.repo,
         prNumber: input.prNumber,
         projectOwner: input.projectOwner,
         token,
+        expectsHaechiReview,
       });
     },
 
     async assignAndNotifyPrReadyActivity(input) {
       const token = await resolveBulgasariToken();
+      const expectsHaechiReview = options.profiles ? options.profiles.has(input.repo) : true;
       return assignAndNotifyPrReady({
         repo: input.repo,
         prNumber: input.prNumber,
         projectOwner: input.projectOwner,
         expectedHeadSha: input.expectedHeadSha,
         token,
-      });
-    },
-
-    async squashMergePrActivity(input) {
-      const token = await resolveBulgasariToken();
-      return squashMergePullRequest({
-        repo: input.repo,
-        prNumber: input.prNumber,
-        expectedHeadSha: input.expectedHeadSha,
-        token,
+        expectsHaechiReview,
       });
     },
 
     async signalHaechiRereviewActivity(input) {
       if (!options.temporalClient) return;
-      const wfId = `pr-review:${input.repo}#${input.prNumber}`;
-      try {
-        const handle = options.temporalClient.workflow.getHandle(wfId);
-        await handle.signal(mentionSignal, {
-          commentId: 0,
-          author: input.repo.split('/', 1)[0] ?? 'owner',
-          body: `@haechibot review — ${input.reason}`,
-          targetHeadSha: input.headSha,
-        });
-      } catch (err) {
-        console.warn(`[control-worker] signalHaechiRereview(${wfId}) warning: ${(err as Error).message}`);
+      if (options.profiles && !options.profiles.has(input.repo)) {
+        return;
       }
+      const wfId = `pr-review:${input.repo}#${input.prNumber}`;
+      const requestId = crypto.randomUUID();
+      await options.temporalClient.workflow.signalWithStart(prReviewWorkflow, {
+        taskQueue: options.controlTaskQueue ?? 'agent-control',
+        workflowId: wfId,
+        args: [
+          {
+            repo: input.repo,
+            prNumber: input.prNumber,
+            baseSha: '',
+            headSha: input.headSha,
+            sandboxTaskQueue: options.sandboxTaskQueue ?? 'haechi-sandbox',
+          },
+        ],
+        signal: internalRereviewSignal,
+        signalArgs: [
+          {
+            requestId,
+            headSha: input.headSha,
+            reason: input.reason,
+          },
+        ],
+      });
     },
 
     async sweepStaleStagingObjectsActivity() {
@@ -570,6 +536,10 @@ export async function startControlWorkerFromEnv(): Promise<void> {
   const taskQueue = process.env.CONTROL_TASK_QUEUE ?? 'agent-control';
   const healthPort = Number.parseInt(process.env.HEALTH_PORT ?? '8084', 10);
 
+  const profilesDir = process.env.PROFILES_DIR ?? path.join(pkgRoot, 'profiles');
+  const profiles = await loadAllRepoProfiles(profilesDir);
+  const sandboxTaskQueue = process.env.SANDBOX_TASK_QUEUE ?? 'haechi-sandbox';
+
   let store: JsonObjectStore | null = null;
   try {
     store = createS3JsonStore(await loadS3ConfigFromEnv());
@@ -577,7 +547,10 @@ export async function startControlWorkerFromEnv(): Promise<void> {
     console.warn(`[control-worker] S3 store disabled: ${(err as Error).message}`);
   }
 
-  const connection = await connectWithRetry(temporalAddress);
+  const connection = await connectTemporalNativeWithRetry({
+    address: temporalAddress,
+    role: 'control-worker',
+  });
   await ensureTemporalNamespace(connection, namespace);
 
   const { Connection } = await import('@temporalio/client');
@@ -603,10 +576,11 @@ export async function startControlWorkerFromEnv(): Promise<void> {
     store,
     githubTokenFile: process.env.GITHUB_WRITE_TOKEN_FILE ?? process.env.GITHUB_TOKEN_FILE,
     bulgasariTokenFile: process.env.BULGASARI_GITHUB_WRITE_TOKEN_FILE,
-    s3AccessKeyFile: process.env.S3_ACCESS_KEY_FILE ?? '/run/agent-platform/s3/ACCESS_KEY_ID',
-    s3SecretKeyFile: process.env.S3_SECRET_KEY_FILE ?? '/run/agent-platform/s3/ACCESS_SECRET_KEY',
     mirrorsRoot: process.env.CONTROL_MIRRORS_DIR ?? '/tmp/control-mirrors',
     temporalClient,
+    profiles,
+    controlTaskQueue: taskQueue,
+    sandboxTaskQueue,
   });
 
   const worker = await Worker.create({

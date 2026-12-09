@@ -1,12 +1,10 @@
 import {
   BULGASARI_BOT_LOGIN,
-  DO_NOT_MERGE_RE,
   HAECHI_BOT_LOGIN,
   KNOWN_TRIGGER_BOTS,
   OPEN_DISCUSSION_LABEL,
   buildManualPrSignal,
   isAgentMarkerText,
-  isMergeRequested,
   mentionsBot,
 } from './contracts.js';
 import {
@@ -71,6 +69,7 @@ export type ClassifiedBulgasariEvent =
       headSha?: string;
       branchName?: string;
       prClosed?: boolean;
+      passiveOnly?: boolean;
       allPrs?: boolean;
       prNumbersFromCheck?: number[];
       manual?: ManualPrSignal;
@@ -217,6 +216,7 @@ export async function classifyBulgasariEvent(params: {
       branchName: managed.branchName,
       headSha,
       prClosed: action === 'closed',
+      passiveOnly: action === 'closed' || action === 'converted_to_draft',
     };
   }
 
@@ -267,9 +267,7 @@ export async function classifyBulgasariEvent(params: {
             actorTrusted: isTrusted,
             body: rbody,
             kind: 'pull_request_review',
-            allowMergeControl: action === 'submitted' && isTrusted,
             reviewState: typeof review.state === 'string' ? review.state : null,
-            botLogin,
           }),
         };
       }
@@ -289,6 +287,7 @@ export async function classifyBulgasariEvent(params: {
       managedIssue: managed.issueNumber,
       branchName: managed.branchName,
       headSha,
+      passiveOnly: true,
     };
   }
 
@@ -318,18 +317,10 @@ export async function classifyBulgasariEvent(params: {
       ) {
         const repairMention = mentionsBot(body, botLogin);
         if (repairMention) {
-          const prAuthor = typeof asObj(pr.user)?.login === 'string' ? (asObj(pr.user)!.login as string) : null;
-          const isAuthor = prAuthor !== null && login.toLowerCase() === prAuthor.toLowerCase();
-          const isTrusted = !isAuthor ? await params.trusted(repo, login) : false;
-          const isAuthorTrusted = isAuthor ? await params.trusted(repo, login) : false;
-          if (!isAuthor && !isTrusted) {
+          const isTrusted = await params.trusted(repo, login);
+          if (!isTrusted) {
             return { kind: 'ignored', reason: 'actor_not_allowed', httpStatus: 202 };
           }
-          const canMerge =
-            action === 'created' &&
-            (isTrusted ||
-              (isAuthorTrusted &&
-                (isMergeRequested(body, botLogin) || DO_NOT_MERGE_RE.test(body))));
           return {
             kind: 'pr_signal',
             deliveryId: params.deliveryId,
@@ -344,17 +335,15 @@ export async function classifyBulgasariEvent(params: {
             manual: buildManualPrSignal({
               id: commentId,
               author: login,
-              actorTrusted: isTrusted || isAuthorTrusted,
+              actorTrusted: true,
               body,
               kind: 'pull_request_review_comment',
-              allowMergeControl: canMerge,
               path: typeof comment.path === 'string' ? comment.path : null,
               line: isPositiveInt(comment.line)
                 ? comment.line
                 : isPositiveInt(comment.original_line)
                   ? comment.original_line
                   : null,
-              botLogin,
             }),
           };
         }
@@ -375,6 +364,7 @@ export async function classifyBulgasariEvent(params: {
       managedIssue: managed.issueNumber,
       branchName: managed.branchName,
       headSha,
+      passiveOnly: true,
     };
   }
 
@@ -387,6 +377,7 @@ export async function classifyBulgasariEvent(params: {
       deliveryId: params.deliveryId,
       repo,
       defaultBranch,
+      passiveOnly: true,
       allPrs: true,
     };
   }
@@ -396,11 +387,16 @@ export async function classifyBulgasariEvent(params: {
     if (typeof sha !== 'string' || !SHA_RE.test(sha)) {
       return { kind: 'ignored', reason: 'malformed', httpStatus: 400 };
     }
+    const statusState = typeof payload.state === 'string' ? payload.state.toLowerCase() : '';
+    if (statusState === 'pending') {
+      return { kind: 'ignored', reason: 'status_pending_ignored', httpStatus: 202 };
+    }
     return {
       kind: 'pr_signal',
       deliveryId: params.deliveryId,
       repo,
       defaultBranch,
+      passiveOnly: true,
       headSha: sha,
     };
   }
@@ -409,6 +405,15 @@ export async function classifyBulgasariEvent(params: {
     const check = asObj(payload[params.event]);
     if (!check) {
       return { kind: 'ignored', reason: 'malformed', httpStatus: 400 };
+    }
+    const checkStatus = typeof check.status === 'string' ? check.status.toLowerCase() : '';
+    if (
+      action === 'created' ||
+      action === 'in_progress' ||
+      action === 'queued' ||
+      (checkStatus !== '' && checkStatus !== 'completed' && action !== 'rerequested' && action !== 'requested_action')
+    ) {
+      return { kind: 'ignored', reason: 'check_not_completed', httpStatus: 202 };
     }
     const rawPrs = Array.isArray(check.pull_requests) ? check.pull_requests : [];
     const prNumbers = rawPrs
@@ -420,6 +425,7 @@ export async function classifyBulgasariEvent(params: {
       deliveryId: params.deliveryId,
       repo,
       defaultBranch,
+      passiveOnly: true,
       prNumbersFromCheck: prNumbers,
       headSha,
     };
@@ -560,8 +566,6 @@ export async function classifyBulgasariEvent(params: {
           actorTrusted: isTrusted,
           body,
           kind: 'issue_comment',
-          allowMergeControl: isTrusted,
-          botLogin,
         }),
       };
     }

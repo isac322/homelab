@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { collectForbiddenSecretValues, createControlActivities } from '../src/runtime/control-worker.js';
+import { createControlActivities } from '../src/runtime/control-worker.js';
 import { getFullPrReconciliationState } from '../src/runtime/github-bulgasari.js';
 import {
   clearPermissionCache,
@@ -365,7 +365,7 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
         idempotencyKey: 'k-502',
         token: 'tok',
       }),
-    ).rejects.toThrow(/HTTP 502/);
+    ).rejects.toThrow(/GitHub GraphQL addPullRequestReviewThread failed \(502\)/);
   });
 
   it('skips stale reviews without posting, and maps self-PR APPROVE downgrade to commit status success', async () => {
@@ -691,30 +691,6 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
         remove: [],
       }),
     ).rejects.toThrow(/BULGASARI_GITHUB_WRITE_TOKEN_FILE is required/);
-  });
-
-  it('collects forbidden secret values dynamically from files and env while ignoring short/missing entries', async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'control-secret-collect-'));
-    try {
-      const s3KeyFile = path.join(tmp, 's3-key');
-      const shortFile = path.join(tmp, 'short');
-      await fs.writeFile(s3KeyFile, '  s3-secret-value-123456  \n');
-      await fs.writeFile(shortFile, 'too-short\n');
-
-      const collected = await collectForbiddenSecretValues({
-        extraValues: ['token-secret-abcdef123456', 'short'],
-        secretFiles: [s3KeyFile, shortFile, path.join(tmp, 'missing-file')],
-        envValues: ['env-secret-value-999999', 'token-secret-abcdef123456'],
-      });
-
-      expect(collected.sort()).toEqual([
-        'env-secret-value-999999',
-        's3-secret-value-123456',
-        'token-secret-abcdef123456',
-      ]);
-    } finally {
-      await fs.rm(tmp, { recursive: true, force: true });
-    }
   });
 
   it('prefers explicit tokenFile argument over process.env.GITHUB_TOKEN', async () => {

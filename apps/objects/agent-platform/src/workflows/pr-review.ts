@@ -5,6 +5,7 @@ import {
   defineQuery,
   defineSignal,
   isCancellation,
+  patched,
   proxyActivities,
   setHandler,
   workflowInfo,
@@ -21,9 +22,14 @@ import {
 
 export const synchronizeSignal = defineSignal<[SynchronizeEvent]>('synchronize');
 export const mentionSignal = defineSignal<[MentionEvent]>('mention');
+export const internalRereviewSignal = defineSignal<
+  [{ requestId?: string; headSha: string; reason: string }]
+>('internalRereview');
 export const draftSignal = defineSignal('draft');
 export const closedSignal = defineSignal('closed');
 export const getReviewStateQuery = defineQuery<PrReviewWorkflowState>('getReviewState');
+
+const MAX_TRACKED_MENTION_IDS = 200;
 
 const publishActivities = proxyActivities<
   Pick<HaechiActivities, 'publishReviewActivity' | 'setReviewStatusActivity'>
@@ -40,15 +46,39 @@ const publishActivities = proxyActivities<
 function mergeMentions(existing: MentionEvent[], incoming: MentionEvent[]): MentionEvent[] {
   if (existing.length === 0) return [...incoming];
   if (incoming.length === 0) return [...existing];
-  const seen = new Set(existing.map((m) => m.commentId));
+  const seenIds = new Set(existing.filter((m) => m.commentId > 0).map((m) => m.commentId));
   const merged = [...existing];
   for (const m of incoming) {
-    if (!seen.has(m.commentId)) {
-      seen.add(m.commentId);
+    if (m.commentId > 0) {
+      if (!seenIds.has(m.commentId)) {
+        seenIds.add(m.commentId);
+        merged.push(m);
+      }
+    } else if (
+      !merged.some(
+        (e) =>
+          e.commentId === 0 &&
+          e.author === m.author &&
+          e.body === m.body &&
+          e.targetHeadSha === m.targetHeadSha,
+      )
+    ) {
       merged.push(m);
     }
   }
   return merged;
+}
+
+function recordMentionIdLru(cache: Set<number>, id: number): void {
+  if (id <= 0) return;
+  if (cache.has(id)) {
+    cache.delete(id);
+  }
+  cache.add(id);
+  if (cache.size > MAX_TRACKED_MENTION_IDS) {
+    const oldest = cache.values().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
 }
 
 /**
@@ -111,9 +141,30 @@ export async function prReviewWorkflow(
         baseSha: input.baseSha,
       };
   let pendingMentions: MentionEvent[] = [...(input.initialPendingMentions ?? [])];
+  const processedMentionIds = new Set<number>(input.initialProcessedMentionIds ?? []);
   let activeScope: CancellationScope | null = null;
   let isClosed = false;
   let isDraft = false;
+
+  const enqueueMention = (event: MentionEvent) => {
+    isDraft = false;
+    pendingMentions = mergeMentions(pendingMentions, [event]);
+    if (!pendingSync) {
+      pendingSync = {
+        headSha: event.targetHeadSha ?? state.currentHeadSha,
+        baseSha: currentBaseSha,
+      };
+    } else if (event.targetHeadSha) {
+      pendingSync = {
+        ...pendingSync,
+        headSha: event.targetHeadSha,
+      };
+    }
+    if (activeScope) {
+      state.cancelledRunsCount += 1;
+      activeScope.cancel();
+    }
+  };
 
   setHandler(getReviewStateQuery, () => state);
 
@@ -146,24 +197,15 @@ export async function prReviewWorkflow(
     }
   });
 
-  setHandler(mentionSignal, (event) => {
-    isDraft = false;
-    pendingMentions = mergeMentions(pendingMentions, [event]);
-    if (!pendingSync) {
-      pendingSync = {
-        headSha: event.targetHeadSha ?? state.currentHeadSha,
-        baseSha: currentBaseSha,
-      };
-    } else if (event.targetHeadSha) {
-      pendingSync = {
-        ...pendingSync,
-        headSha: event.targetHeadSha,
-      };
-    }
-    if (activeScope) {
-      state.cancelledRunsCount += 1;
-      activeScope.cancel();
-    }
+  setHandler(mentionSignal, enqueueMention);
+
+  setHandler(internalRereviewSignal, (event) => {
+    enqueueMention({
+      commentId: 0,
+      author: 'bulgasaribot[bot]',
+      body: event.reason,
+      targetHeadSha: event.headSha,
+    });
   });
 
   while (!isClosed) {
@@ -181,11 +223,26 @@ export async function prReviewWorkflow(
 
     state.status = 'debouncing';
     while ((pendingSync || pendingMentions.length > 0) && !isClosed) {
+      const useV2 = patched('pr-review-v2-clean-arch');
       const target = pendingSync ?? {
         headSha: state.currentHeadSha,
         baseSha: currentBaseSha,
       };
-      const targetMentions = [...pendingMentions];
+      const rawMentions = [...pendingMentions];
+      const targetMentions = useV2
+        ? rawMentions.filter((m) => m.commentId <= 0 || !processedMentionIds.has(m.commentId))
+        : rawMentions;
+      if (
+        useV2 &&
+        targetMentions.length === 0 &&
+        state.lastReviewedSha &&
+        target.headSha === state.lastReviewedSha
+      ) {
+        pendingSync = null;
+        pendingMentions = [];
+        break;
+      }
+
       const mentionOnly =
         targetMentions.length > 0 &&
         Boolean(state.lastReviewedSha) &&
@@ -263,6 +320,11 @@ export async function prReviewWorkflow(
         }
 
         if (!preflight.shouldReview) {
+          if (useV2 && preflight.skipReason === 'closed') {
+            isClosed = true;
+            state.status = 'closed';
+            break;
+          }
           if (preflight.skipReason === 'clean_carryover') {
             if (requeueIfInterrupted()) {
               continue;
@@ -294,7 +356,12 @@ export async function prReviewWorkflow(
               if (requeueIfInterrupted()) {
                 continue;
               }
-            } else if (carryPublish.status !== 'skipped:closed') {
+            } else if (carryPublish.status === 'skipped:closed') {
+              if (useV2) {
+                isClosed = true;
+                state.status = 'closed';
+              }
+            } else {
               state.publishedCount += 1;
               state.lastVerdictEvent = 'APPROVE';
               state.lastReviewedSha = targetHeadSha;
@@ -369,6 +436,10 @@ export async function prReviewWorkflow(
 
         const verdict = reviewOutput.verdict;
         state.status = 'publishing';
+        const mentionTag =
+          useV2 && targetMentions.length > 0
+            ? `:m${targetMentions.map((m) => m.commentId).sort((a, b) => a - b).join(',')}`
+            : '';
         const publishResult = await publishActivities.publishReviewActivity({
           repo: state.repo,
           prNumber: state.prNumber,
@@ -377,11 +448,16 @@ export async function prReviewWorkflow(
           verdict,
           summary: reviewOutput.summary,
           reviewBody: reviewOutput.reviewBody,
-          idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:r${state.round}`,
+          idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:r${state.round}${mentionTag}`,
           modelSummary: reviewOutput.modelSummary,
         });
 
         if (publishResult.status === 'skipped:stale' || publishResult.status === 'skipped:closed') {
+          if (publishResult.status === 'skipped:closed' && useV2) {
+            isClosed = true;
+            state.status = 'closed';
+            break;
+          }
           if (publishResult.status === 'skipped:stale' && targetMentions.length > 0 && !isClosed && !isDraft) {
             pendingMentions = mergeMentions(targetMentions, pendingMentions);
             continue;
@@ -392,6 +468,11 @@ export async function prReviewWorkflow(
           break;
         }
 
+        if (useV2) {
+          for (const m of targetMentions) {
+            recordMentionIdLru(processedMentionIds, m.commentId);
+          }
+        }
         state.publishedCount += 1;
         state.lastReviewedSha = targetHeadSha;
         if (publishResult.publishedAt) {
@@ -437,7 +518,11 @@ export async function prReviewWorkflow(
       }
     }
 
-    if (workflowInfo().historyLength >= CONTINUE_AS_NEW_HISTORY_THRESHOLD && !isClosed) {
+    if (
+      (workflowInfo().continueAsNewSuggested ||
+        workflowInfo().historyLength >= CONTINUE_AS_NEW_HISTORY_THRESHOLD) &&
+      !isClosed
+    ) {
       await continueAsNew<typeof prReviewWorkflow>({
         ...input,
         baseSha: currentBaseSha,
@@ -454,6 +539,7 @@ export async function prReviewWorkflow(
         isContinueAsNew: true,
         initialPendingSync: pendingSync,
         initialPendingMentions: pendingMentions,
+        initialProcessedMentionIds: [...processedMentionIds],
       });
     }
   }

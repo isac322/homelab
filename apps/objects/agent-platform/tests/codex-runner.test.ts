@@ -232,12 +232,15 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
         codexFactory: (env) => {
           capturedCodexHome = env.CODEX_HOME ?? '';
           return {
+            resumeThread() {
+              throw new Error('unused');
+            },
             startThread(threadOpts) {
               capturedWorkingDir = threadOpts?.workingDirectory ?? '';
               capturedModel = threadOpts?.model;
               capturedEffort = threadOpts?.modelReasoningEffort;
               return {
-                async runStreamed(prompt, turnOpts) {
+                async runStreamed(prompt: unknown, turnOpts?: { outputSchema?: unknown; signal?: AbortSignal }) {
                   capturedPrompt = typeof prompt === 'string' ? prompt : '';
                   capturedSchema = turnOpts?.outputSchema;
                   capturedSignal = turnOpts?.signal;
@@ -292,7 +295,8 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       expect(capturedPrompt).toContain('prev789 -> current head head456');
       expect(capturedPrompt).toContain('@haechibot check migration');
       expect(capturedPrompt).toContain('PRRT_open');
-      expect(capturedPrompt).toContain('[maintainer] isac322');
+      expect(capturedPrompt).toContain('THREAD_COMMENT_MAINTAINER_BY_isac322');
+      expect(capturedPrompt).toContain('Runbook specifies forward-only.');
       expect(capturedSchema).toBe(CODEX_PR_REVIEW_OUTPUT_SCHEMA);
       expect(output.threadActions).toHaveLength(1);
       expect(output.threadActions[0]?.action).toBe('withdraw');
@@ -340,6 +344,7 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
           profile: { repo: 'isac322/cc-lb', projectOwner: 'isac322', visualPaths: [] },
           repoRoot,
           persistentCodexHome,
+          enableCodeGraph: true,
           resumeThreadId: 'stale-thread-id',
           priorTurnCount: 1,
           etcCodexDir: etcDir,
@@ -355,7 +360,7 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
               startThread() {
                 startCalled = true;
                 return {
-                  async runStreamed(_prompt, turnOpts) {
+                  async runStreamed(_prompt: unknown, turnOpts?: { outputSchema?: unknown }) {
                     expect(turnOpts?.outputSchema).toBe(CODEX_TRIAGE_OUTPUT_SCHEMA);
                     turnCalls += 1;
                     async function* gen(): AsyncGenerator<ThreadEvent> {

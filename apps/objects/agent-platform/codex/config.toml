@@ -1,7 +1,7 @@
 model_provider = "model-api"
 
 # Codex connects directly to the model API using MODEL_API_KEY from process env.
-# managed_config.toml [shell_environment_policy] strips *KEY* from agent shell commands.
+# managed_config.toml [shell_environment_policy] restricts agent shell commands to an allowlist via include_only.
 # experimental_realtime_ws_base_url, base_url, and model_catalog_url are injected per-run
 # from MODEL_BASE_URL.
 # [mcp_servers.codegraph] is injected per-run only for `deep` review tier or issue tasks.

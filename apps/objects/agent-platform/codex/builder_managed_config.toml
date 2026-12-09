@@ -13,7 +13,7 @@ fast_mode = true
 [features.multi_agent_v2]
 expose_spawn_agent_model_overrides = false
 
-# Strip secrets (*KEY*, *SECRET*, *TOKEN*) and pass only safe non-secret builder variables.
+# Restrict shell commands to explicitly allowlisted non-secret builder variables via include_only.
 [shell_environment_policy]
 inherit = "all"
 ignore_default_excludes = false

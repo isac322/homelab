@@ -24,7 +24,9 @@ import {
   type TriageResultPayload,
   buildBulgasariCorrectionPrompt,
   buildBulgasariTaskPrompt,
+  fenceUntrustedBlock,
   isProviderTransientError,
+  toOpenAiStrictJsonSchema,
   validateAndNormalizeImplementResult,
   validateAndNormalizeTriageResult,
 } from '../bulgasari/contracts.js';
@@ -39,63 +41,43 @@ export const CodexPrReviewOutputSchema = z.object({
 
 export type CodexPrReviewOutput = z.infer<typeof CodexPrReviewOutputSchema>;
 
-export const CODEX_PR_REVIEW_OUTPUT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['summary', 'reviewBody', 'findings', 'threadActions'],
-  properties: {
-    summary: { type: 'string' },
-    reviewBody: { type: 'string' },
-    findings: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: [
-          'id',
-          'lens',
-          'severity',
-          'path',
-          'line',
-          'side',
-          'title',
-          'evidence',
-          'suggestion',
-          'linkedThreadId',
-        ],
-        properties: {
-          id: { type: 'string' },
-          lens: { type: 'string' },
-          severity: { type: 'string', enum: ['P0', 'P1', 'P2', 'P3'] },
-          path: { type: ['string', 'null'] },
-          line: { type: ['integer', 'null'] },
-          side: { type: 'string', enum: ['RIGHT', 'LEFT'] },
-          title: { type: 'string' },
-          evidence: { type: 'string' },
-          suggestion: { type: 'string' },
-          linkedThreadId: { type: ['string', 'null'] },
-        },
-      },
-    },
-    threadActions: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['threadId', 'action', 'replyBody', 'resolve'],
-        properties: {
-          threadId: { type: 'string' },
-          action: {
-            type: 'string',
-            enum: ['resolved_by_fix', 'withdraw', 'waive', 'keep_open'],
-          },
-          replyBody: { type: 'string' },
-          resolve: { type: 'boolean' },
-        },
-      },
-    },
-  },
-} as const;
+const CodexPrReviewOutputWireSchema = z
+  .object({
+    summary: z.string(),
+    reviewBody: z.string(),
+    findings: z.array(
+      z
+        .object({
+          id: z.string(),
+          lens: z.string(),
+          severity: z.enum(['P0', 'P1', 'P2', 'P3']),
+          path: z.string().nullable(),
+          line: z.number().int().nullable(),
+          side: z.enum(['RIGHT', 'LEFT']),
+          title: z.string(),
+          evidence: z.string(),
+          suggestion: z.string(),
+          linkedThreadId: z.string().nullable(),
+        })
+        .strict(),
+    ),
+    threadActions: z
+      .array(
+        z
+          .object({
+            threadId: z.string(),
+            action: z.enum(['resolved_by_fix', 'withdraw', 'waive', 'keep_open']),
+            replyBody: z.string(),
+            resolve: z.boolean(),
+          })
+          .strict(),
+      ),
+  })
+  .strict();
+
+export const CODEX_PR_REVIEW_OUTPUT_SCHEMA = toOpenAiStrictJsonSchema(
+  CodexPrReviewOutputWireSchema,
+);
 
 export type CodexFactory = (
   env: Record<string, string>,
@@ -361,15 +343,133 @@ async function consumeStreamedTurnWithTelemetry(
   return { finalText, threadId, inputTokens, cachedInputTokens, outputTokens, eventLogs };
 }
 
-async function consumeStreamedTurn(
-  events: AsyncGenerator<ThreadEvent>,
-  onProgress?: (eventType: string) => void,
-): Promise<string> {
-  const res = await consumeStreamedTurnWithTelemetry(events, onProgress);
-  return res.finalText;
+interface StructuredTurnParams<T> {
+  env: Record<string, string>;
+  codexFactory?: CodexFactory;
+  threadOpts: {
+    model: string;
+    modelReasoningEffort: ReviewReasoningEffort;
+    workingDirectory: string;
+    sandboxMode: SandboxMode;
+    approvalPolicy: 'never';
+    webSearchMode: 'live';
+    networkAccessEnabled: boolean;
+  };
+  outputSchema: unknown;
+  initialPrompt: string;
+  buildFallbackPrompt?: () => string;
+  resumeThreadId?: string | null;
+  priorTurnCount?: number;
+  priorLastTurnAtMs?: number | null;
+  priorLastInputTokens?: number | null;
+  validateRaw: (rawText: string) => T;
+  buildCorrectionPrompt: (validationError: string) => string;
+  signal?: AbortSignal;
+  onProgress?: (eventType: string) => void;
+}
+
+interface StructuredTurnOutcome<T> {
+  value: T;
+  threadId: string | null;
+  turnCount: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  resumed: boolean;
+  eventLogs: string[];
+}
+
+async function runStructuredCodexTurn<T>(
+  params: StructuredTurnParams<T>,
+): Promise<StructuredTurnOutcome<T>> {
+  const codex = params.codexFactory ? params.codexFactory(params.env) : new Codex({ env: params.env });
+
+  const canAttemptResume =
+    Boolean(params.resumeThreadId) &&
+    (params.priorTurnCount ?? 0) < 4 &&
+    (params.priorLastTurnAtMs == null || Date.now() - params.priorLastTurnAtMs < 24 * 3600_000) &&
+    (params.priorLastInputTokens == null || params.priorLastInputTokens < 4_000_000);
+
+  let thread: ReturnType<typeof codex.startThread>;
+  let resumed = false;
+  if (canAttemptResume && params.resumeThreadId) {
+    try {
+      thread = codex.resumeThread(params.resumeThreadId, params.threadOpts);
+      resumed = true;
+    } catch {
+      thread = codex.startThread(params.threadOpts);
+    }
+  } else {
+    thread = codex.startThread(params.threadOpts);
+  }
+
+  let telemetry: StreamedTurnTelemetry;
+  try {
+    const { events } = await thread.runStreamed(params.initialPrompt, {
+      outputSchema: params.outputSchema,
+      signal: params.signal,
+    });
+    telemetry = await consumeStreamedTurnWithTelemetry(events, params.onProgress);
+  } catch (err) {
+    const msg = (err as Error).message ?? String(err);
+    if (
+      resumed &&
+      params.buildFallbackPrompt &&
+      !params.signal?.aborted &&
+      !isProviderTransientError(msg)
+    ) {
+      // Fallback to fresh thread if remote/local resume state itself failed.
+      resumed = false;
+      thread = codex.startThread(params.threadOpts);
+      const { events } = await thread.runStreamed(params.buildFallbackPrompt(), {
+        outputSchema: params.outputSchema,
+        signal: params.signal,
+      });
+      telemetry = await consumeStreamedTurnWithTelemetry(events, params.onProgress);
+    } else {
+      throw err;
+    }
+  }
+
+  const activeThreadId = telemetry.threadId ?? (resumed ? (params.resumeThreadId ?? null) : null);
+  let totalInput = telemetry.inputTokens;
+  let totalCached = telemetry.cachedInputTokens;
+  let totalOutput = telemetry.outputTokens;
+  const allLogs = [...telemetry.eventLogs];
+
+  let value: T;
+  try {
+    value = params.validateRaw(telemetry.finalText);
+  } catch (validationErr) {
+    // 1 cheap in-thread schema correction turn
+    const correctionPrompt = params.buildCorrectionPrompt((validationErr as Error).message);
+    const { events } = await thread.runStreamed(correctionPrompt, {
+      outputSchema: params.outputSchema,
+      signal: params.signal,
+    });
+    const correctionTelemetry = await consumeStreamedTurnWithTelemetry(events, params.onProgress);
+    totalInput += correctionTelemetry.inputTokens;
+    totalCached += correctionTelemetry.cachedInputTokens;
+    totalOutput += correctionTelemetry.outputTokens;
+    allLogs.push(...correctionTelemetry.eventLogs);
+    telemetry = correctionTelemetry;
+    value = params.validateRaw(correctionTelemetry.finalText);
+  }
+
+  return {
+    value,
+    threadId: telemetry.threadId ?? activeThreadId,
+    turnCount: resumed ? (params.priorTurnCount ?? 1) + 1 : 1,
+    inputTokens: totalInput,
+    cachedInputTokens: totalCached,
+    outputTokens: totalOutput,
+    resumed,
+    eventLogs: allLogs,
+  };
 }
 
 function formatThreadMemorySection(options: {
+  seed: string;
   threads?: PrReviewThreadSummary[];
   threadlessFindings?: ThreadlessFindingRef[];
   recentIssueComments?: ReviewThreadCommentSummary[];
@@ -383,12 +483,30 @@ function formatThreadMemorySection(options: {
   const resolvedThreads = threads.filter((t) => t.isResolved);
 
   if (options.mentions && options.mentions.length > 0) {
-    lines.push('Explicit @haechibot mention(s) triggering this run:');
-    for (const m of options.mentions) {
-      lines.push(`- Comment #${m.commentId} by ${m.author}: ${m.body}`);
+    lines.push('Explicit trigger(s) for this run (fenced untrusted user/bot payloads):');
+    for (let i = 0; i < options.mentions.length; i += 1) {
+      const m = options.mentions[i]!;
+      const label =
+        m.commentId === 0
+          ? `INTERNAL_BOT_REBUTTAL_BY_${m.author}`
+          : `MENTION_${m.commentId}_BY_${m.author}`;
+      lines.push(fenceUntrustedBlock(`${options.seed}:mention:${i}`, label, m.body));
     }
     lines.push('');
   }
+
+  const pushCommentLines = (threadId: string, comments: ReviewThreadCommentSummary[]) => {
+    for (let i = 0; i < comments.length; i += 1) {
+      const c = comments[i]!;
+      lines.push(
+        fenceUntrustedBlock(
+          `${options.seed}:thread:${threadId}:${i}`,
+          `THREAD_COMMENT_${c.role.toUpperCase()}_BY_${c.author}`,
+          c.body.replace(/\n+/g, ' '),
+        ),
+      );
+    }
+  };
 
   if (openOwnThreads.length > 0) {
     lines.push('Open own reviewThreads (return a matching entry in `threadActions` for each):');
@@ -396,9 +514,7 @@ function formatThreadMemorySection(options: {
       lines.push(
         `- threadId=${t.threadId} | ${t.path ?? '(pr)'}:${t.line ?? 0} (${t.side}) | severity=${t.severity} | blocking=${t.isBlocking} | outdated=${t.isOutdated} | maintainerParticipated=${t.maintainerParticipated} | unansweredHumanReply=${t.hasUnansweredHumanReply} | fp=${t.fingerprint}`,
       );
-      for (const c of t.comments) {
-        lines.push(`  [${c.role}] ${c.author}: ${c.body.replace(/\n+/g, ' ')}`);
-      }
+      pushCommentLines(t.threadId, t.comments);
     }
     lines.push('');
   }
@@ -411,9 +527,7 @@ function formatThreadMemorySection(options: {
       lines.push(
         `- threadId=${t.threadId} | ${t.path ?? '(pr)'}:${t.line ?? 0} (${t.side}) | outdated=${t.isOutdated}`,
       );
-      for (const c of t.comments) {
-        lines.push(`  [${c.role}] ${c.author}: ${c.body.replace(/\n+/g, ' ')}`);
-      }
+      pushCommentLines(t.threadId, t.comments);
     }
     lines.push('');
   }
@@ -430,16 +544,31 @@ function formatThreadMemorySection(options: {
 
   if (options.threadlessFindings && options.threadlessFindings.length > 0) {
     lines.push('Prior review-body findings (no inline thread):');
-    for (const tf of options.threadlessFindings) {
-      lines.push(`- [${tf.severity}] id=${tf.id} fp=${tf.fingerprint}: ${tf.summaryLine}`);
+    for (let i = 0; i < options.threadlessFindings.length; i += 1) {
+      const tf = options.threadlessFindings[i]!;
+      lines.push(`- [${tf.severity}] id=${tf.id} fp=${tf.fingerprint}`);
+      lines.push(
+        fenceUntrustedBlock(
+          `${options.seed}:threadless:${tf.id}:${i}`,
+          `THREADLESS_SUMMARY_${tf.id}`,
+          tf.summaryLine,
+        ),
+      );
     }
     lines.push('');
   }
 
   if (options.recentIssueComments && options.recentIssueComments.length > 0) {
     lines.push('Recent top-level PR comments:');
-    for (const c of options.recentIssueComments) {
-      lines.push(`- [${c.role}] ${c.author}: ${c.body.replace(/\n+/g, ' ')}`);
+    for (let i = 0; i < options.recentIssueComments.length; i += 1) {
+      const c = options.recentIssueComments[i]!;
+      lines.push(
+        fenceUntrustedBlock(
+          `${options.seed}:issue-comment:${i}`,
+          `ISSUE_COMMENT_${c.role.toUpperCase()}_BY_${c.author}`,
+          c.body.replace(/\n+/g, ' '),
+        ),
+      );
     }
     lines.push('');
   }
@@ -479,7 +608,7 @@ export interface RunCodexPrReviewOptions {
 
 export async function runCodexPrReview(
   options: RunCodexPrReviewOptions,
-): Promise<CodexPrReviewOutput & { model: string }> {
+): Promise<CodexPrReviewOutput & { model: string; inputTokens: number; cachedInputTokens: number; outputTokens: number }> {
   const reviewTier = options.reviewTier ?? 'fast';
   const reasoningEffort = options.reasoningEffort ?? (reviewTier === 'deep' ? 'high' : 'medium');
   const enableCodeGraph = options.enableCodeGraph ?? reviewTier === 'deep';
@@ -504,27 +633,16 @@ export async function runCodexPrReview(
 
   try {
     const model = process.env.CODEX_MODEL ?? 'gpt-6.1-terra';
-    const codex = options.codexFactory
-      ? options.codexFactory(env)
-      : new Codex({ env });
-
     const sandboxMode =
       (process.env.CODEX_SANDBOX_MODE as SandboxMode | undefined) ?? 'danger-full-access';
 
-    const thread = codex.startThread({
-      model,
-      modelReasoningEffort: reasoningEffort,
-      workingDirectory: options.repoRoot,
-      sandboxMode,
-      approvalPolicy: 'never',
-      webSearchMode: 'live',
-      networkAccessEnabled: true,
-    });
-
+    const codegraphClause = enableCodeGraph
+      ? 'Pre-synced CodeGraph MCP is enabled.'
+      : 'CodeGraph MCP is unavailable for this run; inspect call sites directly with ripgrep/git.';
     const tierGuidance =
       reviewTier === 'deep'
-        ? `Review tier: deep (triggers: ${options.tierTriggers?.join(', ') || 'explicit'}). Pre-synced CodeGraph MCP is enabled; apply targeted verification and optional subagents (max 2) only for complex hypotheses.`
-        : 'Review tier: fast. Complete this review in a single pass with zero subagents.';
+        ? `Review tier: deep (triggers: ${options.tierTriggers?.join(', ') || 'explicit'}). ${codegraphClause} Apply targeted verification and optional subagents (max 2) only for complex hypotheses.`
+        : `Review tier: fast. ${codegraphClause} Complete this review in a single pass with zero subagents.`;
 
     const incScope = options.incrementalScope;
     let roundGuidance: string;
@@ -543,6 +661,7 @@ export async function runCodexPrReview(
     }
 
     const memoryLines = formatThreadMemorySection({
+      seed: `${options.repo}#${options.prNumber}:r${options.round}:${options.headSha}`,
       threads: options.threads,
       threadlessFindings: options.threadlessFindings,
       recentIssueComments: options.recentIssueComments,
@@ -554,34 +673,57 @@ export async function runCodexPrReview(
       `Base branch: ${options.baseRef} (${options.baseSha}), PR head SHA: ${options.headSha}.`,
       roundGuidance,
       tierGuidance,
-      `Follow /etc/codex/pr-review.md, discovering repository conventions strictly from \`origin/${options.baseRef}\` (\`AGENTS.md\`, \`CLAUDE.md\`, \`**/AGENTS.md\`).`,
+      `Follow /etc/codex/playbooks/pr-review.md, discovering repository conventions strictly from \`origin/${options.baseRef}\` (\`AGENTS.md\`, \`CLAUDE.md\`, \`**/AGENTS.md\`).`,
       'Platform sandbox rule: do NOT run repository test suites, full builds, linters, typecheckers, or Docker builds (CI owns those checks); use read-only git/rg, CodeGraph (when enabled), and short self-contained math/parsing checks only.',
       'Only P0 and P1 findings block merge; classify P2/P3 as advisory. Return valid JSON matching outputSchema.',
       ...(memoryLines.length > 0 ? ['', ...memoryLines] : []),
     ].join('\n');
 
-    const { events } = await thread.runStreamed(prompt, {
+    const turn = await runStructuredCodexTurn<CodexPrReviewOutput>({
+      env,
+      codexFactory: options.codexFactory,
+      threadOpts: {
+        model,
+        modelReasoningEffort: reasoningEffort,
+        workingDirectory: options.repoRoot,
+        sandboxMode,
+        approvalPolicy: 'never',
+        webSearchMode: 'live',
+        networkAccessEnabled: true,
+      },
       outputSchema: CODEX_PR_REVIEW_OUTPUT_SCHEMA,
+      initialPrompt: prompt,
       signal: options.signal,
+      onProgress: options.onProgress,
+      validateRaw: (rawText) => {
+        const rawParsed = JSON.parse(rawText) as Record<string, unknown>;
+        if (Array.isArray(rawParsed.findings)) {
+          rawParsed.findings = rawParsed.findings.map((f) => {
+            if (!f || typeof f !== 'object') return f;
+            const item = { ...(f as Record<string, unknown>) };
+            if (typeof item.path === 'string' && item.path.trim() === '') item.path = null;
+            if (typeof item.linkedThreadId === 'string' && item.linkedThreadId.trim() === '') {
+              item.linkedThreadId = null;
+            }
+            if (typeof item.line === 'number' && (!Number.isInteger(item.line) || item.line <= 0)) {
+              item.line = null;
+            }
+            return item;
+          });
+        }
+        return CodexPrReviewOutputSchema.parse(rawParsed);
+      },
+      buildCorrectionPrompt: (validationError) =>
+        `Your PR review JSON output failed validation: ${validationError}. Return only valid corrected JSON matching outputSchema.`,
     });
 
-    const finalText = await consumeStreamedTurn(events, options.onProgress);
-    const rawParsed = JSON.parse(finalText) as Record<string, unknown>;
-    if (Array.isArray(rawParsed.findings)) {
-      rawParsed.findings = rawParsed.findings.map((f) => {
-        if (!f || typeof f !== 'object') return f;
-        const item = { ...(f as Record<string, unknown>) };
-        if (typeof item.path === 'string' && item.path.trim() === '') item.path = null;
-        if (typeof item.linkedThreadId === 'string' && item.linkedThreadId.trim() === '') {
-          item.linkedThreadId = null;
-        }
-        if (typeof item.line === 'number' && (!Number.isInteger(item.line) || item.line <= 0)) {
-          item.line = null;
-        }
-        return item;
-      });
-    }
-    return { ...CodexPrReviewOutputSchema.parse(rawParsed), model };
+    return {
+      ...turn.value,
+      model,
+      inputTokens: turn.inputTokens,
+      cachedInputTokens: turn.cachedInputTokens,
+      outputTokens: turn.outputTokens,
+    };
   } finally {
     await fs.rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -602,6 +744,8 @@ export interface RunBulgasariCodexTaskOptions {
   profile: RepoProfile;
   repoRoot: string;
   persistentCodexHome: string;
+  scratchDir?: string;
+  enableCodeGraph?: boolean;
   resumeThreadId?: string | null;
   priorTurnCount?: number;
   priorLastTurnAtMs?: number | null;
@@ -645,7 +789,7 @@ export async function runBulgasariCodexTask(
     persistentDir: options.persistentCodexHome,
     repoRoot: options.repoRoot,
     etcCodexDir: options.etcCodexDir,
-    enableCodeGraph: true,
+    enableCodeGraph: options.enableCodeGraph ?? false,
     modelBaseUrl: options.modelBaseUrl ?? process.env.MODEL_BASE_URL,
   });
 
@@ -658,154 +802,81 @@ export async function runBulgasariCodexTask(
   });
 
   const model = process.env.CODEX_MODEL ?? 'gpt-6.2-sol';
-  const codex = options.codexFactory ? options.codexFactory(env) : new Codex({ env });
   const sandboxMode =
     (process.env.CODEX_SANDBOX_MODE as SandboxMode | undefined) ?? 'danger-full-access';
-
-  const threadOpts = {
-    model,
-    modelReasoningEffort: 'high' as const,
-    workingDirectory: options.repoRoot,
-    sandboxMode,
-    approvalPolicy: 'never' as const,
-    webSearchMode: 'live' as const,
-    networkAccessEnabled: true,
-  };
-
-  const canAttemptResume =
-    Boolean(options.resumeThreadId) &&
-    (options.priorTurnCount ?? 0) < 4 &&
-    (options.priorLastTurnAtMs == null || Date.now() - options.priorLastTurnAtMs < 24 * 3600_000) &&
-    (options.priorLastInputTokens == null || options.priorLastInputTokens < 4_000_000);
-
-  let thread: ReturnType<typeof codex.startThread>;
-  let resumed = false;
-  if (canAttemptResume && options.resumeThreadId) {
-    try {
-      thread = codex.resumeThread(options.resumeThreadId, threadOpts);
-      resumed = true;
-    } catch {
-      thread = codex.startThread(threadOpts);
-    }
-  } else {
-    thread = codex.startThread(threadOpts);
-  }
 
   const outputSchema =
     options.mode === 'triage' ? CODEX_TRIAGE_OUTPUT_SCHEMA : CODEX_IMPLEMENT_OUTPUT_SCHEMA;
 
-  const prompt = buildBulgasariTaskPrompt({
-    runId: options.runId,
-    repo: options.repo,
-    issueNumber: options.issueNumber,
-    prNumber: options.prNumber,
-    branchName: options.branchName,
-    defaultBranch: options.defaultBranch,
-    mode: options.mode,
-    title: options.title,
-    body: options.body,
-    actor: options.actor,
-    actorTrusted: options.actorTrusted,
-    visualPaths: options.profile.visualPaths,
-    implementationBrief: options.implementationBrief,
-    prFindings: options.prFindings,
-    manualSignal: options.manualSignal,
-    deadlineUtcIso: options.deadlineUtcIso,
-    lostTurnRetry: options.lostTurnRetry,
-    priorSummaryHandoff: !resumed ? options.priorSummaryHandoff : null,
-  });
-
-  const runWithFallback = async (initialPrompt: string): Promise<StreamedTurnTelemetry> => {
-    try {
-      const { events } = await thread.runStreamed(initialPrompt, {
-        outputSchema,
-        signal: options.signal,
-      });
-      return await consumeStreamedTurnWithTelemetry(events, options.onProgress);
-    } catch (err) {
-      const msg = (err as Error).message ?? String(err);
-      if (resumed && !options.signal?.aborted && !isProviderTransientError(msg)) {
-        // Fallback to fresh thread if remote/local resume state itself failed.
-        resumed = false;
-        thread = codex.startThread(threadOpts);
-        const freshPrompt = buildBulgasariTaskPrompt({
-          runId: options.runId,
-          repo: options.repo,
-          issueNumber: options.issueNumber,
-          prNumber: options.prNumber,
-          branchName: options.branchName,
-          defaultBranch: options.defaultBranch,
-          mode: options.mode,
-          title: options.title,
-          body: options.body,
-          actor: options.actor,
-          actorTrusted: options.actorTrusted,
-          visualPaths: options.profile.visualPaths,
-          implementationBrief: options.implementationBrief,
-          prFindings: options.prFindings,
-          manualSignal: options.manualSignal,
-          deadlineUtcIso: options.deadlineUtcIso,
-          lostTurnRetry: options.lostTurnRetry,
-          priorSummaryHandoff: options.priorSummaryHandoff,
-        });
-        const { events } = await thread.runStreamed(freshPrompt, {
-          outputSchema,
-          signal: options.signal,
-        });
-        return await consumeStreamedTurnWithTelemetry(events, options.onProgress);
-      }
-      throw err;
-    }
-  };
-
-  let telemetry = await runWithFallback(prompt);
-  const activeThreadId = telemetry.threadId ?? (resumed ? (options.resumeThreadId ?? null) : null);
-  let totalInput = telemetry.inputTokens;
-  let totalCached = telemetry.cachedInputTokens;
-  let totalOutput = telemetry.outputTokens;
-  const allLogs = [...telemetry.eventLogs];
-
-  const validateRaw = (rawText: string): TriageResultPayload | ImplementResultPayload => {
-    const parsed = JSON.parse(rawText) as unknown;
-    return options.mode === 'triage'
-      ? validateAndNormalizeTriageResult(parsed)
-      : validateAndNormalizeImplementResult(parsed, options.issueNumber);
-  };
-
-  let validated: TriageResultPayload | ImplementResultPayload;
-  try {
-    validated = validateRaw(telemetry.finalText);
-  } catch (validationErr) {
-    // 1 cheap in-thread schema correction turn
-    const correctionPrompt = buildBulgasariCorrectionPrompt({
+  const makePrompt = (priorSummaryHandoff: string | null | undefined) =>
+    buildBulgasariTaskPrompt({
       runId: options.runId,
+      repo: options.repo,
+      issueNumber: options.issueNumber,
+      prNumber: options.prNumber,
+      branchName: options.branchName,
+      defaultBranch: options.defaultBranch,
       mode: options.mode,
-      validationError: (validationErr as Error).message,
+      title: options.title,
+      body: options.body,
+      actor: options.actor,
+      actorTrusted: options.actorTrusted,
+      visualPaths: options.profile.visualPaths,
+      scratchDir: options.scratchDir,
+      implementationBrief: options.implementationBrief,
+      prFindings: options.prFindings,
+      manualSignal: options.manualSignal,
+      deadlineUtcIso: options.deadlineUtcIso,
+      lostTurnRetry: options.lostTurnRetry,
+      priorSummaryHandoff,
     });
-    const { events } = await thread.runStreamed(correctionPrompt, {
-      outputSchema,
-      signal: options.signal,
-    });
-    const correctionTelemetry = await consumeStreamedTurnWithTelemetry(events, options.onProgress);
-    totalInput += correctionTelemetry.inputTokens;
-    totalCached += correctionTelemetry.cachedInputTokens;
-    totalOutput += correctionTelemetry.outputTokens;
-    allLogs.push(...correctionTelemetry.eventLogs);
-    telemetry = correctionTelemetry;
-    validated = validateRaw(correctionTelemetry.finalText);
-  }
+
+  const turn = await runStructuredCodexTurn<TriageResultPayload | ImplementResultPayload>({
+    env,
+    codexFactory: options.codexFactory,
+    threadOpts: {
+      model,
+      modelReasoningEffort: 'high',
+      workingDirectory: options.repoRoot,
+      sandboxMode,
+      approvalPolicy: 'never',
+      webSearchMode: 'live',
+      networkAccessEnabled: true,
+    },
+    outputSchema,
+    initialPrompt: makePrompt(options.resumeThreadId ? null : options.priorSummaryHandoff),
+    buildFallbackPrompt: () => makePrompt(options.priorSummaryHandoff),
+    resumeThreadId: options.resumeThreadId,
+    priorTurnCount: options.priorTurnCount,
+    priorLastTurnAtMs: options.priorLastTurnAtMs,
+    priorLastInputTokens: options.priorLastInputTokens,
+    signal: options.signal,
+    onProgress: options.onProgress,
+    validateRaw: (rawText) => {
+      const parsed = JSON.parse(rawText) as unknown;
+      return options.mode === 'triage'
+        ? validateAndNormalizeTriageResult(parsed)
+        : validateAndNormalizeImplementResult(parsed, options.issueNumber);
+    },
+    buildCorrectionPrompt: (validationError) =>
+      buildBulgasariCorrectionPrompt({
+        runId: options.runId,
+        mode: options.mode,
+        validationError,
+      }),
+  });
 
   return {
     mode: options.mode,
     ...(options.mode === 'triage'
-      ? { triageResult: validated as TriageResultPayload }
-      : { implementResult: validated as ImplementResultPayload }),
-    codexThreadId: telemetry.threadId ?? activeThreadId,
-    turnCount: resumed ? (options.priorTurnCount ?? 1) + 1 : 1,
-    inputTokens: totalInput,
-    cachedInputTokens: totalCached,
-    outputTokens: totalOutput,
-    resumed,
-    eventLogs: allLogs,
+      ? { triageResult: turn.value as TriageResultPayload }
+      : { implementResult: turn.value as ImplementResultPayload }),
+    codexThreadId: turn.threadId,
+    turnCount: turn.turnCount,
+    inputTokens: turn.inputTokens,
+    cachedInputTokens: turn.cachedInputTokens,
+    outputTokens: turn.outputTokens,
+    resumed: turn.resumed,
+    eventLogs: turn.eventLogs,
   };
 }

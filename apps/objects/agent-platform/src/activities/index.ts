@@ -148,6 +148,11 @@ export interface BulgasariControlActivities {
     known: boolean;
     ready: boolean;
     checksPending: boolean;
+    mergeable: string;
+    mergeState: string;
+    reviewStatusState: 'SUCCESS' | 'PENDING' | 'FAILURE' | 'MISSING';
+    reviewStatusFailed: boolean;
+    expectsHaechiReview: boolean;
     headSha: string;
     headBranch: string;
     defaultBranch: string;
@@ -164,12 +169,6 @@ export interface BulgasariControlActivities {
     projectOwner: string;
     expectedHeadSha: string;
   }): Promise<{ notified: boolean; assigned: boolean }>;
-
-  squashMergePrActivity(input: {
-    repo: string;
-    prNumber: number;
-    expectedHeadSha: string;
-  }): Promise<{ merged: boolean; error?: string }>;
 
   signalHaechiRereviewActivity(input: {
     repo: string;

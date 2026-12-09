@@ -15,8 +15,8 @@
 ## 실행 흐름과 아티팩트 전달
 
 1. **Webhook Intake (`agent-webhook`)**:
-   - `/webhooks/github` (`haechibot` 전용)과 `/webhooks/github/bulgasaribot` (`bulgasaribot` App `5063990` 전용)을 각각 전용 HMAC 시크릿(`agent-webhook-secret`, `bulgasari-webhook-secret`)으로 검증한다.
-   - `collaborators` 권한(600초 캐시, 조회 실패 시 `503`), `owner_issue_ignored`, 비신뢰 `issues.opened` 차단(collaborator 전용), `agent:open-discussion`, `@bulgasaribot` 멘션, 한/영 명시적 머지 명령, 관리 PR(`bulgasaribot/issue-<N>`) 이벤트를 `issue-lifecycle:<repo>#<n>` 또는 `pr-review:<repo>#<n>` Temporal 워크플로로 라우팅한다.
+   - `/webhooks/github` (`haechibot` 전용, 외부 포크 PR 자동 리뷰 비활성화·신뢰 메인테이너 멘션만 허용)과 `/webhooks/github/bulgasaribot` (`bulgasaribot` App `5063990` 전용)을 각각 전용 HMAC 시크릿(`agent-webhook-secret`, `bulgasari-webhook-secret`)으로 검증한다.
+   - `collaborators` 권한(600초 캐시, 조회 실패 시 `503`), `owner_issue_ignored`, 비신뢰 `issues.opened` 차단(collaborator 전용), `agent:open-discussion`, `@bulgasaribot` 멘션, 관리 PR(`bulgasaribot/issue-<N>`) 이벤트를 `issue-lifecycle:<repo>#<n>` 또는 `pr-review:<repo>#<n>` Temporal 워크플로로 라우팅한다(`merge_ready` 상태 도달 시 담당자 할당 및 알림 후 수동 머지를 대기하며 자동 머지는 수행하지 않는다).
 2. **작업 실행 & 하이브리드 세션 (`bulgasari-worker`)**:
    - `/home/agent/checkouts/<owner>/<repo>-worktrees/issue-<n>` 영구 워크트리와 `/home/agent/.codex-issues/<owner>__<repo>__issue-<n>/` 격리 `$CODEX_HOME`을 사용한다.
    - 4턴/24시간/`<4M` 입력 토큰 조건 내에서 `resumeThread`로 기존 Codex 스레드를 재개하고, 초과/실패 시 구조화된 핸드오프로 새 스레드를 시작한다.
@@ -27,7 +27,7 @@
    - `pr_repair`는 3중 루프 브레이커(`base`/`checks`/`review` streak 3, 지수 backoff `1h/4h/16h`, 24시간 상한 10회)를 적용하며, `haechibot`의 `REQUEST_CHANGES`에 `no_change`로 반박한 경우 `pr-review:<repo>#<n>`에 재리뷰 시그널을 보낸다.
 4. **네트워크·컨테이너 격리 및 정리**:
    - `agent-builder` Cilium NetworkPolicy는 RFC1918 `:443` Egress를 차단하고, Temporal (`13`개 허용 RPC만 L7 허용)과 VersityGW (`PUT /<bucket>/staging/.*$`만 L7 허용)로 통신을 제한한다. `bulgasaribot-worker`에는 쓰기 토큰과 S3 키가 마운트되지 않는다.
-   - `dockerd`는 Docker authz 정책(`/opt/issue-agent/bin/issue-agent-authz`), `issue-agent-chown-sweep`, `/dev/dri/{card0,renderD128}` curated 마운트, `dockerd-janitor`(idle & 사용률 >=70% 시 20분 lease prune)로 동작한다.
+   - `dockerd`는 Docker authz 정책(`/opt/issue-agent/bin/issue-agent-authz`), `issue-agent-chown-sweep`(루트 소유 `/run/issue-agent-janitor/status` `0644` 및 `ro` 마운트 분리), `/dev/dri/{card0,renderD128}` curated 마운트, `dockerd-janitor`(idle & 사용률 >=70% 시 20분 lease prune)로 동작한다.
    - Temporal Schedule(`bulgasari-maintenance-periodic`)은 30분 주기로 `bulgasariMaintenanceWorkflow`(S3 스테이징 객체 만료 스윕, 14일 초과 캐시 정리, `dockerd-janitor` prune 요청)를 실행한다. PR 상태 재조정·유휴 스윕은 각 `issueLifecycleWorkflow` 내부에서 수행하며(`checksPending` 시 5분, idle 시 6시간 `OPEN_PR_IDLE_SWEEP_MS`), `issues.closed` 웹훅 시 워크트리와 이슈별 `$CODEX_HOME`을 즉시 삭제한다.
 
 ## 운영 및 검증 명령

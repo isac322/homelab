@@ -39,20 +39,21 @@ func assertKeep(t *testing.T, outside string) {
 }
 
 func TestParseStatusArgs(t *testing.T) {
-	st, err := parseStatusArgs([]string{"1791856534", "73", "-", "-", "-"})
-	if err != nil || st.LastPruneAt != nil || st.LastPruneLease != nil || st.LastPruneResult != nil {
+	st, err := parseStatusArgs([]string{"1791856534", "73", "-", "-", "-", "-"})
+	if err != nil || st.LastPruneAt != nil || st.LastPruneLease != nil || st.LastPruneResult != nil || st.LastSeenLease != nil {
 		t.Fatalf("%+v %v", st, err)
 	}
-	st, err = parseStatusArgs([]string{"1791856534", "40", "1791856000", "1791857000", "error"})
-	if err != nil || *st.LastPruneAt != 1791856000 || *st.LastPruneLease != 1791857000 || *st.LastPruneResult != "error" {
+	st, err = parseStatusArgs([]string{"1791856534", "40", "1791856000", "1791857000", "error", "1791857100"})
+	if err != nil || *st.LastPruneAt != 1791856000 || *st.LastPruneLease != 1791857000 || *st.LastPruneResult != "error" || *st.LastSeenLease != 1791857100 {
 		t.Fatalf("%+v %v", st, err)
 	}
 	for _, bad := range [][]string{
-		{"1", "2", "-", "-"},
-		{"x", "2", "-", "-", "-"},
-		{"1", "101", "-", "-", "-"},
-		{"1", "2", "0", "-", "-"},
-		{"1", "2", "-", "-", "skipped"},
+		{"1", "2", "-", "-", "-"},
+		{"x", "2", "-", "-", "-", "-"},
+		{"1", "101", "-", "-", "-", "-"},
+		{"1", "2", "0", "-", "-", "-"},
+		{"1", "2", "-", "-", "skipped", "-"},
+		{"1", "2", "-", "-", "-", "0"},
 	} {
 		if _, err := parseStatusArgs(bad); err == nil {
 			t.Fatalf("accepted %q", bad)
@@ -62,7 +63,7 @@ func TestParseStatusArgs(t *testing.T) {
 
 func TestWriteStatusCreatesDirAndWritesJSON(t *testing.T) {
 	j, _ := newFiles(t)
-	st, _ := parseStatusArgs([]string{"1791856534", "73", "1791856000", "1791857000", "ok"})
+	st, _ := parseStatusArgs([]string{"1791856534", "73", "1791856000", "1791857000", "ok", "1791857000"})
 	if err := j.writeStatus(st); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +80,10 @@ func TestWriteStatusCreatesDirAndWritesJSON(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"checked_at": 1791856534.0, "docker_used_pct": 73.0, "last_prune_at": 1791856000.0,
-		"last_prune_lease": 1791857000.0, "last_prune_result": "ok"}
+	want := map[string]any{
+		"checked_at": 1791856534.0, "docker_used_pct": 73.0, "last_prune_at": 1791856000.0,
+		"last_prune_lease": 1791857000.0, "last_prune_result": "ok", "last_seen_lease": 1791857000.0,
+	}
 	if len(got) != len(want) {
 		t.Fatalf("status %v", got)
 	}
@@ -90,7 +93,7 @@ func TestWriteStatusCreatesDirAndWritesJSON(t *testing.T) {
 		}
 	}
 	// A rewrite leaves no temp files behind; nulls are serialised as null.
-	st, _ = parseStatusArgs([]string{"1791856999", "10", "-", "-", "-"})
+	st, _ = parseStatusArgs([]string{"1791856999", "10", "-", "-", "-", "-"})
 	if err := j.writeStatus(st); err != nil {
 		t.Fatal(err)
 	}
@@ -99,14 +102,37 @@ func TestWriteStatusCreatesDirAndWritesJSON(t *testing.T) {
 		t.Fatalf("janitor dir has %d entries", len(entries))
 	}
 	data, _ = os.ReadFile(filepath.Join(dir, statusFile))
-	if string(data) != `{"checked_at":1791856999,"docker_used_pct":10,"last_prune_at":null,"last_prune_lease":null,"last_prune_result":null}` {
+	if string(data) != `{"checked_at":1791856999,"docker_used_pct":10,"last_prune_at":null,"last_prune_lease":null,"last_prune_result":null,"last_seen_lease":null}` {
 		t.Fatalf("status %s", data)
 	}
 }
 
+func TestWriteStatusDedicatedStatusDir(t *testing.T) {
+	j, outside := newFiles(t)
+	j.statusDir = filepath.Join(filepath.Dir(j.checkouts), "janitor-status")
+	st, _ := parseStatusArgs([]string{"1791856534", "42", "-", "-", "-", "1791857200"})
+	if err := j.writeStatus(st); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(filepath.Join(j.statusDir, statusFile))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+		t.Fatalf("status in dedicated statusDir: %v %v", info, err)
+	}
+	// Symlinked dedicated statusDir must be rejected via O_NOFOLLOW.
+	symDir := filepath.Join(filepath.Dir(j.checkouts), "janitor-sym")
+	if err := os.Symlink(outside, symDir); err != nil {
+		t.Fatal(err)
+	}
+	j.statusDir = symDir
+	if err := j.writeStatus(st); err == nil {
+		t.Fatal("wrote through symlinked statusDir")
+	}
+	assertKeep(t, outside)
+}
+
 func TestWriteStatusNeverFollowsLinks(t *testing.T) {
 	j, outside := newFiles(t)
-	st, _ := parseStatusArgs([]string{"1791856534", "73", "-", "-", "-"})
+	st, _ := parseStatusArgs([]string{"1791856534", "73", "-", "-", "-", "-"})
 	dir := filepath.Join(j.checkouts, janitorDir)
 
 	// Symlinked janitor directory: refused.

@@ -53,6 +53,8 @@ spec:
               value: /run/issue-agent-docker
             - name: ISSUE_AGENT_CHECKOUTS
               value: /home/agent/checkouts
+            - name: ISSUE_AGENT_JANITOR_STATUS_DIR
+              value: /run/issue-agent-janitor
           startupProbe:
             exec:
               command:
@@ -97,6 +99,8 @@ spec:
               mountPath: /run/issue-agent-dri/card0
             - name: dri-render128
               mountPath: /run/issue-agent-dri/renderD128
+            - name: janitor-status
+              mountPath: /run/issue-agent-janitor
       containers:
         - name: bulgasaribot-worker
           image: ghcr.io/isac322/agent-platform-builder:sha-fc94605fdce0@sha256:8b93a2a4f7f5ce161d927ada69e463a5b9a50e422a9626c40c19a5345f27b76f
@@ -118,6 +122,8 @@ spec:
               value: "2"
             - name: ISSUE_AGENT_CHECKOUTS
               value: /home/agent/checkouts
+            - name: ISSUE_AGENT_JANITOR_STATUS_DIR
+              value: /run/issue-agent-janitor
             - name: GITHUB_TOKEN_FILE
               value: /run/agent-platform/github/token
             - name: GH_CONFIG_DIR
@@ -152,6 +158,12 @@ spec:
                 secretKeyRef:
                   name: agent-model-api
                   key: MODEL_BASE_URL
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz
@@ -186,6 +198,9 @@ spec:
               mountPath: /tmp
             - name: docker-sock
               mountPath: /run/issue-agent-docker
+            - name: janitor-status
+              mountPath: /run/issue-agent-janitor
+              readOnly: true
             - name: dri
               mountPath: /dev/dri
               readOnly: true
@@ -206,6 +221,9 @@ spec:
         - name: docker-sock
           emptyDir:
             sizeLimit: 16Mi
+        - name: janitor-status
+          emptyDir:
+            sizeLimit: 1Mi
         - name: dri
           emptyDir:
             sizeLimit: 1Mi

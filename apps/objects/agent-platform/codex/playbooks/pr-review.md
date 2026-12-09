@@ -1,4 +1,4 @@
-# Agent Platform PR Review Playbook (haechibot)
+# Agent Platform PR Review Playbook (`haechibot`)
 
 Review the PR at the checked-out head commit and return structured JSON matching `outputSchema` (`summary`, `reviewBody`, `findings`, `threadActions`). The Temporal control plane handles GitHub publishing separately.
 
@@ -36,7 +36,7 @@ You will receive a structured summary of existing GitHub `reviewThreads` (includ
 - **Numerical & Coordinate Bounds**: pixel/sample centers, rounding, scale factors, empty ranges.
 - **Config, Generated Artifacts & Docs**: broken references, schema mismatches, dangerous or wrong operational runbooks.
 - **`fast` tier**: single pass, zero subagents, crisp focus on changed code and immediate callers.
-- **`deep` tier**: CodeGraph MCP tools (`search`, `callers`, `callees`, `impact`, `node`, `explore`) enabled; explicitly audit Claim-to-Root-Cause, Test Defensiveness/Gate Integrity, Concurrency/Cancellation Windows, and Version/MSRV Contract Sync across callers; spawn subagents (up to 2) only for complex hypotheses.
+- **`deep` tier**: CodeGraph MCP tools (`search`, `callers`, `callees`, `impact`, `node`, `explore`) enabled when pre-synced; explicitly audit Claim-to-Root-Cause, Test Defensiveness/Gate Integrity, Concurrency/Cancellation Windows, and Version/MSRV Contract Sync across callers; spawn subagents (up to 2) only for complex hypotheses.
 
 ## 5. Findings, Severity & Output
 

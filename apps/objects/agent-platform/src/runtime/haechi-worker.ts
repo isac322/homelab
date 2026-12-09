@@ -2,7 +2,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Context } from '@temporalio/activity';
-import { NativeConnection, Worker } from '@temporalio/worker';
+import { Worker } from '@temporalio/worker';
 import type { HaechiActivities } from '../activities/index.js';
 import { loadRepoProfile } from '../config/profiles.js';
 import {
@@ -18,23 +18,7 @@ import {
   getPullRequestMetadata,
   readTokenFromFile,
 } from './github.js';
-
-async function connectWithRetry(address: string): Promise<NativeConnection> {
-  let attempt = 0;
-  while (true) {
-    attempt += 1;
-    try {
-      return await NativeConnection.connect({ address });
-    } catch (err) {
-      if (attempt >= 30) throw err;
-      const delayMs = Math.min(5000, attempt * 1000);
-      console.warn(
-        `[haechi-worker] waiting for Temporal server at ${address} (attempt ${attempt}): ${(err as Error).message}`,
-      );
-      await new Promise((r) => setTimeout(r, delayMs));
-    }
-  }
-}
+import { connectTemporalNativeWithRetry } from './temporal-client.js';
 
 export function createSandboxHaechiActivities(options: {
   profilesDir: string;
@@ -45,148 +29,160 @@ export function createSandboxHaechiActivities(options: {
     async preflightPrActivity(input) {
       const ctx = Context.current();
       ctx.heartbeat({ stage: 'preflight', repo: input.repo, prNumber: input.prNumber });
-      const profile = await loadRepoProfile(input.repo, options.profilesDir);
-      const token = await readTokenFromFile(options.githubTokenFile);
-      const snapshot = await getPullRequestMetadata(input.repo, input.prNumber, token);
+      const hbTimer = setInterval(() => {
+        if (!ctx.cancellationSignal.aborted) {
+          ctx.heartbeat({ stage: 'preflight', repo: input.repo, prNumber: input.prNumber });
+        }
+      }, 25_000);
+      try {
+        const profile = await loadRepoProfile(input.repo, options.profilesDir);
+        const token = await readTokenFromFile(options.githubTokenFile);
+        const snapshot = await getPullRequestMetadata(input.repo, input.prNumber, token);
 
-      if (snapshot.state !== 'open') {
-        return {
-          shouldReview: false,
-          skipReason: 'closed',
-          projectOwner: profile.projectOwner,
-          baseRef: snapshot.baseRef,
-          baseSha: snapshot.baseSha,
-          headSha: snapshot.headSha,
-          currentPatchIds: [],
-        };
-      }
-      if (snapshot.draft) {
-        return {
-          shouldReview: false,
-          skipReason: 'draft',
-          projectOwner: profile.projectOwner,
-          baseRef: snapshot.baseRef,
-          baseSha: snapshot.baseSha,
-          headSha: snapshot.headSha,
-          currentPatchIds: [],
-        };
-      }
+        if (snapshot.state !== 'open') {
+          return {
+            shouldReview: false,
+            skipReason: 'closed',
+            projectOwner: profile.projectOwner,
+            baseRef: snapshot.baseRef,
+            baseSha: snapshot.baseSha,
+            headSha: snapshot.headSha,
+            currentPatchIds: [],
+          };
+        }
+        if (snapshot.draft) {
+          return {
+            shouldReview: false,
+            skipReason: 'draft',
+            projectOwner: profile.projectOwner,
+            baseRef: snapshot.baseRef,
+            baseSha: snapshot.baseSha,
+            headSha: snapshot.headSha,
+            currentPatchIds: [],
+          };
+        }
 
-      const [inspected, reviewCtx] = await Promise.all([
-        ensureRepoMirrorAndInspect({
-          repo: input.repo,
-          prNumber: input.prNumber,
-          baseSha: snapshot.baseSha,
-          headSha: snapshot.headSha,
-          baseRef: snapshot.baseRef,
-          lastReviewedSha: input.lastReviewedSha,
-          token,
-          workspaceBaseDir: options.workspaceBaseDir,
-        }),
-        fetchPullRequestReviewContext({
-          repo: input.repo,
-          prNumber: input.prNumber,
-          projectOwner: profile.projectOwner,
-          lastReviewedAt: input.lastReviewedAt,
-          token,
-        }),
-      ]);
-      const currentPatchIds = inspected.patchIds;
+        const [inspected, reviewCtx] = await Promise.all([
+          ensureRepoMirrorAndInspect({
+            repo: input.repo,
+            prNumber: input.prNumber,
+            baseSha: snapshot.baseSha,
+            headSha: snapshot.headSha,
+            baseRef: snapshot.baseRef,
+            lastReviewedSha: input.lastReviewedSha,
+            token,
+            workspaceBaseDir: options.workspaceBaseDir,
+            signal: ctx.cancellationSignal,
+          }),
+          fetchPullRequestReviewContext({
+            repo: input.repo,
+            prNumber: input.prNumber,
+            projectOwner: profile.projectOwner,
+            lastReviewedAt: input.lastReviewedAt,
+            token,
+          }),
+        ]);
+        const currentPatchIds = inspected.patchIds;
 
-      const isExplicitMention = (input.mentions?.length ?? 0) > 0;
-      const prevPatchIds = input.previousPatchIds ?? [];
-      if (
-        !isExplicitMention &&
-        inspected.patchIdsComplete &&
-        reviewCtx.openBlockingThreads.length === 0 &&
-        reviewCtx.unansweredHumanComments === 0 &&
-        isCleanMergeOrRebaseCarryover(prevPatchIds, currentPatchIds)
-      ) {
+        const isExplicitMention = (input.mentions?.length ?? 0) > 0;
+        const prevPatchIds = input.previousPatchIds ?? [];
+        if (
+          !isExplicitMention &&
+          inspected.patchIdsComplete &&
+          reviewCtx.openBlockingThreads.length === 0 &&
+          reviewCtx.unansweredHumanComments === 0 &&
+          isCleanMergeOrRebaseCarryover(prevPatchIds, currentPatchIds)
+        ) {
+          return {
+            shouldReview: false,
+            skipReason: 'clean_carryover',
+            projectOwner: profile.projectOwner,
+            baseRef: snapshot.baseRef,
+            baseSha: snapshot.baseSha,
+            headSha: snapshot.headSha,
+            currentPatchIds,
+          };
+        }
+
+        const useIncrementalTier =
+          Boolean(input.lastReviewedSha) &&
+          input.lastReviewedSha !== snapshot.headSha &&
+          inspected.incrementalScope.available;
+
+        const tierDecision = classifyPrReviewTier(
+          useIncrementalTier
+            ? {
+                changedFiles: inspected.incrementalChangedFiles,
+                additions: inspected.incrementalAdditions,
+                deletions: inspected.incrementalDeletions,
+                diffText: inspected.incrementalDiffText,
+              }
+            : {
+                changedFiles: inspected.changedFiles,
+                additions: inspected.additions,
+                deletions: inspected.deletions,
+                diffText: inspected.diffText,
+              },
+        );
+
         return {
-          shouldReview: false,
-          skipReason: 'clean_carryover',
+          shouldReview: true,
           projectOwner: profile.projectOwner,
           baseRef: snapshot.baseRef,
           baseSha: snapshot.baseSha,
           headSha: snapshot.headSha,
           currentPatchIds,
+          reviewTier: tierDecision.tier,
+          reasoningEffort: tierDecision.reasoningEffort,
+          enableCodeGraph: tierDecision.enableCodeGraph,
+          tierTriggers: tierDecision.triggers,
+          threads: reviewCtx.threads,
+          openBlockingThreads: reviewCtx.openBlockingThreads,
+          waivedFingerprints: reviewCtx.waivedFingerprints,
+          threadlessFindings: reviewCtx.threadlessFindings,
+          recentIssueComments: reviewCtx.recentIssueComments,
+          incrementalScope: inspected.incrementalScope,
         };
+      } finally {
+        clearInterval(hbTimer);
       }
-
-      const useIncrementalTier =
-        Boolean(input.lastReviewedSha) &&
-        input.lastReviewedSha !== snapshot.headSha &&
-        inspected.incrementalScope.available;
-
-      const tierDecision = classifyPrReviewTier(
-        useIncrementalTier
-          ? {
-              changedFiles: inspected.incrementalChangedFiles,
-              additions: inspected.incrementalAdditions,
-              deletions: inspected.incrementalDeletions,
-              diffText: inspected.incrementalDiffText,
-            }
-          : {
-              changedFiles: inspected.changedFiles,
-              additions: inspected.additions,
-              deletions: inspected.deletions,
-              diffText: inspected.diffText,
-            },
-      );
-
-      return {
-        shouldReview: true,
-        projectOwner: profile.projectOwner,
-        baseRef: snapshot.baseRef,
-        baseSha: snapshot.baseSha,
-        headSha: snapshot.headSha,
-        currentPatchIds,
-        reviewTier: tierDecision.tier,
-        reasoningEffort: tierDecision.reasoningEffort,
-        enableCodeGraph: tierDecision.enableCodeGraph,
-        tierTriggers: tierDecision.triggers,
-        threads: reviewCtx.threads,
-        openBlockingThreads: reviewCtx.openBlockingThreads,
-        waivedFingerprints: reviewCtx.waivedFingerprints,
-        threadlessFindings: reviewCtx.threadlessFindings,
-        recentIssueComments: reviewCtx.recentIssueComments,
-        incrementalScope: inspected.incrementalScope,
-      };
     },
 
     async runCodexReviewActivity(input) {
       const ctx = Context.current();
       ctx.heartbeat({ stage: 'initializing', repo: input.repo, prNumber: input.prNumber });
 
-      const profile = await loadRepoProfile(input.repo, options.profilesDir);
-      const token = await readTokenFromFile(options.githubTokenFile);
-      const reviewTier = input.reviewTier ?? 'fast';
-      const reasoningEffort = input.reasoningEffort ?? (reviewTier === 'deep' ? 'high' : 'medium');
-      const wantsCodeGraph = input.enableCodeGraph ?? reviewTier === 'deep';
-
-      const slot = await acquirePrWorktreeSlot({
-        repo: input.repo,
-        headSha: input.headSha,
-        prNumber: input.prNumber,
-        baseRef: input.baseRef,
-        baseSha: input.baseSha,
-        token,
-        workspaceBaseDir: options.workspaceBaseDir,
-        enableCodeGraph: wantsCodeGraph,
-      });
-      const enableCodeGraph = wantsCodeGraph && slot.codegraphSynced;
-
-      const ghConfigDir =
-        process.env.GH_CONFIG_DIR ??
-        (options.githubTokenFile ? path.dirname(options.githubTokenFile) : undefined);
-
+      let slot: Awaited<ReturnType<typeof acquirePrWorktreeSlot>> | undefined;
       const hbTimer = setInterval(() => {
         if (!ctx.cancellationSignal.aborted) {
-          ctx.heartbeat({ stage: 'codex-running', repo: input.repo, prNumber: input.prNumber });
+          ctx.heartbeat({ stage: slot ? 'codex-running' : 'initializing', repo: input.repo, prNumber: input.prNumber });
         }
       }, 25_000);
 
       try {
+        const profile = await loadRepoProfile(input.repo, options.profilesDir);
+        const token = await readTokenFromFile(options.githubTokenFile);
+        const reviewTier = input.reviewTier ?? 'fast';
+        const reasoningEffort = input.reasoningEffort ?? (reviewTier === 'deep' ? 'high' : 'medium');
+        const wantsCodeGraph = input.enableCodeGraph ?? reviewTier === 'deep';
+
+        slot = await acquirePrWorktreeSlot({
+          repo: input.repo,
+          headSha: input.headSha,
+          prNumber: input.prNumber,
+          baseRef: input.baseRef,
+          baseSha: input.baseSha,
+          token,
+          workspaceBaseDir: options.workspaceBaseDir,
+          enableCodeGraph: wantsCodeGraph,
+          signal: ctx.cancellationSignal,
+        });
+        const enableCodeGraph = wantsCodeGraph && slot.codegraphSynced;
+
+        const ghConfigDir =
+          process.env.GH_CONFIG_DIR ??
+          (options.githubTokenFile ? path.dirname(options.githubTokenFile) : undefined);
+
         const codexOutput = await runCodexPrReview({
           repo: input.repo,
           prNumber: input.prNumber,
@@ -251,7 +247,9 @@ export function createSandboxHaechiActivities(options: {
         };
       } finally {
         clearInterval(hbTimer);
-        await slot.release();
+        if (slot) {
+          await slot.release();
+        }
       }
     },
   };
@@ -273,7 +271,10 @@ export async function startHaechiWorkerFromEnv(): Promise<void> {
   const workspaceBaseDir = process.env.AGENT_WORKSPACE_DIR ?? '/workspace';
   const healthPort = Number.parseInt(process.env.HEALTH_PORT ?? '8083', 10);
 
-  const connection = await connectWithRetry(temporalAddress);
+  const connection = await connectTemporalNativeWithRetry({
+    address: temporalAddress,
+    role: 'haechi-worker',
+  });
   const activities = createSandboxHaechiActivities({
     profilesDir,
     workspaceBaseDir,

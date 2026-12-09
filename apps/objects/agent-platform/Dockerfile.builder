@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Full issue-execution builder runtime for bulgasaribot-worker (agent-builder namespace).
 # Build context: apps/objects (linux/arm64).
-FROM node:24-bookworm-slim AS ts-builder
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS ts-builder
 
 RUN corepack enable && corepack prepare pnpm@12.9.0 --activate
 
@@ -18,7 +18,7 @@ RUN pnpm build && pnpm prune --prod
 
 FROM docker:29.10.0-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker-cli
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
 
 ARG GH_VERSION=2.105.0
 ARG GH_SHA256=b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02
@@ -91,7 +91,7 @@ RUN usermod --login agent --home /home/agent node \
   && groupmod --new-name agent node \
   && install -d -o 1000 -g 1000 -m 0700 /home/agent
 
-RUN install -d -m 0755 /etc/issue-agent /opt/issue-agent/bin /opt/issue-agent/sccache-bin /etc/codex /etc/codex/skills /etc/codex/hooks
+RUN install -d -m 0755 /etc/issue-agent /opt/issue-agent/bin /opt/issue-agent/sccache-bin /etc/codex /etc/codex/playbooks /etc/codex/hooks
 COPY --chmod=0755 agent-platform/builder/sccache-cc /opt/issue-agent/sccache-bin/cc
 RUN for name in gcc c++ g++; do ln -s cc "/opt/issue-agent/sccache-bin/$name"; done
 COPY --chmod=0644 agent-platform/builder/gitconfig /etc/issue-agent/gitconfig
@@ -100,8 +100,7 @@ COPY --chmod=0755 agent-platform/builder/docker-smoke /opt/issue-agent/bin/docke
 
 COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md /etc/codex/
 COPY --chmod=0644 agent-platform/codex/builder_managed_config.toml /etc/codex/managed_config.toml
-COPY agent-platform/skills/ /etc/codex/skills/
-RUN find /etc/codex/skills -type d -exec chmod 0755 {} + && find /etc/codex/skills -type f -exec chmod 0644 {} +
+COPY --chmod=0644 agent-platform/codex/playbooks/issue-triage.md agent-platform/codex/playbooks/issue-implement.md /etc/codex/playbooks/
 
 WORKDIR /app
 

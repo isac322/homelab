@@ -41,7 +41,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: temporal-init
-          image: temporalio/admin-tools:1.32.2
+          image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
           command:
             - sh
             - -c
@@ -68,13 +68,23 @@ spec:
               temporal-sql-tool --db temporal_visibility setup-schema -v 0.0 2>/dev/null || true
               temporal-sql-tool --db temporal_visibility update-schema -d /etc/temporal/schema/postgresql/v12/visibility/versioned
 
-              awk '{
-                gsub(/__PG_DB__/, ENVIRON["PG_DB"]);
-                gsub(/__PG_USER__/, ENVIRON["PG_USER"]);
-                gsub(/__PG_PASSWORD__/, ENVIRON["PG_PASSWORD"]);
-                gsub(/__POD_IP__/, ENVIRON["POD_IP"]);
-                print
-              }' /etc/temporal/tpl/config.yaml.tpl > /run/temporal/config.yaml
+              awk '
+                function rep(str, pat, val,   idx, res) {
+                  res = ""
+                  while ((idx = index(str, pat)) > 0) {
+                    res = res substr(str, 1, idx - 1) val
+                    str = substr(str, idx + length(pat))
+                  }
+                  return res str
+                }
+                {
+                  line = rep($0, "__PG_DB__", ENVIRON["PG_DB"])
+                  line = rep(line, "__PG_USER__", ENVIRON["PG_USER"])
+                  line = rep(line, "__PG_PASSWORD__", ENVIRON["PG_PASSWORD"])
+                  line = rep(line, "__POD_IP__", ENVIRON["POD_IP"])
+                  print line
+                }
+              ' /etc/temporal/tpl/config.yaml.tpl > /run/temporal/config.yaml
               cp /etc/temporal/tpl/dynamic_config.yaml /run/temporal/dynamic_config.yaml
           env:
             - name: PG_DB
@@ -117,7 +127,7 @@ spec:
               mountPath: /tmp
       containers:
         - name: temporal
-          image: temporalio/server:1.32.2
+          image: temporalio/server:1.32.2@sha256:7bf69188a6232fea14869b9cef3d94aa82a1601d99517f7e86c71f22da4e0670
           command:
             - temporal-server
             - --config-file
@@ -136,6 +146,11 @@ spec:
             limits:
               # Tier 1 rule: never set limits.cpu (avoid CFS latency spikes).
               memory: 1Gi
+          startupProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 5
+            failureThreshold: 60
           livenessProbe:
             tcpSocket:
               port: grpc

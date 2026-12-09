@@ -23,9 +23,9 @@ import {
   type PrFindingsSnapshot,
   createEmptyRepairStreaks,
   formatDefaultManagedBranch,
-  hasActionableFindings,
   planAutoRepair,
 } from '../bulgasari/workflow-utils.js';
+import { classifyPrDisposition } from '../core/readiness.js';
 import {
   CONTINUE_AS_NEW_HISTORY_THRESHOLD,
   type IssueCommentSignalEvent,
@@ -59,7 +59,7 @@ function errorSummary(err: unknown): string {
  * - Serializes triage, implement, followup, and bounded pr_repair per issue
  * - Separates builder execution (`bulgasari-builder`) from GitHub writes (`agent-control`)
  * - Enforces private GHSA hold, visual evidence GitHub hosting, 3-layer repair loop-breaker,
- *   merge-ready mentions / authorized squash merge, and immediate cleanup on close
+ *   merge-ready readiness notifications (never auto-merges), and immediate cleanup on close
  */
 export async function issueLifecycleWorkflow(
   input: IssueLifecycleWorkflowInput,
@@ -112,9 +112,21 @@ export async function issueLifecycleWorkflow(
     },
   });
 
-  const control = proxyActivities<BulgasariControlActivities>({
+  const control = proxyActivities<Omit<BulgasariControlActivities, 'publishBundleAndPrActivity'>>({
     taskQueue: controlQueue,
     startToCloseTimeout: '5 minutes',
+    retry: {
+      maximumAttempts: 10,
+      initialInterval: '2s',
+      maximumInterval: '60s',
+      backoffCoefficient: 2,
+    },
+  });
+
+  const publishControl = proxyActivities<Pick<BulgasariControlActivities, 'publishBundleAndPrActivity'>>({
+    taskQueue: controlQueue,
+    startToCloseTimeout: '15 minutes',
+    heartbeatTimeout: '2 minutes',
     retry: {
       maximumAttempts: 10,
       initialInterval: '2s',
@@ -130,7 +142,6 @@ export async function issueLifecycleWorkflow(
     prNumber: input.prNumber,
     branchName: input.branchName ?? formatDefaultManagedBranch(input.issueNumber),
     headSha: input.headSha,
-    autoMerge: input.autoMerge ?? false,
     notifiedHead: input.notifiedHead,
     repairStreaks: input.repairStreaks ?? createEmptyRepairStreaks(),
     securityAdvisoryLocked: input.securityAdvisoryLocked ?? false,
@@ -153,6 +164,13 @@ export async function issueLifecycleWorkflow(
   let lastPushAtMs = 0;
   let activeScope: CancellationScope | null = null;
   let attentionActionRequested: 'retry' | 'dismiss' | null = null;
+  let pendingManual: ManualPrSignal | null = input.pendingManual ?? null;
+  let eventSeq = input.eventSeq ?? 0;
+  const nextSeq = (): number => {
+    eventSeq += 1;
+    return eventSeq;
+  };
+  const assertOpen = (): boolean => !isClosed;
 
   const pendingComments: IssueCommentSignalEvent[] = [...(input.pendingComments ?? [])];
   const pendingEdits: IssueEditedSignalEvent[] = [...(input.pendingEdits ?? [])];
@@ -229,14 +247,14 @@ export async function issueLifecycleWorkflow(
         managed: true,
       })
       .catch(() => undefined);
-    await control
-      .postIdempotentCommentActivity({
-        repo: state.repo,
-        issueNumber: targetNumber,
-        markerKey: `attention:${workflowInfo().runId}:${stage}:${workflowInfo().historyLength}`,
-        body: `⚠️ **Bulgasaribot needs attention** (stage: \`${stage}\`)\n\n${cleanReason}\n\nSend \`operatorRetry\` or mention \`@bulgasaribot\` after fixing the blocker, or \`operatorDismiss\` to clear.`,
-      })
-      .catch(() => undefined);
+      await control
+        .postIdempotentCommentActivity({
+          repo: state.repo,
+          issueNumber: targetNumber,
+          markerKey: `attention:${workflowInfo().runId}:${stage}:${nextSeq()}`,
+          body: `⚠️ **Bulgasaribot needs attention** (stage: \`${stage}\`)\n\n${cleanReason}\n\nSend \`operatorRetry\` or mention \`@bulgasaribot\` after fixing the blocker, or \`operatorDismiss\` to clear.`,
+        })
+        .catch(() => undefined);
   };
 
   const clearAttentionIfActive = async () => {
@@ -355,7 +373,7 @@ export async function issueLifecycleWorkflow(
 
       let targetPrNumber = state.prNumber;
       if (packaged.hasChanges && packaged.bundleS3Key && packaged.bundleSha256 && packaged.bundleBytes) {
-        const pushed = await control.publishBundleAndPrActivity({
+        const pushed = await publishControl.publishBundleAndPrActivity({
           repo: state.repo,
           issueNumber: state.issueNumber,
           defaultBranch: input.defaultBranch,
@@ -672,6 +690,7 @@ export async function issueLifecycleWorkflow(
 
     if (attentionActionRequested === 'dismiss') {
       attentionActionRequested = null;
+      pendingManual = null;
       await clearAttentionIfActive();
       state.phase = state.prNumber ? 'monitoring' : 'triaged';
     } else if (attentionActionRequested === 'retry') {
@@ -685,7 +704,7 @@ export async function issueLifecycleWorkflow(
         state.phase = 'triage';
         if (pendingComments.length === 0) {
           pendingComments.unshift({
-            deliveryId: `retry-${workflowInfo().historyLength}`,
+            deliveryId: `retry-${nextSeq()}`,
             commentId: 0,
             author: input.projectOwner,
             actorTrusted: true,
@@ -795,8 +814,6 @@ export async function issueLifecycleWorkflow(
     }
 
     if ((pendingPrSignals.length > 0 || prDirty) && state.prNumber && state.phase !== 'needs_attention') {
-      let latestManual: ManualPrSignal | null = null;
-      let anyClosed = false;
       const events = pendingPrSignals.splice(0, pendingPrSignals.length);
       for (const ev of events) {
         if (ev.reactionKind && ev.reactionCommentId) {
@@ -809,29 +826,13 @@ export async function issueLifecycleWorkflow(
             })
             .catch(() => undefined);
         }
-        if (ev.prClosed) anyClosed = true;
         if (ev.manual) {
-          if (ev.manual.cancelMerge) {
-            state.autoMerge = false;
-            if (!ev.manual.pureCancelMerge) {
-              latestManual = ev.manual;
-              state.repairStreaks = createEmptyRepairStreaks();
-            }
-          } else {
-            if (ev.manual.mergeRequested) {
-              state.autoMerge = true;
-            }
-            latestManual = ev.manual;
-            // Human repair signal resets repair budget
-            state.repairStreaks = createEmptyRepairStreaks();
-          }
+          pendingManual = ev.manual;
+          // Human repair signal resets repair budget
+          state.repairStreaks = createEmptyRepairStreaks();
         }
       }
       prDirty = false;
-
-      if (anyClosed) {
-        state.autoMerge = false;
-      }
 
       try {
         const recon = await control.reconcilePrStateActivity({
@@ -839,143 +840,125 @@ export async function issueLifecycleWorkflow(
           prNumber: state.prNumber,
           projectOwner: input.projectOwner,
         });
+        if (!assertOpen()) continue;
         state.branchName = recon.headBranch || state.branchName;
         state.headSha = recon.headSha;
         checksPending = recon.checksPending;
 
-        if (recon.state !== 'OPEN') {
-          state.autoMerge = false;
-          checksPending = false;
-          await builderUtils
-            .cleanupIssueWorkspaceActivity({
-              repo: state.repo,
-              issueNumber: state.issueNumber,
-              branchName: state.branchName,
-            })
-            .catch(() => undefined);
-          if (recon.state === 'MERGED') {
-            state.phase = 'closed';
-            return state;
-          }
-          state.prNumber = undefined;
-          prDirty = false;
-          pendingPrSignals.length = 0;
-          state.phase = 'triaged';
-          continue;
-        }
+        const activeManual = pendingManual;
+        const disposition = classifyPrDisposition(recon, activeManual);
 
-        if (!recon.known || recon.draft) {
-          continue;
-        }
-
-        if (recon.ready && (!latestManual || latestManual.pureMerge)) {
-          if (!recon.checksPending) {
-            if (state.autoMerge) {
-              const mergeRes = await control.squashMergePrActivity({
+        switch (disposition.kind) {
+          case 'closed_or_merged': {
+            pendingManual = null;
+            checksPending = false;
+            await builderUtils
+              .cleanupIssueWorkspaceActivity({
                 repo: state.repo,
-                prNumber: recon.prNumber,
-                expectedHeadSha: recon.headSha,
-              });
-              if (mergeRes.merged) {
-                state.autoMerge = false;
-                state.repairStreaks = createEmptyRepairStreaks();
-                await builderUtils
-                  .cleanupIssueWorkspaceActivity({
-                    repo: state.repo,
-                    issueNumber: state.issueNumber,
-                    branchName: state.branchName,
-                  })
-                  .catch(() => undefined);
-                state.phase = 'closed';
-                return state;
-              }
-              state.autoMerge = false;
+                issueNumber: state.issueNumber,
+                branchName: state.branchName,
+              })
+              .catch(() => undefined);
+            if (disposition.state === 'MERGED') {
+              state.phase = 'closed';
+              return state;
             }
-            if (state.notifiedHead !== recon.headSha) {
+            state.prNumber = undefined;
+            prDirty = false;
+            pendingPrSignals.length = 0;
+            state.phase = 'triaged';
+            continue;
+          }
+          case 'pending_setup':
+            continue;
+          case 'awaiting_checks':
+          case 'awaiting_haechi_review':
+            checksPending = true;
+            continue;
+          case 'merge_ready': {
+            checksPending = false;
+            if (state.notifiedHead !== disposition.headSha) {
               const notifyRes = await control.assignAndNotifyPrReadyActivity({
                 repo: state.repo,
                 prNumber: recon.prNumber,
                 projectOwner: input.projectOwner,
-                expectedHeadSha: recon.headSha,
+                expectedHeadSha: disposition.headSha,
               });
               if (notifyRes.notified) {
-                state.notifiedHead = recon.headSha;
+                state.notifiedHead = disposition.headSha;
               }
             }
             state.repairStreaks = createEmptyRepairStreaks();
+            continue;
           }
-          continue;
-        }
-
-        if (recon.checksPending) {
-          continue;
-        }
-
-        const actionable = hasActionableFindings(recon.findings);
-        if (!actionable && !latestManual) {
-          continue;
-        }
-
-        const fingerprint = JSON.stringify({
-          head: recon.headSha,
-          base: recon.defaultSha,
-          findings: recon.findings,
-          manualId: latestManual?.id ?? null,
-        });
-        const unchanged = state.repairStreaks.attemptedFingerprint === fingerprint;
-        const nowMs = Date.now();
-
-        let shouldRepair = false;
-        if (latestManual) {
-          if (!unchanged) {
-            shouldRepair = true;
-            state.repairStreaks = {
-              ...createEmptyRepairStreaks(),
-              attemptedFingerprint: fingerprint,
-            };
-          }
-        } else {
-          const plan = planAutoRepair(state.repairStreaks, recon.findings, unchanged, nowMs);
-          if (plan.kind === 'stop') {
-            state.repairStreaks = { ...plan.streaks, attemptedFingerprint: fingerprint };
-            if (plan.reason) {
-              await control.postIdempotentCommentActivity({
-                repo: state.repo,
-                issueNumber: recon.prNumber,
-                markerKey: `pr-repair-limit:${recon.prNumber}:${nowMs}`,
-                body: `**Automatic repair stopped** — bulgasaribot stopped repairing this pull request at \`${recon.headSha}\`: ${plan.reason}. Mention \`@bulgasaribot\` in a comment to request another repair, or fix the cause manually; the limits reset when the pull request becomes merge-ready.`,
-              });
-            }
-          } else if (plan.kind === 'start_cooling') {
-            state.repairStreaks = plan.streaks;
-          } else if (plan.kind === 'queue') {
-            state.repairStreaks = { ...plan.streaks, attemptedFingerprint: fingerprint };
-            shouldRepair = true;
-          }
-        }
-
-        if (shouldRepair) {
-          state.phase = 'pr_repair';
-          const repairDelivery = `pr-repair-${recon.prNumber}-${recon.headSha.slice(0, 8)}-${nowMs}`;
-          const repairOut = await runCodingStage({
-            mode: 'pr_repair',
-            runId: repairDelivery,
-            title: recon.title || currentTitle,
-            body:
-              latestManual?.body ??
-              `Automated PR repair for PR #${recon.prNumber} at head \`${recon.headSha}\`.`,
-            actor: latestManual?.author ?? 'bulgasaribot[bot]',
-            actorTrusted: latestManual ? latestManual.actorTrusted : true,
-            prFindings: recon.findings,
-            manualSignal: latestManual,
-          });
-          if (repairOut.implementResult) {
-            await publishImplementOutcome({
-              mode: 'pr_repair',
-              deliveryId: repairDelivery,
-              result: repairOut.implementResult,
-              triggeredByReviewerBot: recon.findings.triggeredByReviewerBot,
+          case 'needs_repair': {
+            const fingerprint = JSON.stringify({
+              head: recon.headSha,
+              base: recon.defaultSha,
+              cause: disposition.cause,
+              findings: disposition.findings,
+              manualId: activeManual?.id ?? null,
             });
+            const unchanged = state.repairStreaks.attemptedFingerprint === fingerprint;
+            const nowMs = Date.now();
+
+            let shouldRepair = false;
+            if (activeManual) {
+              if (!unchanged) {
+                shouldRepair = true;
+                state.repairStreaks = {
+                  ...createEmptyRepairStreaks(),
+                  attemptedFingerprint: fingerprint,
+                };
+              }
+            } else {
+              const plan = planAutoRepair(state.repairStreaks, disposition.findings, unchanged, nowMs);
+              if (plan.kind === 'stop') {
+                state.repairStreaks = { ...plan.streaks, attemptedFingerprint: fingerprint };
+                if (plan.reason) {
+                  await control.postIdempotentCommentActivity({
+                    repo: state.repo,
+                    issueNumber: recon.prNumber,
+                    markerKey: `pr-repair-limit:${recon.prNumber}:${recon.headSha.slice(0, 8)}:${nextSeq()}`,
+                    body: `**Automatic repair stopped** — bulgasaribot stopped repairing this pull request at \`${recon.headSha}\`: ${plan.reason}. Mention \`@bulgasaribot\` in a comment to request another repair, or fix the cause manually; the limits reset when the pull request becomes merge-ready.`,
+                  });
+                }
+              } else if (plan.kind === 'start_cooling') {
+                state.repairStreaks = plan.streaks;
+              } else if (plan.kind === 'queue') {
+                state.repairStreaks = { ...plan.streaks, attemptedFingerprint: fingerprint };
+                shouldRepair = true;
+              }
+            }
+
+            if (shouldRepair) {
+              state.phase = 'pr_repair';
+              const consumedManual = activeManual;
+              pendingManual = null;
+              const repairDelivery = `pr-repair-${recon.prNumber}-${recon.headSha.slice(0, 8)}-${nextSeq()}`;
+              const repairOut = await runCodingStage({
+                mode: 'pr_repair',
+                runId: repairDelivery,
+                title: recon.title || currentTitle,
+                body:
+                  consumedManual?.body ??
+                  `Automated PR repair (${disposition.cause}) for PR #${recon.prNumber} at head \`${recon.headSha}\`.`,
+                actor: consumedManual?.author ?? 'bulgasaribot[bot]',
+                actorTrusted: consumedManual ? consumedManual.actorTrusted : true,
+                prFindings: disposition.findings,
+                manualSignal: consumedManual,
+              });
+              if (!assertOpen()) continue;
+              if (repairOut.implementResult) {
+                await publishImplementOutcome({
+                  mode: 'pr_repair',
+                  deliveryId: repairDelivery,
+                  result: repairOut.implementResult,
+                  triggeredByReviewerBot: disposition.findings.triggeredByReviewerBot,
+                });
+              }
+            }
+            break;
           }
         }
       } catch (err) {
@@ -1000,7 +983,6 @@ export async function issueLifecycleWorkflow(
         prNumber: state.prNumber,
         branchName: state.branchName,
         headSha: state.headSha,
-        autoMerge: state.autoMerge,
         notifiedHead: state.notifiedHead,
         repairStreaks: state.repairStreaks,
         securityAdvisoryLocked: state.securityAdvisoryLocked,
@@ -1016,6 +998,8 @@ export async function issueLifecycleWorkflow(
         pendingComments,
         pendingEdits,
         pendingPrSignals,
+        pendingManual,
+        eventSeq,
       });
     }
 

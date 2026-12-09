@@ -148,7 +148,8 @@ describe('Bulgasaribot Intake Classifier', () => {
       branchName: 'bulgasaribot/issue-12',
     });
     if (editedRes.kind === 'pr_signal') {
-      expect(editedRes.manual?.mergeRequested).toBe(false);
+      expect(editedRes.manual?.author).toBe('isac322');
+      expect(editedRes.manual?.actorTrusted).toBe(true);
     }
 
     const pushDefault = {
@@ -158,7 +159,35 @@ describe('Bulgasaribot Intake Classifier', () => {
     };
     expect(
       await classifyBulgasariEvent({ event: 'push', deliveryId: 'p1', payload: pushDefault, trusted }),
-    ).toMatchObject({ kind: 'pr_signal', allPrs: true });
+    ).toMatchObject({ kind: 'pr_signal', allPrs: true, passiveOnly: true });
+
+    expect(
+      await classifyBulgasariEvent({
+        event: 'status',
+        deliveryId: 'st-pend',
+        payload: {
+          sha: 'a'.repeat(40),
+          state: 'pending',
+          repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+          sender: { login: 'github-actions[bot]', type: 'Bot' },
+        },
+        trusted,
+      }),
+    ).toEqual({ kind: 'ignored', reason: 'status_pending_ignored', httpStatus: 202 });
+
+    expect(
+      await classifyBulgasariEvent({
+        event: 'check_run',
+        deliveryId: 'chk-cr',
+        payload: {
+          action: 'created',
+          check_run: { head_sha: 'a'.repeat(40), status: 'queued', pull_requests: [] },
+          repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+          sender: { login: 'github-actions[bot]', type: 'Bot' },
+        },
+        trusted,
+      }),
+    ).toEqual({ kind: 'ignored', reason: 'check_not_completed', httpStatus: 202 });
 
     const untrustedAuthorReviewComment = {
       action: 'created',
@@ -169,7 +198,7 @@ describe('Bulgasaribot Intake Classifier', () => {
         head: { ref: 'bulgasaribot/issue-15', sha: 'b'.repeat(40), repo: { full_name: 'isac322/cc-lb' } },
         user: { login: 'outsider' },
       },
-      comment: { id: 90, body: '@bulgasaribot merge it and fix', path: 'src/lib.rs', line: 12 },
+      comment: { id: 90, body: '@bulgasaribot fix this', path: 'src/lib.rs', line: 12 },
     };
     const untrustedRes = await classifyBulgasariEvent({
       event: 'pull_request_review_comment',
@@ -177,15 +206,11 @@ describe('Bulgasaribot Intake Classifier', () => {
       payload: untrustedAuthorReviewComment,
       trusted,
     });
-    expect(untrustedRes).toMatchObject({
-      kind: 'pr_signal',
-      prNumber: 78,
-      managedIssue: 15,
+    expect(untrustedRes).toEqual({
+      kind: 'ignored',
+      reason: 'actor_not_allowed',
+      httpStatus: 202,
     });
-    if (untrustedRes.kind === 'pr_signal') {
-      expect(untrustedRes.manual?.actorTrusted).toBe(false);
-      expect(untrustedRes.manual?.mergeRequested).toBe(false);
-    }
   });
 
   it('routes issues.closed even when closed by a bot account', async () => {

@@ -29,11 +29,30 @@ var (
 	errInvalid = errors.New("invalid")
 )
 
-// janitorFiles writes files that uid:gid (the agent worker) must be able to
-// read and replace.
+// janitorFiles writes status (either to root-owned statusDir as 0644, or to
+// checkouts/.issue-agent-janitor owned by uid:gid) and reads/drops prune requests
+// from checkouts/.issue-agent-janitor via O_NOFOLLOW fds.
 type janitorFiles struct {
 	checkouts string
+	statusDir string
 	uid, gid  int
+}
+
+func (j janitorFiles) openStatusDir() (int, error) {
+	if j.statusDir == "" {
+		return j.openDir(true)
+	}
+	fd, err := unix.Open(j.statusDir, dirFlags, 0)
+	if errors.Is(err, unix.ENOENT) {
+		if mkErr := os.MkdirAll(j.statusDir, 0o755); mkErr != nil {
+			return -1, fmt.Errorf("mkdir %s: %w", j.statusDir, mkErr)
+		}
+		fd, err = unix.Open(j.statusDir, dirFlags, 0)
+	}
+	if err != nil {
+		return -1, fmt.Errorf("open statusDir %s: %w", j.statusDir, err)
+	}
+	return fd, nil
 }
 
 // openDir opens <checkouts>/.issue-agent-janitor, creating it (0700, owned by
@@ -73,13 +92,14 @@ type status struct {
 	LastPruneAt     *int64  `json:"last_prune_at"`
 	LastPruneLease  *int64  `json:"last_prune_lease"`
 	LastPruneResult *string `json:"last_prune_result"`
+	LastSeenLease   *int64  `json:"last_seen_lease"`
 }
 
 // parseStatusArgs reads CHECKED_AT USED_PCT LAST_PRUNE_AT LAST_PRUNE_LEASE
-// LAST_PRUNE_RESULT; "-" stands for null in the last three.
+// LAST_PRUNE_RESULT LAST_SEEN_LEASE; "-" stands for null in the last four.
 func parseStatusArgs(args []string) (status, error) {
-	if len(args) != 5 {
-		return status{}, fmt.Errorf("want 5 status fields, got %d", len(args))
+	if len(args) != 6 {
+		return status{}, fmt.Errorf("want 6 status fields, got %d", len(args))
 	}
 	var st status
 	var err error
@@ -113,18 +133,21 @@ func parseStatusArgs(args []string) (status, error) {
 	default:
 		return status{}, fmt.Errorf("invalid last_prune_result %q", args[4])
 	}
+	if st.LastSeenLease, err = optional("last_seen_lease", args[5]); err != nil {
+		return status{}, err
+	}
 	return st, nil
 }
 
 // writeStatus atomically replaces the status file: an O_EXCL|O_NOFOLLOW temp
-// file in the directory fd, chowned through its own fd, renamed over status
-// (which replaces a planted symlink instead of following it).
+// file in the directory fd, chowned only when inside checkouts (statusDir stays
+// root-owned 0644), renamed over status (replacing a planted symlink instead of following it).
 func (j janitorFiles) writeStatus(st status) error {
 	payload, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	dirfd, err := j.openDir(true)
+	dirfd, err := j.openStatusDir()
 	if err != nil {
 		return err
 	}
@@ -145,6 +168,9 @@ func (j janitorFiles) writeStatus(st status) error {
 	f := os.NewFile(uintptr(fd), tmp)
 	_, err = f.Write(payload)
 	if err == nil {
+		err = f.Chmod(0o644)
+	}
+	if err == nil && j.statusDir == "" {
 		err = f.Chown(j.uid, j.gid)
 	}
 	if err == nil {

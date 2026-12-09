@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build context: apps/objects (linux/arm64).
-FROM node:24-bookworm-slim AS builder
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS builder
 
 RUN corepack enable && corepack prepare pnpm@12.9.0 --activate
 
@@ -16,7 +16,7 @@ COPY agent-platform/profiles ./profiles
 
 RUN pnpm build && pnpm build:bundle && pnpm prune --prod
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
 
 ARG GH_VERSION=2.105.0
 ARG GH_SHA256=b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02
@@ -49,8 +49,9 @@ RUN cd /opt/agent-platform/tools \
   && ln -s /opt/agent-platform/tools/node_modules/@colbymchenry/codegraph/npm-shim.js /usr/local/bin/codegraph \
   && codegraph --version
 
-RUN install -d -m 0755 /etc/codex /etc/codex/hooks
-COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md agent-platform/codex/pr-review.md /etc/codex/
+RUN install -d -m 0755 /etc/codex /etc/codex/playbooks /etc/codex/hooks
+COPY --chmod=0644 agent-platform/codex/config.toml agent-platform/codex/managed_config.toml agent-platform/codex/requirements.toml agent-platform/codex/AGENTS.md /etc/codex/
+COPY --chmod=0644 agent-platform/codex/playbooks/pr-review.md /etc/codex/playbooks/
 
 WORKDIR /app
 
