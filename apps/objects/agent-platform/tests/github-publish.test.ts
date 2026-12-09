@@ -844,4 +844,88 @@ describe('live GitHub GraphQL review, pagination, permissions & commit status pu
     expect(recon.findings.reviewThreads[0]?.id).toBe('PRRT_haechi');
     expect(recon.findings.reviewThreads[0]?.comments.map((c) => c.author)).toEqual(['haechibot', 'bulgasaribot']);
   });
+
+  it('keeps checksPending=true when mergeable is UNKNOWN and haechi review status is MISSING', async () => {
+    const headSha = 'a'.repeat(40);
+    const baseSha = 'b'.repeat(40);
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/graphql') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { query: string };
+        if (body.query.includes('statusCheckRollup')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  defaultBranchRef: { name: 'master', target: { oid: baseSha } },
+                  pullRequest: {
+                    number: 100,
+                    state: 'OPEN',
+                    isDraft: false,
+                    title: 'Pending mergeable',
+                    body: 'Body',
+                    mergeable: 'UNKNOWN',
+                    mergeStateStatus: 'UNKNOWN',
+                    headRefName: 'bulgasaribot/issue-100',
+                    headRefOid: headSha,
+                    baseRefName: 'master',
+                    baseRefOid: baseSha,
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            oid: headSha,
+                            statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/pulls/100')) {
+        return new Response(
+          JSON.stringify({
+            state: 'open',
+            html_url: 'https://github.com/isac322/cc-lb/pull/100',
+            head: { sha: headSha, repo: { full_name: 'isac322/cc-lb' } },
+            base: { sha: baseSha },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/pulls/100/reviews')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as typeof fetch;
+
+    const recon = await getFullPrReconciliationState({
+      repo: 'isac322/cc-lb',
+      prNumber: 100,
+      projectOwner: 'isac322',
+      token: 'tok',
+    });
+    expect(recon.known).toBe(false);
+    expect(recon.reviewStatusState).toBe('MISSING');
+    expect(recon.checksPending).toBe(true);
+  });
 });

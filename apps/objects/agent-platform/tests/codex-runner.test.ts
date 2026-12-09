@@ -488,6 +488,7 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
         expect(r1.resumed).toBe(true);
 
         let sawFreshAt5M = false;
+        let capturedFreshPrompt = '';
         const r2 = await runBulgasariCodexTask({
           runId: 'r-5m',
           repo: 'isac322/cc-lb',
@@ -504,6 +505,7 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
           resumeThreadId: 'th-prev',
           priorTurnCount: 1,
           priorLastInputTokens: 5_000_000,
+          priorSummaryHandoff: 'HANDOFF_SUMMARY_MUST_SURVIVE_LIMIT',
           etcCodexDir: etcDir,
           modelBaseUrl: 'https://api.example.invalid/openai/backend-api/codex',
           modelApiKey: 'test-key',
@@ -513,12 +515,18 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
             },
             startThread() {
               sawFreshAt5M = true;
-              return { async runStreamed() { return { events: makeResultGen('th-new', implJson) }; } } as never;
+              return {
+                async runStreamed(prompt: unknown) {
+                  capturedFreshPrompt = typeof prompt === 'string' ? prompt : '';
+                  return { events: makeResultGen('th-new', implJson) };
+                },
+              } as never;
             },
           }),
         });
         expect(sawFreshAt5M).toBe(true);
         expect(r2.resumed).toBe(false);
+        expect(capturedFreshPrompt).toContain('HANDOFF_SUMMARY_MUST_SURVIVE_LIMIT');
       } finally {
         if (origDockerHost === undefined) delete process.env.DOCKER_HOST;
         else process.env.DOCKER_HOST = origDockerHost;

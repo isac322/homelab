@@ -276,7 +276,7 @@ K3s version과 순차 rollout은 기존 Rancher `system-upgrade-controller`가 �
   - `agent-builder` (`PodSecurity enforce: privileged`, `audit/warn: restricted`): `bulgasaribot-worker`(`bulgasari-builder` 큐, `rock5bp` 고정). `bulgasaribot-worktrees`(`80Gi` PVC, `/home/agent`)·`bulgasaribot-docker`(`60Gi` PVC, `/var/lib/docker`)·`tmp`(`16Gi` emptyDir)와 native sidecar `dockerd`(Docker authz plugin·`/dev/dri/{card0,renderD128}`·`dockerd-janitor`)를 사용한다. 읽기 전용 GitHub 토큰만 보유하며 Cilium L7 정책으로 RFC1918 `:443`, 미허가 S3 경로, 비허용 Temporal RPC를 차단한다.
 - **GitHub 반영·리뷰 정책**:
   - 코딩·리뷰 에이전트는 구조화된 JSON(`TriageResult` / `ImplementResult` / `CodexPrReviewOutput`)만 반환하고, `control-worker`가 S3 `git bundle` 및 시각 증거를 검증한 뒤 베어 미러를 통해 push/PR/리뷰/라벨(`LABEL_CATALOG`)을 반영한다.
-  - `merge`는 사람이 소유한다(PR 댓글의 명시적 `@bulgasaribot` 머지 명령 또는 `ready` 알림 `@project_owner` 할당으로만 SHA-guarded squash merge).
+  - `merge`는 사람이 소유한다(`bulgasaribot`은 `merge_ready` 상태 도달 시 PR을 `@project_owner`에게 할당하고 알림 댓글을 게시한 뒤 수동 머지를 대기한다).
   - PR 리뷰 규칙: `isac322/flareway`(`main`), `isac322/krema`(`master`) 등 ruleset `issue-agent review`가 활성화되어 있으면 `haechibot`의 `issue-agent/review` status가 `success`여야 merge할 수 있다(아래 `res-cc-lb-ruleset.tf` 참고).
   - 레거시 `n8n` + `HAPI`(`issue-agent` / `issue-agent-runner`) 스택은 Temporal `agent-platform` 전환 및 전 항목 Live QA 통과 후 완전히 폐기되었다.
 

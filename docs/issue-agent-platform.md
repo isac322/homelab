@@ -22,7 +22,7 @@
    - 4턴/24시간/`<4M` 입력 토큰 조건 내에서 `resumeThread`로 기존 Codex 스레드를 재개하고, 초과/실패 시 구조화된 핸드오프로 새 스레드를 시작한다.
    - 완료된 로컬 커밋(`git bundle`)과 시각 증거(`visual_paths` 매니페스트, `O_NOFOLLOW`/매직바이트/SHA-256/`source_sha` 조상 검증)를 `control-worker`가 발급한 VersityGW Presigned PUT URL로 업로드한다.
 3. **검증 및 GitHub 게시 (`control-worker`)**:
-   - S3 스테이징에서 번들을 내려받아 SHA-256과 시크릿 패턴 스캔을 검증한 뒤, 전용 베어 미러에서 non-force 방식으로 `bulgasaribot/issue-<n>`(및 시각 증거 `issue-agent-visual/pr-<n>-head-<head>`)을 push하고 PR 생성/갱신·라벨(`LABEL_CATALOG` 12종·3개 배타 그룹)·코멘트를 반영한 후 스테이징 오브젝트를 삭제한다.
+   - S3 스테이징에서 번들을 내려받아 SHA-256과 시크릿 패턴 스캔을 검증한 뒤, 전용 베어 미러에서 non-force 방식으로 `bulgasaribot/issue-<n>`(및 시각 증거 `issue-agent-visual/pr-<n>-head-<head>`)을 push하고 PR 생성/갱신·라벨(`LABEL_CATALOG` 12종·3개 배타 그룹)·코멘트를 반영한다(스테이징 오브젝트는 activity 재시도 안전성을 위해 `bulgasariMaintenanceWorkflow`의 24시간 TTL 스윕으로 정리한다).
    - 취약점 이슈는 공개 댓글·라벨 없이 비공개 GHSA draft를 생성하고 `securityAdvisoryLocked` 영구 락으로 보호한다.
    - `pr_repair`는 3중 루프 브레이커(`base`/`checks`/`review` streak 3, 지수 backoff `1h/4h/16h`, 24시간 상한 10회)를 적용하며, `haechibot`의 `REQUEST_CHANGES`에 `no_change`로 반박한 경우 `pr-review:<repo>#<n>`에 재리뷰 시그널을 보낸다.
 4. **네트워크·컨테이너 격리 및 정리**:

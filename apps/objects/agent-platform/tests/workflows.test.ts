@@ -1407,4 +1407,169 @@ describe('Temporal Entity Workflows', () => {
 
     await expect(Worker.runReplayHistory({ workflowBundle }, preV2History)).resolves.toBeUndefined();
   }, 30000);
+
+  it('reconciles pending_setup (known=false) on 5m pending timer instead of 6h idle timeout', async () => {
+    let reconcileCalls = 0;
+    const readyNotifications: number[] = [];
+
+    const builder: BulgasariBuilderActivities = {
+      async runBulgasariCodingActivity() {
+        throw new Error('unexpected coding turn');
+      },
+      async packageAndUploadWorkspaceActivity() {
+        throw new Error('unexpected package');
+      },
+      async cleanupIssueWorkspaceActivity() {
+        return { removedWorktree: true, removedCodexHome: true };
+      },
+      async runBuilderMaintenanceActivity() {
+        return { prunedCaches: false, requestedDockerJanitor: false };
+      },
+    };
+    const control: BulgasariControlActivities = {
+      async postCommentReactionActivity() {},
+      async applyIssueLabelsActivity() {
+        return { applied: [], removed: [] };
+      },
+      async postIdempotentCommentActivity() {
+        return { id: 1, htmlUrl: 'https://github.com/isac322/cc-lb/issues/779', created: true };
+      },
+      async createSecurityAdvisoryActivity() {
+        throw new Error('unexpected advisory');
+      },
+      async mintStagingUploadTicketsActivity() {
+        throw new Error('unexpected staging upload');
+      },
+      async publishBundleAndPrActivity() {
+        throw new Error('unexpected pr publish');
+      },
+      async publishVisualEvidenceActivity() {
+        throw new Error('unexpected visual publish');
+      },
+      async reconcilePrStateActivity() {
+        reconcileCalls += 1;
+        if (reconcileCalls === 1) {
+          return {
+            known: false,
+            state: 'OPEN',
+            draft: false,
+            prNumber: 779,
+            title: 'Pending setup',
+            body: 'Body',
+            url: 'https://github.com/isac322/cc-lb/pull/779',
+            headBranch: 'bulgasaribot/issue-779',
+            headSha: 'a'.repeat(40),
+            defaultBranch: 'master',
+            defaultSha: '0'.repeat(40),
+            mergeable: 'UNKNOWN',
+            mergeState: 'UNKNOWN',
+            checksPending: false,
+            failedCheckCount: 0,
+            reviewStatusFailed: false,
+            reviewStatusState: 'MISSING',
+            expectsHaechiReview: true,
+            ready: false,
+            findings: {
+              behind: false,
+              conflicts: false,
+              failedChecks: [],
+              changeRequests: [],
+              reviewThreads: [],
+              prComments: [],
+              triggeredByReviewerBot: false,
+            },
+          };
+        }
+        return {
+          known: true,
+          state: 'OPEN',
+          draft: false,
+          prNumber: 779,
+          title: 'Pending setup',
+          body: 'Body',
+          url: 'https://github.com/isac322/cc-lb/pull/779',
+          headBranch: 'bulgasaribot/issue-779',
+          headSha: 'a'.repeat(40),
+          defaultBranch: 'master',
+          defaultSha: '0'.repeat(40),
+          mergeable: 'MERGEABLE',
+          mergeState: 'CLEAN',
+          checksPending: false,
+          failedCheckCount: 0,
+          reviewStatusFailed: false,
+          reviewStatusState: 'SUCCESS',
+          expectsHaechiReview: true,
+          ready: true,
+          findings: {
+            behind: false,
+            conflicts: false,
+            failedChecks: [],
+            changeRequests: [],
+            reviewThreads: [],
+            prComments: [],
+            triggeredByReviewerBot: false,
+          },
+        };
+      },
+      async assignAndNotifyPrReadyActivity(input) {
+        readyNotifications.push(input.prNumber);
+        return { notified: true, assigned: true };
+      },
+      async signalHaechiRereviewActivity() {},
+      async sweepStaleStagingObjectsActivity() {
+        return { deletedCount: 0 };
+      },
+    };
+
+    const taskQueue = `test-bulgasari-pending-setup-${Date.now()}`;
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      namespace: testEnv.namespace,
+      taskQueue,
+      workflowBundle,
+      activities: { ...builder, ...control },
+    });
+
+    await worker.runUntil(async () => {
+      const handle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
+        taskQueue,
+        workflowId: `issue-pending-setup-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            issueNumber: 779,
+            defaultBranch: 'master',
+            title: 'Pending setup test',
+            body: 'body',
+            actor: 'isac322',
+            actorTrusted: true,
+            projectOwner: 'isac322',
+            triggerKind: 'issue_comment',
+            builderTaskQueue: taskQueue,
+            controlTaskQueue: taskQueue,
+            phase: 'monitoring',
+            prNumber: 779,
+            branchName: 'bulgasaribot/issue-779',
+            headSha: 'a'.repeat(40),
+          },
+        ],
+      });
+
+      await handle.signal(prSignal, {
+        deliveryId: 'd-pending-init',
+        prNumber: 779,
+        headSha: 'a'.repeat(40),
+      });
+      await testEnv.sleep('100 milliseconds');
+      expect(reconcileCalls).toBe(1);
+      expect(readyNotifications).toEqual([]);
+
+      await testEnv.sleep('6 minutes');
+      expect(reconcileCalls).toBeGreaterThanOrEqual(2);
+      expect(readyNotifications).toEqual([779]);
+      await handle.signal(issueClosedSignal);
+      const res = await handle.result();
+      expect(res.phase).toBe('closed');
+    });
+  }, 30000);
 });

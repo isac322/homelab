@@ -870,6 +870,7 @@ export async function issueLifecycleWorkflow(
             continue;
           }
           case 'pending_setup':
+            checksPending = true;
             continue;
           case 'awaiting_checks':
           case 'awaiting_haechi_review':

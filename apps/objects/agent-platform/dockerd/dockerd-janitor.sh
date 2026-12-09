@@ -35,8 +35,9 @@
 #     newer; older pulled base images can be pulled again) and build cache
 #     older than 12 h (BuildKit skips records in use). Volumes, containers and
 #     the lease bookkeeping are left alone; the result is only logged.
-#  4. Status: $CHECKOUTS/.issue-agent-janitor/status = {checked_at,
-#     docker_used_pct, last_prune_at, last_prune_lease, last_prune_result}.
+#  4. Status: ${ISSUE_AGENT_JANITOR_STATUS_DIR}/status (fallback
+#     $CHECKOUTS/.issue-agent-janitor/status) = {checked_at, docker_used_pct,
+#     last_prune_at, last_prune_lease, last_seen_lease, last_prune_result}.
 #     These fields describe lease prunes only.
 #
 # Docker calls use the daemon socket and pass the authz plugin like any client
