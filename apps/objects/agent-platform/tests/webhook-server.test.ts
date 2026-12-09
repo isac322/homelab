@@ -6,6 +6,7 @@ import {
   createWebhookServer,
   evaluateMentionGuard,
 } from '../src/runtime/webhook-server.js';
+import { GitHubTransientError } from '../src/runtime/github.js';
 import { draftSignal, synchronizeSignal } from '../src/workflows/pr-review.js';
 
 function signPayload(secret: string, body: string): string {
@@ -795,6 +796,115 @@ describe('agent-webhook (@octokit/webhooks)', () => {
         body: bulgClosedBody,
       });
       expect(badDeliveryRes.status).toBe(400);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('returns 503 permission_unavailable on transient trustedLookup failure and fails closed on issue_comment pullRequestLookup failure', async () => {
+    const signalWithStart = vi.fn().mockResolvedValue(undefined);
+    const server = createWebhookServer({
+      webhookSecret: 'haechi-secret',
+      bulgasariWebhookSecret: 'bulgasari-secret',
+      controlTaskQueue: 'agent-control',
+      sandboxTaskQueue: 'haechi-sandbox',
+      builderTaskQueue: 'bulgasari-builder',
+      projectOwnerMap: new Map([['isac322/cc-lb', 'isac322']]),
+      temporalClient: {
+        workflow: {
+          signalWithStart,
+          start: vi.fn().mockResolvedValue(undefined),
+          getHandle: vi.fn().mockReturnValue({ signal: vi.fn().mockResolvedValue(undefined) }),
+        },
+      } as unknown as WebhookServerDeps['temporalClient'],
+      trustedLookup: async (_repo, login) => {
+        if (login === 'transient-user') {
+          throw new GitHubTransientError('GitHub API 503');
+        }
+        return login === 'trusted-dev';
+      },
+      pullRequestLookup: async () => {
+        throw new Error('GitHub PR lookup timed out');
+      },
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+      // 1. Bulgasari collaborator lookup transient failure -> HTTP 503 (never 500)
+      const bulgOpenedBody = JSON.stringify({
+        action: 'opened',
+        repository: { full_name: 'isac322/cc-lb', default_branch: 'master' },
+        sender: { login: 'transient-user', type: 'User' },
+        issue: {
+          number: 88,
+          title: 'Bug report',
+          user: { login: 'transient-user', type: 'User' },
+          labels: [],
+        },
+      });
+      const transientRes = await fetch(`${baseUrl}/webhooks/github/bulgasaribot`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'issues',
+          'x-github-delivery': 'd-bulg-transient',
+          'x-hub-signature-256': signPayload('bulgasari-secret', bulgOpenedBody),
+        },
+        body: bulgOpenedBody,
+      });
+      expect(transientRes.status).toBe(503);
+      expect(await transientRes.json()).toMatchObject({ error: 'permission_unavailable' });
+
+      // 2. issue_comment.created: non-owner prAuthor fails closed when pullRequestLookup rejects
+      const untrustedIssueComment = JSON.stringify({
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb' },
+        issue: {
+          number: 903,
+          pull_request: { url: 'https://api.github.com/repos/isac322/cc-lb/pulls/903' },
+          user: { login: 'external-author' },
+        },
+        comment: { id: 301, body: '@haechibot check please', user: { login: 'external-author' } },
+      });
+      const failClosedRes = await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'issue_comment',
+          'x-github-delivery': 'd-issue-comment-fail-closed',
+          'x-hub-signature-256': signPayload('haechi-secret', untrustedIssueComment),
+        },
+        body: untrustedIssueComment,
+      });
+      expect(failClosedRes.status).toBe(200);
+      expect(signalWithStart).not.toHaveBeenCalled();
+
+      // 3. issue_comment.created: confirmed trusted maintainer still triggers even if pullRequestLookup rejects
+      const trustedIssueComment = JSON.stringify({
+        action: 'created',
+        repository: { full_name: 'isac322/cc-lb' },
+        issue: {
+          number: 903,
+          pull_request: { url: 'https://api.github.com/repos/isac322/cc-lb/pulls/903' },
+          user: { login: 'external-author' },
+        },
+        comment: { id: 302, body: '@haechibot check please', user: { login: 'trusted-dev' } },
+      });
+      const trustedRes = await fetch(`${baseUrl}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'issue_comment',
+          'x-github-delivery': 'd-issue-comment-trusted',
+          'x-hub-signature-256': signPayload('haechi-secret', trustedIssueComment),
+        },
+        body: trustedIssueComment,
+      });
+      expect(trustedRes.status).toBe(200);
+      expect(signalWithStart).toHaveBeenCalledTimes(1);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -6,6 +6,8 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
   BULGASARI_BOT_LOGIN,
+  CODEX_IMPLEMENT_OUTPUT_SCHEMA,
+  CODEX_TRIAGE_OUTPUT_SCHEMA,
   LABEL_CATALOG,
   LOST_TURN_NOTICE,
   NEEDS_ATTENTION_LABEL,
@@ -28,6 +30,7 @@ import {
 import { classifyPrDisposition } from '../src/core/readiness.js';
 import { scanAddedBlobsForSecrets } from '../src/gateway/dlp.js';
 import { runHardenedGit } from '../src/gateway/git-exec.js';
+import { CODEX_PR_REVIEW_OUTPUT_SCHEMA } from '../src/harness/codex-runner.js';
 import { buildJanitorPruneRequest, isLostTurnRetry } from '../src/runtime/bulgasari-worker.js';
 import { assertScopedStagingKey, sanitizeVisualArtifactPath } from '../src/runtime/control-worker.js';
 import { isPrReconciliationMergeReady } from '../src/runtime/github-bulgasari.js';
@@ -492,5 +495,62 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
       cause: 'review',
       findings: withHumanInlineThread,
     });
+  });
+
+  it('strips OpenAI Structured Outputs unsupported keys and enforces strict object requirements on all Codex schemas', () => {
+    const forbidden = new Set([
+      '$schema',
+      'minimum',
+      'maximum',
+      'exclusiveMinimum',
+      'exclusiveMaximum',
+      'minLength',
+      'maxLength',
+      'minItems',
+      'maxItems',
+      'multipleOf',
+      'uniqueItems',
+      'pattern',
+      'format',
+      'default',
+    ]);
+
+    const collectViolations = (name: string, node: unknown, nodePath = name): string[] => {
+      if (Array.isArray(node)) {
+        return node.flatMap((item, idx) => collectViolations(name, item, `${nodePath}[${idx}]`));
+      }
+      if (!node || typeof node !== 'object') {
+        return [];
+      }
+      const record = node as Record<string, unknown>;
+      const violations: string[] = [];
+      for (const [key, value] of Object.entries(record)) {
+        if (forbidden.has(key)) {
+          violations.push(`${nodePath}.${key}`);
+        }
+        violations.push(...collectViolations(name, value, `${nodePath}.${key}`));
+      }
+      if (record.type === 'object' && record.properties && typeof record.properties === 'object') {
+        const propKeys = Object.keys(record.properties as Record<string, unknown>);
+        const requiredKeys = Array.isArray(record.required)
+          ? new Set(record.required as string[])
+          : new Set<string>();
+        for (const propKey of propKeys) {
+          if (!requiredKeys.has(propKey)) {
+            violations.push(`${nodePath} missing required:${propKey}`);
+          }
+        }
+        if (record.additionalProperties !== false) {
+          violations.push(`${nodePath} additionalProperties !== false`);
+        }
+      }
+      return violations;
+    };
+
+    expect([
+      ...collectViolations('CODEX_TRIAGE_OUTPUT_SCHEMA', CODEX_TRIAGE_OUTPUT_SCHEMA),
+      ...collectViolations('CODEX_IMPLEMENT_OUTPUT_SCHEMA', CODEX_IMPLEMENT_OUTPUT_SCHEMA),
+      ...collectViolations('CODEX_PR_REVIEW_OUTPUT_SCHEMA', CODEX_PR_REVIEW_OUTPUT_SCHEMA),
+    ]).toEqual([]);
   });
 });

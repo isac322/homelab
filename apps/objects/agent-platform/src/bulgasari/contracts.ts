@@ -180,9 +180,16 @@ const OPENAI_UNSUPPORTED_SCHEMA_KEYS = new Set([
   '$schema',
   'minimum',
   'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
   'minLength',
   'maxLength',
+  'minItems',
+  'maxItems',
+  'multipleOf',
+  'uniqueItems',
   'pattern',
+  'format',
   'default',
 ]);
 
@@ -530,7 +537,7 @@ export const LOST_TURN_NOTICE =
   'This step was interrupted (worker restart, eviction or model provider error) and is being sent again. Do not reuse conclusions, environment observations or command results from before the interruption: re-check the pull request head SHA and tool availability, and redo your evidence.';
 
 export function fenceUntrustedBlock(tagSeed: string, label: string, text: string): string {
-  // Deterministic 16-char marker prevents prompt-injection breakout without Node crypto import.
+  // Deterministic marker (UNTRUSTED- + 8 hex chars) prevents prompt-injection breakout without Node crypto import.
   let hash = 2166136261;
   const full = `${tagSeed}:${label}`;
   for (let i = 0; i < full.length; i += 1) {

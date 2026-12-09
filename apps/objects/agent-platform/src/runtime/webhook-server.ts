@@ -31,6 +31,7 @@ import {
   synchronizeSignal,
 } from '../workflows/pr-review.js';
 import {
+  GitHubTransientError,
   getPullRequestMetadata,
   isBotLogin,
   isMaintainerLogin,
@@ -158,14 +159,16 @@ function registerWebhookHandlers(
     }
 
     const projectOwner = deps.projectOwnerMap.get(params.repo);
-    let headRepoFullName = params.headRepoFullName;
-    if (!headRepoFullName && projectOwner && params.commenter !== projectOwner && deps.pullRequestLookup) {
+    let isExternalFork = Boolean(params.headRepoFullName && params.headRepoFullName !== params.repo);
+    if (!params.headRepoFullName && projectOwner && params.commenter !== projectOwner && deps.pullRequestLookup) {
       const prMeta = await deps.pullRequestLookup(params.repo, params.prNumber).catch(() => null);
       if (prMeta?.headRepoFullName) {
-        headRepoFullName = prMeta.headRepoFullName;
+        isExternalFork = prMeta.headRepoFullName !== params.repo;
+      } else {
+        // Fail closed when head.repo cannot be verified so an external fork PR author cannot self-trigger.
+        isExternalFork = true;
       }
     }
-    const isExternalFork = Boolean(headRepoFullName && headRepoFullName !== params.repo);
     let commenterTrusted: boolean | undefined;
     if (isExternalFork && projectOwner && params.commenter !== projectOwner && deps.trustedLookup) {
       commenterTrusted = await deps.trustedLookup(params.repo, params.commenter).catch(() => false);
@@ -399,6 +402,28 @@ async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise
   return Buffer.concat(chunks).toString('utf8');
 }
 
+function createTrustedLookup(
+  profilesMap: ReadonlyMap<string, RepoProfile>,
+  tokenFile?: string,
+): TrustedLookupFn {
+  return async (repo, login) => {
+    const profile = resolveBulgasariRepoProfile(repo, profilesMap);
+    let token = '';
+    try {
+      token = await readTokenFromFile(tokenFile);
+    } catch (err) {
+      throw new TrustUnavailableError(`bulgasari read token unavailable: ${(err as Error).message}`);
+    }
+    try {
+      return await isMaintainerLogin(repo, login, profile.projectOwner, token, {
+        throwOnTransient: true,
+      });
+    } catch (err) {
+      throw new TrustUnavailableError((err as Error).message);
+    }
+  };
+}
+
 function writeJson(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
@@ -472,23 +497,7 @@ async function handleBulgasariWebhookRequest(params: {
     );
 
   const trustedLookup: TrustedLookupFn =
-    deps.trustedLookup ??
-    (async (repo, login) => {
-      const profile = resolveBulgasariRepoProfile(repo, profilesMap);
-      let token = '';
-      try {
-        token = await readTokenFromFile(deps.bulgasariReadTokenFile);
-      } catch (err) {
-        throw new TrustUnavailableError(`bulgasari read token unavailable: ${(err as Error).message}`);
-      }
-      try {
-        return await isMaintainerLogin(repo, login, profile.projectOwner, token, {
-          throwOnTransient: true,
-        });
-      } catch (err) {
-        throw new TrustUnavailableError((err as Error).message);
-      }
-    });
+    deps.trustedLookup ?? createTrustedLookup(profilesMap, deps.bulgasariReadTokenFile);
 
   let classified: ClassifiedBulgasariEvent;
   try {
@@ -500,7 +509,7 @@ async function handleBulgasariWebhookRequest(params: {
       projectOwnerResolver: (repo) => resolveBulgasariRepoProfile(repo, profilesMap).projectOwner,
     });
   } catch (err) {
-    if (err instanceof TrustUnavailableError) {
+    if (err instanceof TrustUnavailableError || err instanceof GitHubTransientError) {
       params.recentDeliveries.delete(dedupeKey);
       writeJson(res, 503, { error: 'permission_unavailable', detail: err.message });
       return;
@@ -927,13 +936,7 @@ export async function startWebhookServerFromEnv(): Promise<void> {
     profiles,
     temporalClient,
     bulgasariReadTokenFile: process.env.BULGASARI_GITHUB_READ_TOKEN_FILE,
-    trustedLookup: async (repo, login) => {
-      const profile = resolveBulgasariRepoProfile(repo, profiles);
-      const token = await readTokenFromFile(process.env.BULGASARI_GITHUB_READ_TOKEN_FILE);
-      return await isMaintainerLogin(repo, login, profile.projectOwner, token, {
-        throwOnTransient: true,
-      });
-    },
+    trustedLookup: createTrustedLookup(profiles, process.env.BULGASARI_GITHUB_READ_TOKEN_FILE),
     pullRequestLookup: async (repo, prNumber) => {
       const token = await readTokenFromFile(process.env.BULGASARI_GITHUB_READ_TOKEN_FILE);
       const summary = await getPullRequestMetadata(repo, prNumber, token);
