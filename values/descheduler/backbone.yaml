@@ -53,11 +53,11 @@ deschedulerPolicy:
         - name: LowNodeUtilization
           args:
             useDeviationThresholds: true
-            # Running agent sessions would be killed mid-run; their nodes are
-            # fixed by affinity anyway.
+            # Protect single-replica control-plane pods and pinned worker sessions from eviction.
             evictableNamespaces:
               exclude:
                 - agent-builder
+                - agent-control
                 - agent-sandbox
             thresholds:
               cpu: 5

@@ -15,6 +15,7 @@ import {
   getIssueStateQuery,
   issueCommentSignal,
   issueLifecycleWorkflow,
+  operatorRetrySignal,
   prSignal,
 } from '../src/workflows/issue-lifecycle.js';
 import {
@@ -964,6 +965,389 @@ describe('Temporal Entity Workflows', () => {
       expect(appliedLabels.some((a) => a.includes('agent:needs-attention'))).toBe(true);
 
       await handle.signal(issueClosedSignal);
+      await handle.result();
+    });
+  }, 30000);
+
+  it('ignores repo-wide prSignal without prNumber without spinning and handles operatorRetry/pureCancelMerge', async () => {
+    let reconcileCalls = 0;
+    let repairCalls = 0;
+    let codingCalls = 0;
+    let mergeCalls = 0;
+    let prReady = false;
+    const removedLabels: Array<{ issueNumber: number; remove: string[] }> = [];
+
+    const builder: BulgasariBuilderActivities = {
+      async runBulgasariCodingActivity(input) {
+        codingCalls += 1;
+        if (input.mode === 'pr_repair') {
+          repairCalls += 1;
+          if (repairCalls === 1) {
+            throw ApplicationFailure.nonRetryable('transient repair fail', 'BulgasariNonRetryableError');
+          }
+          prReady = true;
+          return {
+            mode: 'pr_repair',
+            codexThreadId: 'th-repair',
+            turnCount: 1,
+            inputTokens: 40,
+            cachedInputTokens: 0,
+            outputTokens: 10,
+            resumed: false,
+            implementResult: {
+              status: 'ready' as const,
+              pr: { title: 'fix: repair', body: 'Fixes #401' },
+              issue_comment: null,
+              questions: [],
+              summary: 'Fixed CI.',
+              blockers: [],
+              local_checks: [{ command: 'pnpm test', exit_code: 0 }],
+              visual_evidence_manifest: null,
+            },
+          };
+        }
+        return {
+          mode: 'triage',
+          codexThreadId: 'th-triage',
+          turnCount: 1,
+          inputTokens: 20,
+          cachedInputTokens: 0,
+          outputTokens: 10,
+          resumed: false,
+          triageResult: {
+            status: 'triaged' as const,
+            verdict: 'CONFIRMED_CURRENT' as const,
+            fault_domain: 'product' as const,
+            duplicate_of: null,
+            labels: { add: ['repro:reproduced', 'triage:fix-direction-decided'], remove: [] },
+            comment: 'Confirmed.',
+            next_action: 'wait' as const,
+            implementation_brief: null,
+            questions: [],
+            summary: 'Waiting.',
+            blockers: [],
+            security_advisory: null,
+          },
+        };
+      },
+      async packageAndUploadWorkspaceActivity(input) {
+        return {
+          hasChanges: true,
+          branchName: input.branchName,
+          baseSha: 'a'.repeat(40),
+          headSha: 'c'.repeat(40),
+          remoteHeadSha: 'b'.repeat(40),
+          bundleS3Key: `staging/${input.repo}/issue-${input.issueNumber}/r/changes.bundle`,
+          bundleSha256: 'sha',
+          bundleBytes: 12,
+          visualArtifacts: [],
+        };
+      },
+      async cleanupIssueWorkspaceActivity() {
+        return { removedWorktree: true, removedCodexHome: true };
+      },
+      async runBuilderMaintenanceActivity() {
+        return { prunedCaches: false, requestedDockerJanitor: false };
+      },
+    };
+
+    const control: BulgasariControlActivities = {
+      async postCommentReactionActivity() {},
+      async applyIssueLabelsActivity(input) {
+        if (input.remove.length > 0) {
+          removedLabels.push({ issueNumber: input.issueNumber, remove: input.remove });
+        }
+        return { applied: input.add, removed: input.remove };
+      },
+      async postIdempotentCommentActivity() {
+        return { commentId: 1, url: 'https://github.com/isac322/cc-lb/issues/401#1', created: true };
+      },
+      async createSecurityAdvisoryActivity() {
+        return { htmlUrl: 'https://github.com/isac322/cc-lb/security/advisories/GHSA-1', created: true };
+      },
+      async mintStagingUploadTicketsActivity(input) {
+        return {
+          bundleS3Key: `staging/${input.repo}/issue-${input.issueNumber}/${input.runId}/changes.bundle`,
+          bundlePutUrl: 'http://s3/bundle',
+          logS3Key: `staging/${input.repo}/issue-${input.issueNumber}/${input.runId}/turn.jsonl`,
+          logPutUrl: 'http://s3/log',
+          visualPutTickets: [],
+        };
+      },
+      async publishBundleAndPrActivity(input) {
+        return {
+          prNumber: 601,
+          url: `https://github.com/${input.repo}/pull/601`,
+          headSha: input.headSha,
+          created: false,
+        };
+      },
+      async publishVisualEvidenceActivity() {
+        return { evidenceUrl: 'http://x', bodyUpdated: false };
+      },
+      async reconcilePrStateActivity() {
+        reconcileCalls += 1;
+        return {
+          prNumber: 601,
+          state: 'OPEN' as const,
+          draft: false,
+          known: true,
+          ready: prReady,
+          checksPending: false,
+          headSha: prReady ? 'c'.repeat(40) : 'b'.repeat(40),
+          headBranch: 'bulgasaribot/issue-402',
+          defaultBranch: 'master',
+          defaultSha: 'a'.repeat(40),
+          title: 'fix: ci',
+          body: 'Fixes #402',
+          url: 'https://github.com/isac322/cc-lb/pull/601',
+          findings: {
+            behind: false,
+            conflicts: false,
+            failedChecks: prReady ? [] : [{ name: 'ci', conclusionOrState: 'FAILURE' }],
+            changeRequests: [],
+            reviewThreads: [],
+          },
+        };
+      },
+      async assignAndNotifyPrReadyActivity() {
+        return { notified: true, assigned: true };
+      },
+      async squashMergePrActivity() {
+        mergeCalls += 1;
+        return { merged: true, sha: 'c'.repeat(40) };
+      },
+      async signalHaechiRereviewActivity() {},
+      async sweepStaleStagingObjectsActivity() {
+        return { deletedCount: 0 };
+      },
+    };
+
+    const taskQueue = `test-bulgasari-hardening-${Date.now()}`;
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      namespace: testEnv.namespace,
+      taskQueue,
+      workflowBundle,
+      activities: { ...builder, ...control },
+    });
+
+    await worker.runUntil(async () => {
+      // 1) Issue without prNumber must not spin on repo-wide prSignal
+      const noPrHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
+        taskQueue,
+        workflowId: `issue-nopr-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            issueNumber: 401,
+            defaultBranch: 'master',
+            title: 'No PR yet',
+            body: 'desc',
+            actor: 'collaborator',
+            actorTrusted: true,
+            projectOwner: 'isac322',
+            triggerKind: 'issue_opened',
+            builderTaskQueue: taskQueue,
+            controlTaskQueue: taskQueue,
+          },
+        ],
+      });
+      await testEnv.sleep('500 milliseconds');
+      await noPrHandle.signal(prSignal, { deliveryId: 'p-sweep-1', headSha: 'a'.repeat(40) });
+      await noPrHandle.signal(prSignal, { deliveryId: 'p-sweep-2', headSha: 'b'.repeat(40) });
+      await testEnv.sleep('500 milliseconds');
+      const noPrState = await noPrHandle.query(getIssueStateQuery);
+      expect(noPrState.phase).toBe('triaged');
+      expect(reconcileCalls).toBe(0);
+      await noPrHandle.signal(issueClosedSignal);
+      await noPrHandle.result();
+
+      // 2) operatorRetry after pr_repair failure resets repairStreaks + removes PR attention label;
+      //    pureCancelMerge only disables autoMerge without invoking a coding turn.
+      const prHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
+        taskQueue,
+        workflowId: `issue-retry-cancel-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            issueNumber: 402,
+            defaultBranch: 'master',
+            title: 'PR repair retry',
+            body: 'desc',
+            actor: 'collaborator',
+            actorTrusted: true,
+            projectOwner: 'isac322',
+            phase: 'monitoring',
+            prNumber: 601,
+            branchName: 'bulgasaribot/issue-402',
+            headSha: 'b'.repeat(40),
+            autoMerge: false,
+            prDirty: true,
+            isContinueAsNew: true,
+            builderTaskQueue: taskQueue,
+            controlTaskQueue: taskQueue,
+          },
+        ],
+      });
+
+      await testEnv.sleep('1 second');
+      let st = await prHandle.query(getIssueStateQuery);
+      expect(st.phase).toBe('needs_attention');
+      expect(repairCalls).toBe(1);
+
+      await prHandle.signal(operatorRetrySignal);
+      await testEnv.sleep('1 second');
+      st = await prHandle.query(getIssueStateQuery);
+      expect(repairCalls).toBe(2);
+      expect(st.phase).toBe('monitoring');
+      expect(removedLabels.some((r) => r.issueNumber === 601 && r.remove.includes('agent:needs-attention'))).toBe(true);
+
+      // 3) pureCancelMerge only disables autoMerge without invoking a coding turn
+      const cancelHandle = await testEnv.client.workflow.start(issueLifecycleWorkflow, {
+        taskQueue,
+        workflowId: `issue-cancel-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            issueNumber: 403,
+            defaultBranch: 'master',
+            title: 'Cancel merge test',
+            body: 'desc',
+            actor: 'collaborator',
+            actorTrusted: true,
+            projectOwner: 'isac322',
+            phase: 'monitoring',
+            prNumber: 602,
+            branchName: 'bulgasaribot/issue-403',
+            headSha: 'c'.repeat(40),
+            autoMerge: true,
+            prDirty: false,
+            isContinueAsNew: true,
+            builderTaskQueue: taskQueue,
+            controlTaskQueue: taskQueue,
+          },
+        ],
+      });
+      await testEnv.sleep('200 milliseconds');
+      const codingCallsBeforeCancel = codingCalls;
+      await cancelHandle.signal(prSignal, {
+        deliveryId: 'd-cancel',
+        prNumber: 602,
+        headSha: 'c'.repeat(40),
+        manual: {
+          id: 99,
+          author: 'isac322',
+          actorTrusted: true,
+          body: '@bulgasaribot do not merge',
+          kind: 'issue_comment',
+          path: null,
+          line: null,
+          reviewState: null,
+          mergeRequested: false,
+          pureMerge: false,
+          cancelMerge: true,
+          pureCancelMerge: true,
+        },
+      });
+      await testEnv.sleep('500 milliseconds');
+      const cancelSt = await cancelHandle.query(getIssueStateQuery);
+      expect(cancelSt.autoMerge).toBe(false);
+      expect(codingCalls).toBe(codingCallsBeforeCancel);
+      expect(mergeCalls).toBe(0);
+
+      await prHandle.signal(issueClosedSignal);
+      await prHandle.result();
+      await cancelHandle.signal(issueClosedSignal);
+      await cancelHandle.result();
+    });
+  }, 30000);
+
+  it('preserves targetMentions in prReviewWorkflow when publishReviewActivity returns skipped:stale', async () => {
+    let preflightCalls = 0;
+    let publishCalls = 0;
+    const codexMentionsSeen: number[][] = [];
+
+    const activities: HaechiActivities = {
+      async preflightPrActivity(input) {
+        preflightCalls += 1;
+        const headSha = preflightCalls === 1 ? 'a'.repeat(40) : 'b'.repeat(40);
+        return {
+          shouldReview: true,
+          projectOwner: 'isac322',
+          baseRef: 'master',
+          baseSha: '0'.repeat(40),
+          headSha,
+          currentPatchIds: [`patch-${preflightCalls}`],
+        };
+      },
+      async setReviewStatusActivity() {},
+      async runCodexReviewActivity(input) {
+        codexMentionsSeen.push((input.mentions ?? []).map((m) => m.commentId));
+        return {
+          verdict: okVerdict(),
+          summary: 'ok',
+          reviewBody: 'looks good',
+          modelSummary: 'codex (mock)',
+        };
+      },
+      async publishReviewActivity(input) {
+        publishCalls += 1;
+        if (publishCalls === 1) {
+          return {
+            reviewId: 'skipped-stale',
+            eventSubmitted: 'APPROVE',
+            stale: true,
+            status: 'skipped:stale',
+          };
+        }
+        return {
+          reviewId: `rev-${input.headSha}`,
+          eventSubmitted: input.verdict.event,
+          stale: false,
+          status: 'created',
+          publishedAt: '2026-12-09T00:00:00Z',
+        };
+      },
+    };
+
+    const taskQueue = `test-haechi-stale-mentions-${Date.now()}`;
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      namespace: testEnv.namespace,
+      taskQueue,
+      workflowBundle,
+      activities,
+    });
+
+    await worker.runUntil(async () => {
+      const handle = await testEnv.client.workflow.start(prReviewWorkflow, {
+        taskQueue,
+        workflowId: `pr-stale-mentions-${Date.now()}`,
+        args: [
+          {
+            repo: 'isac322/cc-lb',
+            prNumber: 777,
+            baseSha: '0'.repeat(40),
+            headSha: 'a'.repeat(40),
+            normalDebounceMs: 10,
+            sandboxTaskQueue: taskQueue,
+          },
+        ],
+      });
+
+      await handle.signal(mentionSignal, {
+        commentId: 4242,
+        author: 'isac322',
+        body: '@haechibot check this',
+      });
+      await testEnv.sleep('500 milliseconds');
+      const st = await handle.query(getReviewStateQuery);
+      expect(st.publishedCount).toBe(1);
+      expect(st.lastReviewedSha).toBe('b'.repeat(40));
+      expect(codexMentionsSeen).toEqual([[4242], [4242]]);
+
+      await handle.signal(prClosedSignal);
       await handle.result();
     });
   }, 30000);

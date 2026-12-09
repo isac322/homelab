@@ -119,8 +119,13 @@ export function createS3JsonStore(config: S3StoreConfig): JsonObjectStore {
       const hash = crypto.createHash('sha256');
       let totalBytes = 0;
       const out = createWriteStream(destPath, { mode: 0o600 });
+      let writeErr: Error | null = null;
+      out.on('error', (err) => {
+        writeErr = err;
+      });
       try {
         for await (const chunk of stream) {
+          if (writeErr) throw writeErr;
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           totalBytes += buf.length;
           if (totalBytes > maxBytes) {
@@ -131,14 +136,34 @@ export function createS3JsonStore(config: S3StoreConfig): JsonObjectStore {
           hash.update(buf);
           if (!out.write(buf)) {
             await new Promise<void>((resolve, reject) => {
-              out.once('drain', resolve);
-              out.once('error', reject);
+              const onDrain = () => {
+                out.off('error', onErr);
+                resolve();
+              };
+              const onErr = (err: Error) => {
+                out.off('drain', onDrain);
+                reject(err);
+              };
+              out.once('drain', onDrain);
+              out.once('error', onErr);
             });
           }
         }
+        if (writeErr) throw writeErr;
         await new Promise<void>((resolve, reject) => {
-          out.end((err?: Error | null) => (err ? reject(err) : resolve()));
+          const onFinish = () => {
+            out.off('error', onErr);
+            resolve();
+          };
+          const onErr = (err: Error) => {
+            out.off('finish', onFinish);
+            reject(err);
+          };
+          out.once('finish', onFinish);
+          out.once('error', onErr);
+          out.end();
         });
+        if (writeErr) throw writeErr;
         return { bytes: totalBytes, sha256: hash.digest('hex') };
       } catch (err) {
         out.destroy();
@@ -186,6 +211,7 @@ export async function uploadFileViaPresignedUrl(params: {
   presignedUrl: string;
   filePath: string;
   contentType: string;
+  timeoutMs?: number;
 }): Promise<{ bytes: number; sha256: string }> {
   const st = await fs.stat(params.filePath);
   const hash = crypto.createHash('sha256');
@@ -197,6 +223,7 @@ export async function uploadFileViaPresignedUrl(params: {
   });
   const sha256 = hash.digest('hex');
 
+  const timeoutMs = params.timeoutMs ?? 120_000;
   const url = new URL(params.presignedUrl);
   const transport = url.protocol === 'https:' ? https : http;
   await new Promise<void>((resolve, reject) => {
@@ -225,9 +252,20 @@ export async function uploadFileViaPresignedUrl(params: {
         });
       },
     );
-    req.on('error', reject);
     const rs = createReadStream(params.filePath);
-    rs.on('error', (err) => req.destroy(err));
+    const failUpload = (err: Error) => {
+      rs.destroy();
+      req.destroy(err);
+      reject(err);
+    };
+    req.setTimeout(timeoutMs, () => {
+      failUpload(new Error(`Presigned PUT timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', (err) => {
+      rs.destroy();
+      reject(err);
+    });
+    rs.on('error', (err) => failUpload(err));
     rs.pipe(req);
   });
 

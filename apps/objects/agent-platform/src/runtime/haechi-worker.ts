@@ -220,6 +220,9 @@ export function createSandboxHaechiActivities(options: {
         const priorThreadlessBlockingFingerprints = (input.threadlessFindings ?? [])
           .filter((f) => f.blocking && (f.severity === 'P0' || f.severity === 'P1'))
           .map((f) => f.fingerprint);
+        const ownOpenThreadIds = (input.threads ?? [])
+          .filter((t) => !t.isResolved && t.isOwnReviewThread !== false)
+          .map((t) => t.threadId);
 
         const verdict = evaluateReviewVerdict({
           round: input.round,
@@ -227,6 +230,7 @@ export function createSandboxHaechiActivities(options: {
           findings: codexOutput.findings,
           threadActions: codexOutput.threadActions,
           openBlockingThreads: input.openBlockingThreads,
+          ownOpenThreadIds,
           priorThreadlessBlockingFingerprints,
           waivedFingerprints: input.waivedFingerprints,
           incrementalScope: input.incrementalScope,

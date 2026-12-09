@@ -80,6 +80,7 @@ export interface EvaluateReviewVerdictInput {
   findings: ReviewFinding[];
   threadActions?: ThreadAction[];
   openBlockingThreads?: OpenBlockingThreadRef[];
+  ownOpenThreadIds?: string[];
   priorThreadlessBlockingFingerprints?: string[];
   waivedFingerprints?: string[];
   incrementalScope?: IncrementalDiffScope;
@@ -217,12 +218,16 @@ export function evaluateReviewVerdict(input: EvaluateReviewVerdictInput): Evalua
   const waivedSet = new Set(input.waivedFingerprints ?? []);
   const openThreads = input.openBlockingThreads ?? [];
   const openThreadById = new Map(openThreads.map((t) => [t.threadId, t]));
+  const allowedOwnIds = input.ownOpenThreadIds ? new Set(input.ownOpenThreadIds) : null;
   const closedThreadIds = new Set<string>();
   const normalizedActions: NormalizedThreadAction[] = [];
   const seenActionThreads = new Set<string>();
 
   for (const rawAction of input.threadActions ?? []) {
     if (seenActionThreads.has(rawAction.threadId)) {
+      continue;
+    }
+    if (allowedOwnIds && !allowedOwnIds.has(rawAction.threadId)) {
       continue;
     }
     seenActionThreads.add(rawAction.threadId);

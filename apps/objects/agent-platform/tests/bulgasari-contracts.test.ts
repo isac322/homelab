@@ -400,5 +400,44 @@ describe('Bulgasaribot Contracts & Decision Logic', () => {
     expect(isPrReconciliationMergeReady({ ...base, mergeState: 'CLEAN', reviewStatusFailed: true })).toBe(false);
     expect(isPrReconciliationMergeReady({ ...base, mergeState: 'CLEAN', checksPending: true })).toBe(false);
     expect(isPrReconciliationMergeReady({ ...base, mergeState: 'HAS_HOOKS' })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, reviewStatusState: 'SUCCESS' })).toBe(true);
+    expect(isPrReconciliationMergeReady({ ...base, reviewStatusState: 'MISSING' })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, reviewStatusState: 'PENDING' })).toBe(false);
+    expect(isPrReconciliationMergeReady({ ...base, reviewStatusState: 'FAILURE' })).toBe(false);
+  });
+
+  it('distinguishes pure cancel-merge requests from cancel commands with repair instructions', () => {
+    const pure = buildManualPrSignal({
+      id: 1,
+      author: 'isac322',
+      actorTrusted: true,
+      body: '@bulgasaribot do not merge',
+      kind: 'issue_comment',
+      allowMergeControl: true,
+    });
+    expect(pure.cancelMerge).toBe(true);
+    expect(pure.pureCancelMerge).toBe(true);
+
+    const pureKo = buildManualPrSignal({
+      id: 3,
+      author: 'isac322',
+      actorTrusted: true,
+      body: '@bulgasaribot 자동 머지 취소해줘',
+      kind: 'issue_comment',
+      allowMergeControl: true,
+    });
+    expect(pureKo.cancelMerge).toBe(true);
+    expect(pureKo.pureCancelMerge).toBe(true);
+
+    const withInstruction = buildManualPrSignal({
+      id: 2,
+      author: 'isac322',
+      actorTrusted: true,
+      body: '@bulgasaribot do not merge, fix the typo in README',
+      kind: 'issue_comment',
+      allowMergeControl: true,
+    });
+    expect(withInstruction.cancelMerge).toBe(true);
+    expect(withInstruction.pureCancelMerge).toBe(false);
   });
 });

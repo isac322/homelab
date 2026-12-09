@@ -150,9 +150,15 @@ async function ensurePersistentIssueWorktree(params: {
 
   await withBuilderRepoLock(params.repo, async () => {
     const remoteUrl = `https://github.com/${params.repo}.git`;
+    let mirrorReady = false;
     try {
       await fs.access(path.join(paths.mirrorDir, 'HEAD'));
+      await runGitAuth(['--git-dir', paths.mirrorDir, 'remote', 'get-url', 'origin'], {});
+      mirrorReady = true;
     } catch {
+      mirrorReady = false;
+    }
+    if (!mirrorReady) {
       await fs.rm(paths.mirrorDir, { recursive: true, force: true });
       await runGitAuth(['init', '--bare', paths.mirrorDir], {});
       await runGitAuth(['--git-dir', paths.mirrorDir, 'remote', 'add', 'origin', remoteUrl], {});
@@ -166,9 +172,54 @@ async function ensurePersistentIssueWorktree(params: {
     let worktreeExists = false;
     try {
       await fs.access(path.join(paths.worktreePath, '.git'));
+      await runGitAuth(['rev-parse', '--is-inside-work-tree'], { cwd: paths.worktreePath });
       worktreeExists = true;
     } catch {
       worktreeExists = false;
+    }
+
+    if (worktreeExists) {
+      try {
+        const remoteBranchRes = await runGitAuth(
+          ['--git-dir', paths.mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${params.branchName}`],
+          {},
+        ).catch(() => null);
+        const remoteBranchTip = remoteBranchRes?.stdout.trim() || null;
+        if (remoteBranchTip && SHA_RE.test(remoteBranchTip)) {
+          const localHeadTip = (
+            await runGitAuth(['rev-parse', '--verify', 'HEAD'], { cwd: paths.worktreePath })
+          ).stdout.trim();
+          if (localHeadTip !== remoteBranchTip) {
+            const remoteIsAncestor = await runGitAuth(
+              ['merge-base', '--is-ancestor', remoteBranchTip, localHeadTip],
+              { cwd: paths.worktreePath },
+            )
+              .then(() => true)
+              .catch(() => false);
+            if (!remoteIsAncestor) {
+              // Human pushed commit(s) to the PR branch on GitHub; sync local worktree to origin tip.
+              await runGitAuth(['checkout', '-B', params.branchName, remoteBranchTip], {
+                cwd: paths.worktreePath,
+              });
+              await runGitAuth(['clean', '-fd', '-e', '.codegraph'], { cwd: paths.worktreePath });
+            }
+          }
+        }
+        if (params.mode === 'triage') {
+          // Keep triage clean on latest default branch if branch has no unique commits
+          const countRes = await runGitAuth(
+            ['rev-list', '--count', `origin/${params.defaultBranch}..HEAD`],
+            { cwd: paths.worktreePath },
+          ).catch(() => ({ stdout: '0', stderr: '' }));
+          if (Number.parseInt(countRes.stdout.trim(), 10) === 0) {
+            await runGitAuth(['checkout', '-B', params.branchName, `origin/${params.defaultBranch}`], {
+              cwd: paths.worktreePath,
+            });
+          }
+        }
+      } catch {
+        worktreeExists = false;
+      }
     }
 
     if (!worktreeExists) {
@@ -208,17 +259,6 @@ async function ensurePersistentIssueWorktree(params: {
         ],
         {},
       );
-    } else if (params.mode === 'triage') {
-      // Keep triage clean on latest default branch if branch has no unique commits
-      const countRes = await runGitAuth(
-        ['rev-list', '--count', `origin/${params.defaultBranch}..HEAD`],
-        { cwd: paths.worktreePath },
-      ).catch(() => ({ stdout: '0', stderr: '' }));
-      if (Number.parseInt(countRes.stdout.trim(), 10) === 0) {
-        await runGitAuth(['checkout', '-B', params.branchName, `origin/${params.defaultBranch}`], {
-          cwd: paths.worktreePath,
-        }).catch(() => undefined);
-      }
     }
   });
 
@@ -434,8 +474,11 @@ export function createBulgasariBuilderActivities(options: {
   return {
     async runBulgasariCodingActivity(input) {
       const ctx = Context.current();
-      const janitorStatusFile = path.join(options.checkoutsDir, '.issue-agent-janitor', 'status');
-      while (activeJanitorLeaseUntil > Math.floor(Date.now() / 1000)) {
+      const janitorDir = path.join(options.checkoutsDir, '.issue-agent-janitor');
+      const janitorStatusFile = path.join(janitorDir, 'status');
+      const janitorPruneRequestFile = path.join(janitorDir, 'prune-request');
+      const observedLease = activeJanitorLeaseUntil;
+      while (observedLease > Math.floor(Date.now() / 1000) && activeJanitorLeaseUntil === observedLease) {
         if (ctx.cancellationSignal.aborted) {
           throw new Error('Cancelled while waiting for dockerd-janitor lease');
         }
@@ -443,8 +486,16 @@ export function createBulgasariBuilderActivities(options: {
         try {
           const st = JSON.parse(await fs.readFile(janitorStatusFile, 'utf8')) as {
             last_prune_lease?: number | null;
+            checked_at?: number | null;
           };
-          if (st.last_prune_lease === activeJanitorLeaseUntil) {
+          if (st.last_prune_lease === observedLease) {
+            break;
+          }
+          const requestExists = await fs
+            .access(janitorPruneRequestFile)
+            .then(() => true)
+            .catch(() => false);
+          if (!requestExists && (st.checked_at ?? 0) >= observedLease - 1200 + 5) {
             break;
           }
         } catch {
@@ -452,7 +503,9 @@ export function createBulgasariBuilderActivities(options: {
         }
         await new Promise((r) => setTimeout(r, 2000));
       }
-      activeJanitorLeaseUntil = 0;
+      if (activeJanitorLeaseUntil === observedLease) {
+        activeJanitorLeaseUntil = 0;
+      }
 
       activeCodingActivities += 1;
       const hbTimer = setInterval(() => {
@@ -554,7 +607,9 @@ export function createBulgasariBuilderActivities(options: {
         if (
           !ctx.cancellationSignal.aborted &&
           !isProviderTransientError(msg) &&
-          /validation|content_filter|401|403|context_length_exceeded/i.test(msg)
+          /validation|content_filter|context_length_exceeded|\b(?:http|status)\s*(?:code\s*)?(?:401|403)\b|\b401\s+unauthorized\b|\b403\s+forbidden\b/i.test(
+            msg,
+          )
         ) {
           throw ApplicationFailure.nonRetryable(msg, 'BulgasariNonRetryableError');
         }
@@ -602,6 +657,15 @@ export function createBulgasariBuilderActivities(options: {
 
       let bundleInfo: { bytes: number; sha256: string } | null = null;
       if (aheadCount > 0 && headSha !== remoteHeadSha) {
+        if (remoteHeadSha) {
+          await runGitAuth(['merge-base', '--is-ancestor', remoteHeadSha, headSha], {
+            cwd: paths.worktreePath,
+          }).catch(() => {
+            throw new Error(
+              `Local HEAD ${headSha} does not include remote commit ${remoteHeadSha} on ${input.branchName}; refusing non-fast-forward handoff`,
+            );
+          });
+        }
         const bundleRange = remoteHeadSha
           ? `${remoteHeadSha}..refs/heads/${input.branchName}`
           : `${baseSha}..refs/heads/${input.branchName}`;
@@ -756,15 +820,13 @@ export function createBulgasariBuilderActivities(options: {
         if (
           activeCodingActivities === 0 &&
           ageSec < 900 &&
-          (statusObj.docker_used_pct ?? 0) >= 70
+          (statusObj.docker_used_pct ?? 0) > 70
         ) {
           const req = buildJanitorPruneRequest();
+          const tmpReqFile = path.join(janitorDir, `prune-request.tmp.${process.pid}.${Date.now()}`);
+          await fs.writeFile(tmpReqFile, JSON.stringify(req), 'utf8');
+          await fs.rename(tmpReqFile, path.join(janitorDir, 'prune-request'));
           activeJanitorLeaseUntil = req.lease_until;
-          await fs.writeFile(
-            path.join(janitorDir, 'prune-request'),
-            JSON.stringify(req),
-            'utf8',
-          );
           requestedDockerJanitor = true;
         }
       } catch {

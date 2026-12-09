@@ -41,6 +41,7 @@ export interface ReviewThreadCommentSummary {
 
 export interface PrReviewThreadSummary {
   threadId: string;
+  isOwnReviewThread?: boolean;
   isResolved: boolean;
   resolvedBy?: string;
   isOutdated: boolean;

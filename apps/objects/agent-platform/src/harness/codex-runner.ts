@@ -378,6 +378,8 @@ function formatThreadMemorySection(options: {
   const lines: string[] = [];
   const threads = options.threads ?? [];
   const openThreads = threads.filter((t) => !t.isResolved);
+  const openOwnThreads = openThreads.filter((t) => t.isOwnReviewThread !== false);
+  const openHumanThreads = openThreads.filter((t) => t.isOwnReviewThread === false);
   const resolvedThreads = threads.filter((t) => t.isResolved);
 
   if (options.mentions && options.mentions.length > 0) {
@@ -388,11 +390,26 @@ function formatThreadMemorySection(options: {
     lines.push('');
   }
 
-  if (openThreads.length > 0) {
-    lines.push('Open GitHub reviewThreads (return a matching entry in `threadActions` for each):');
-    for (const t of openThreads) {
+  if (openOwnThreads.length > 0) {
+    lines.push('Open own reviewThreads (return a matching entry in `threadActions` for each):');
+    for (const t of openOwnThreads) {
       lines.push(
         `- threadId=${t.threadId} | ${t.path ?? '(pr)'}:${t.line ?? 0} (${t.side}) | severity=${t.severity} | blocking=${t.isBlocking} | outdated=${t.isOutdated} | maintainerParticipated=${t.maintainerParticipated} | unansweredHumanReply=${t.hasUnansweredHumanReply} | fp=${t.fingerprint}`,
+      );
+      for (const c of t.comments) {
+        lines.push(`  [${c.role}] ${c.author}: ${c.body.replace(/\n+/g, ' ')}`);
+      }
+    }
+    lines.push('');
+  }
+
+  if (openHumanThreads.length > 0) {
+    lines.push(
+      'Open human-reviewer reviewThreads (read-only context; do NOT include these in `threadActions`, reply, or resolve them):',
+    );
+    for (const t of openHumanThreads) {
+      lines.push(
+        `- threadId=${t.threadId} | ${t.path ?? '(pr)'}:${t.line ?? 0} (${t.side}) | outdated=${t.isOutdated}`,
       );
       for (const c of t.comments) {
         lines.push(`  [${c.role}] ${c.author}: ${c.body.replace(/\n+/g, ' ')}`);

@@ -610,6 +610,59 @@ export function isPureMergeRequest(body: string, botLogin?: string | null): bool
   return words.every((w) => PURE_MERGE_WORDS.has(w));
 }
 
+const PURE_CANCEL_MERGE_WORDS = new Set([
+  'do',
+  'not',
+  'don',
+  'dont',
+  't',
+  'auto',
+  'merge',
+  'automerge',
+  'stop',
+  'cancel',
+  'hold',
+  'it',
+  'this',
+  'that',
+  'pr',
+  'the',
+  'pull',
+  'request',
+  'yet',
+  'please',
+  'pls',
+  'now',
+  '머지',
+  '자동',
+  '하지',
+  '하지마',
+  '마',
+  '말아',
+  '말아줘',
+  '말고',
+  '중지',
+  '중지해',
+  '중지해줘',
+  '취소',
+  '취소해',
+  '취소해줘',
+  '해',
+  '해줘',
+  '해주세요',
+]);
+
+export function isPureCancelMergeRequest(body: string, botLogin?: string | null): boolean {
+  if (!DO_NOT_MERGE_RE.test(body)) {
+    return false;
+  }
+  const stripped = stripBotMention(body, botLogin)
+    .replace(/[^\p{L}\p{N}_\s]/gu, ' ')
+    .toLowerCase();
+  const words = stripped.split(/\s+/).filter(Boolean);
+  return words.length > 0 && words.every((w) => PURE_CANCEL_MERGE_WORDS.has(w));
+}
+
 export function buildManualPrSignal(params: {
   id: number;
   author: string;
@@ -635,6 +688,7 @@ export function buildManualPrSignal(params: {
     mergeRequested: params.allowMergeControl && isMergeRequested(params.body, bot),
     pureMerge: params.allowMergeControl && isPureMergeRequest(params.body, bot),
     cancelMerge: params.allowMergeControl && DO_NOT_MERGE_RE.test(params.body),
+    pureCancelMerge: params.allowMergeControl && isPureCancelMergeRequest(params.body, bot),
   };
 }
 

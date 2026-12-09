@@ -286,7 +286,15 @@ export async function prReviewWorkflow(
               carryover: true,
               idempotencyKey: `${state.repo}#${state.prNumber}@${targetHeadSha}:carryover-r${state.round}`,
             });
-            if (carryPublish.status !== 'skipped:stale' && carryPublish.status !== 'skipped:closed') {
+            if (carryPublish.status === 'skipped:stale') {
+              if (targetMentions.length > 0 && !isClosed && !isDraft) {
+                pendingMentions = mergeMentions(targetMentions, pendingMentions);
+                continue;
+              }
+              if (requeueIfInterrupted()) {
+                continue;
+              }
+            } else if (carryPublish.status !== 'skipped:closed') {
               state.publishedCount += 1;
               state.lastVerdictEvent = 'APPROVE';
               state.lastReviewedSha = targetHeadSha;
@@ -374,6 +382,10 @@ export async function prReviewWorkflow(
         });
 
         if (publishResult.status === 'skipped:stale' || publishResult.status === 'skipped:closed') {
+          if (publishResult.status === 'skipped:stale' && targetMentions.length > 0 && !isClosed && !isDraft) {
+            pendingMentions = mergeMentions(targetMentions, pendingMentions);
+            continue;
+          }
           if (requeueIfInterrupted()) {
             continue;
           }

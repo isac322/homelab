@@ -45,6 +45,8 @@ export const getIssueStateQuery = defineQuery<IssueLifecycleState>('getIssueStat
 
 const MAX_QUEUED_SIGNALS = 50;
 const CHECKS_PENDING_POLL_MS = 5 * 60_000;
+const POST_PUSH_PENDING_POLL_MS = 30_000;
+const POST_PUSH_POLL_WINDOW_MS = 90_000;
 const OPEN_PR_IDLE_SWEEP_MS = 6 * 3600_000;
 
 function errorSummary(err: unknown): string {
@@ -148,6 +150,7 @@ export async function issueLifecycleWorkflow(
     input.prDirty ??
     Boolean(input.prNumber && !input.isContinueAsNew && input.triggerKind === 'pr_signal');
   let checksPending = input.checksPending ?? false;
+  let lastPushAtMs = 0;
   let activeScope: CancellationScope | null = null;
   let attentionActionRequested: 'retry' | 'dismiss' | null = null;
 
@@ -187,13 +190,16 @@ export async function issueLifecycleWorkflow(
   });
 
   setHandler(prSignal, (event) => {
-    prDirty = true;
     if (event.prNumber && !state.prNumber) {
       state.prNumber = event.prNumber;
     }
     if (event.branchName) {
       state.branchName = event.branchName;
     }
+    if (!state.prNumber) {
+      return;
+    }
+    prDirty = true;
     if (pendingPrSignals.length < MAX_QUEUED_SIGNALS) {
       pendingPrSignals.push(event);
     }
@@ -227,7 +233,7 @@ export async function issueLifecycleWorkflow(
       .postIdempotentCommentActivity({
         repo: state.repo,
         issueNumber: targetNumber,
-        markerKey: `attention:${workflowInfo().runId}:${stage}`,
+        markerKey: `attention:${workflowInfo().runId}:${stage}:${workflowInfo().historyLength}`,
         body: `⚠️ **Bulgasaribot needs attention** (stage: \`${stage}\`)\n\n${cleanReason}\n\nSend \`operatorRetry\` or mention \`@bulgasaribot\` after fixing the blocker, or \`operatorDismiss\` to clear.`,
       })
       .catch(() => undefined);
@@ -245,6 +251,17 @@ export async function issueLifecycleWorkflow(
         managed: true,
       })
       .catch(() => undefined);
+    if (state.prNumber && state.prNumber !== state.issueNumber) {
+      await control
+        .applyIssueLabelsActivity({
+          repo: state.repo,
+          issueNumber: state.prNumber,
+          add: [],
+          remove: ['agent:needs-attention'],
+          managed: true,
+        })
+        .catch(() => undefined);
+    }
   };
 
   const runCodingStage = async (params: {
@@ -357,6 +374,7 @@ export async function issueLifecycleWorkflow(
         state.prNumber = pushed.prNumber;
         state.headSha = pushed.headSha;
         prDirty = true;
+        lastPushAtMs = Date.now();
 
         if (packaged.visualArtifacts.length > 0) {
           await control.publishVisualEvidenceActivity({
@@ -389,13 +407,45 @@ export async function issueLifecycleWorkflow(
           state.issueNumber,
         );
         return;
-      } else if (res.issue_comment) {
-        await control.postIdempotentCommentActivity({
-          repo: state.repo,
-          issueNumber: state.prNumber,
-          markerKey: `ready-noop:${params.deliveryId}`,
-          body: res.issue_comment,
-        });
+      } else {
+        if (packaged.visualArtifacts.length > 0 && state.headSha) {
+          await control.publishVisualEvidenceActivity({
+            repo: state.repo,
+            issueNumber: state.issueNumber,
+            prNumber: state.prNumber,
+            headSha: state.headSha,
+            defaultBranch: input.defaultBranch,
+            bodyIntro: res.summary,
+            artifacts: packaged.visualArtifacts,
+            reuseExisting: false,
+          });
+        }
+        const noopNote = res.issue_comment || (params.mode === 'pr_repair' ? res.summary : '');
+        if (noopNote) {
+          await control.postIdempotentCommentActivity({
+            repo: state.repo,
+            issueNumber: state.prNumber,
+            markerKey: `ready-noop:${params.deliveryId}`,
+            body: noopNote,
+          });
+          if (params.mode === 'pr_repair' && params.triggeredByReviewerBot && state.headSha) {
+            await control
+              .signalHaechiRereviewActivity({
+                repo: state.repo,
+                prNumber: state.prNumber,
+                headSha: state.headSha,
+                reason: `bulgasaribot completed pr_repair with no new commits: ${res.summary}`,
+              })
+              .catch(() => undefined);
+          }
+        } else if (params.mode === 'pr_repair') {
+          await enterNeedsAttention(
+            'pr_repair',
+            'Agent returned status="ready" with no commits ahead of remote PR head and no explanation.',
+            state.prNumber,
+          );
+          return;
+        }
       }
 
       await clearAttentionIfActive();
@@ -629,6 +679,7 @@ export async function issueLifecycleWorkflow(
       await clearAttentionIfActive();
       if (state.prNumber) {
         state.phase = 'monitoring';
+        state.repairStreaks = createEmptyRepairStreaks();
         prDirty = true;
       } else {
         state.phase = 'triage';
@@ -762,12 +813,18 @@ export async function issueLifecycleWorkflow(
         if (ev.manual) {
           if (ev.manual.cancelMerge) {
             state.autoMerge = false;
-          } else if (ev.manual.mergeRequested) {
-            state.autoMerge = true;
+            if (!ev.manual.pureCancelMerge) {
+              latestManual = ev.manual;
+              state.repairStreaks = createEmptyRepairStreaks();
+            }
+          } else {
+            if (ev.manual.mergeRequested) {
+              state.autoMerge = true;
+            }
+            latestManual = ev.manual;
+            // Human repair signal resets repair budget
+            state.repairStreaks = createEmptyRepairStreaks();
           }
-          latestManual = ev.manual;
-          // Human repair signal resets repair budget
-          state.repairStreaks = createEmptyRepairStreaks();
         }
       }
       prDirty = false;
@@ -780,6 +837,7 @@ export async function issueLifecycleWorkflow(
         const recon = await control.reconcilePrStateActivity({
           repo: state.repo,
           prNumber: state.prNumber,
+          projectOwner: input.projectOwner,
         });
         state.branchName = recon.headBranch || state.branchName;
         state.headSha = recon.headSha;
@@ -800,6 +858,8 @@ export async function issueLifecycleWorkflow(
             return state;
           }
           state.prNumber = undefined;
+          prDirty = false;
+          pendingPrSignals.length = 0;
           state.phase = 'triaged';
           continue;
         }
@@ -963,13 +1023,18 @@ export async function issueLifecycleWorkflow(
       isClosed ||
       attentionActionRequested !== null ||
       (state.phase !== 'needs_attention' &&
-        (pendingComments.length > 0 || pendingEdits.length > 0 || pendingPrSignals.length > 0 || prDirty));
+        (pendingComments.length > 0 ||
+          pendingEdits.length > 0 ||
+          (Boolean(state.prNumber) && (pendingPrSignals.length > 0 || prDirty))));
 
     if (state.prNumber && state.phase !== 'needs_attention') {
       const nowMs = Date.now();
       let timeoutMs = OPEN_PR_IDLE_SWEEP_MS;
       if (checksPending) {
-        timeoutMs = CHECKS_PENDING_POLL_MS;
+        timeoutMs =
+          lastPushAtMs > 0 && nowMs - lastPushAtMs < POST_PUSH_POLL_WINDOW_MS
+            ? POST_PUSH_PENDING_POLL_MS
+            : CHECKS_PENDING_POLL_MS;
       } else if (state.repairStreaks.coolUntilMs && state.repairStreaks.coolUntilMs > nowMs) {
         timeoutMs = Math.min(OPEN_PR_IDLE_SWEEP_MS, state.repairStreaks.coolUntilMs - nowMs);
       }
