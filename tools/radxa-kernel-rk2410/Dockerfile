@@ -16,7 +16,9 @@ RUN set -eux; \
       dpkg --add-architecture arm64; \
     fi; \
     apt-get update; \
+    # rsync: kbuild headers_install (bindeb-pkg); Radxa's devcontainer base
+    # image ships it, debian:bookworm does not.
     apt-get install -y --no-install-recommends \
-      build-essential devscripts equivs fakeroot git ca-certificates
+      build-essential devscripts equivs fakeroot git ca-certificates rsync
 
 WORKDIR /work
