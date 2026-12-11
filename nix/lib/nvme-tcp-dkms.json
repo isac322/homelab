@@ -46,15 +46,15 @@
       "nvme-fabrics",
       "nvme-tcp"
     ],
-    "kernelRelease": "6.18.50+rpt-rpi-v8",
-    "headersPackage": "linux-headers-6.18.50+rpt-rpi-v8",
+    "kernelRelease": "6.18.65+rpt-rpi-v8",
+    "headersPackage": "linux-headers-6.18.65+rpt-rpi-v8",
     "baseline": {
-      "version": "6.18.50",
-      "hash": "sha256-0vwEHatOEdlkXjulO+BY+qUrjOKKipfIibssrO4XBGE="
+      "version": "6.18.65",
+      "hash": "sha256-ySYG+VbwncULWg4q+ehnY/zietoWR96X+NGsjPyVgB0="
     },
     "transport": {
-      "version": "6.18.51",
-      "hash": "sha256-ui9g+Fi/TR+SkQH6o1bJPci5JbF6qp+V6r1GJ3WN9hM="
+      "version": "6.18.67",
+      "hash": "sha256-UQGuy5GYyBU/aRW19RhjM7jl8Bt/Ga5GXznBTcOgpUw="
     }
   },
   "rpi5": {
