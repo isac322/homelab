@@ -9,7 +9,7 @@ controllers:
     containers:
       main:
         image:
-          tag: v3.3.6@sha256:e1981983b1c13f6024b57d72e7ecae3342eed1581201ab09fb248932d86c593a
+          tag: v3.4.2@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd
         env:
           TZ: Asia/Seoul
 
@@ -245,10 +245,10 @@ server:
       enabled: true
       type: hostPath
       hostPath: /usr/lib/aarch64-linux-gnu/libwayland-server.so.0
-    # These files are verbatim copies of immich v3.3.6 server dist JS with only the
+    # These files are verbatim copies of immich v3.4.2 server dist JS with only the
     # local RKMPP/OpenCL tonemap and frame-cropping deltas applied (see the
     # media-patch-configmap.yaml commit history and the PR #30022 port). They are
-    # valid ONLY for the server image tag pinned in this values file (v3.3.6).
+    # valid ONLY for the server image tag pinned in this values file (v3.4.2).
     # To regenerate: extract the six dist files from
     # ghcr.io/immich-app/immich-server:<tag> (docker create --platform linux/arm64
     # + docker cp), apply the local delta via git merge-file (base = old upstream
@@ -285,8 +285,8 @@ machine-learning:
       containers:
         main:
           image:
-            repository: ghcr.io/isac322/immich-machine-learning
-            tag: v3.3.6-rknn@sha256:b544b27c50d794aeb606594aaafb0524f1bf19d6e06937dfe0ae0f0da1b7d062
+            repository: ghcr.io/immich-app/immich-machine-learning
+            tag: v3.4.2-rknn@sha256:b8883c316ebd5c480d6b99ce94d0498b6e3c6d8653d225e00e365ce50914eb65
           env:
             MACHINE_LEARNING_RKNN_THREADS: 3
             # Upstream v2 models fold the XLM-R position-id CumSum away at export
