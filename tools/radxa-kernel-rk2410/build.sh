@@ -75,13 +75,18 @@ docker run --rm \
 set -eu
 apt-get update
 apt-get build-dep -y ./
+# The tree is owned by the host user, not root.
+git config --global --add safe.directory "*"
 
 DEBEMAIL="isac@runbear.io" DEBFULLNAME="Isac Yoo" \
   dch --newversion "$PKG_VERSION" --distribution unstable --force-distribution \
   "Homelab build of Radxa $RADXA_VERSION with tools/radxa-kernel-rk2410/homelab.config."
 
-# Same build as Radxa'"'"'s `make deb` (debuild -b --no-sign) without the lintian gate.
-dpkg-buildpackage --no-sign -b
+# Same build as Radxa'"'"'s `make deb` (debuild -b --no-sign) without the lintian
+# gate. parallel=1 is Radxa'"'"'s setting too: the package Makefile runs
+# build-defconfig and build-all as independent prerequisites, so a parallel
+# top-level make races them. The kernel itself still builds with -j$(nproc).
+DEB_BUILD_OPTIONS=parallel=1 dpkg-buildpackage --no-sign -b
 cp -v /work/src/*.deb /work/out/
 '
 
