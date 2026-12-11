@@ -2,17 +2,36 @@
 
 rock5bp (ROCK 5B+) runs Radxa's vendor kernel, which does not build the
 NVMe over Fabrics target or the LIO target modules rock5bp needs. This build
-produces the same packages Radxa OS ships, with one config fragment added:
-[`homelab.config`](homelab.config).
+produces the same packages Radxa OS ships, with two changes:
+
+* [`homelab.config`](homelab.config) is merged after Radxa's config
+  fragments.
+* The NVMe/TCP target transport `drivers/nvme/target/tcp.c` is replaced by
+  the Linux stable release pinned in `build.sh` (`NVMET_TCP_RELEASE`,
+  verified against kernel.org's tarball sha256) plus the local backports in
+  [`nvmet-tcp/`](nvmet-tcp), applied in `series` order. Any patch that does
+  not apply fails the build.
+
+The transport replacement carries fixes the 6.1.84 vendor tree lacks:
+stable fixes up to the pinned release (including the allocation-failure
+crash fix `5572a55a6f83`) and mainline v6.19 fixes no 6.1 stable branch has.
+`nvmet-tcp-use-kvcalloc-for-commands-array` is upstream `5c8d134f0155`, which
+avoids the order-6 `kcalloc` failure behind `NVME_SC_INTERNAL` connect errors
+on fragmented memory (#359). The others are `44aef3b85075`/`6fe240bc0d97`
+(modparam validation), `bbacf79201a1` (`spin_lock_bh` for `state_lock`),
+`07a29b134ce8` (`install_queue()` lock cycle) and `2fa8961d3a6a`
+(`listen_data_ready()` hang). The transport is compiled inside the kernel
+tree against the vendor's own `nvmet.h`, so no out-of-tree module or ABI
+check is needed.
 
 The source and packaging are Radxa's own: the
 [`radxa-pkg/linux-rk2410`](https://github.com/radxa-pkg/linux-rk2410) release
 tag pins the `radxa/kernel` commit as its `src` submodule and carries the
 Debian packaging Radxa publishes to its apt repository. `build.sh` checks out
-that tag, merges `homelab.config` after Radxa's fragments
-(`rockchip_linux_defconfig rk3588_linux.config radxa.config radxa_custom.config`),
-sets the package version and runs `dpkg-buildpackage -b` with Radxa's
-`debian/rules`.
+that tag, replaces the transport, merges `homelab.config` after Radxa's
+fragments (`rockchip_linux_defconfig rk3588_linux.config radxa.config
+radxa_custom.config`), sets the package version and runs
+`dpkg-buildpackage -b` with Radxa's `debian/rules`.
 
 ## Versions
 
@@ -22,11 +41,12 @@ sets the package version and runs `dpkg-buildpackage -b` with Radxa's
 | Package version | `6.1.84-10+isac.1` |
 | Kernel release (`uname -r`) | `6.1.84-10+isac.1-rk2410` |
 | GitHub release tag | `radxa-kernel-rk2410-6.1.84-10-isac.1` |
+| nvmet-tcp transport | Linux `6.1.186` + `nvmet-tcp/series` |
 
 `+isac.<rev>` ranks above the official `6.1.84-10` and below the next Radxa
 release. `<rev>` is printed by [`revision.sh`](revision.sh): the number of
-commits that changed `Dockerfile`, `build.sh` or `homelab.config`. It needs
-full git history; set `RADXA_REV` to override it.
+commits that changed `Dockerfile`, `build.sh`, `homelab.config` or
+`nvmet-tcp/`. It needs full git history; set `RADXA_REV` to override it.
 
 ## Automation
 
@@ -59,9 +79,9 @@ The kernel release changes with every build, so a new kernel installs next
 to the running one and the previous kernel stays available. U-Boot's
 extlinux menu (`zz-u-boot-menu`) makes the newest kernel the default.
 
-Before rebooting, the out-of-tree `nvmet-tcp` DKMS module must be built and
-installed for the new kernel (see `### NVMe/TCP DKMS` in the repository
-README). Without it the NVMe/TCP target is unavailable after the reboot.
+The kernel ships `nvmet-tcp`. Remove the former out-of-tree package
+`nvmet-tcp-target-dkms` if it is installed: DKMS installs its module under
+`updates/`, which takes precedence over the in-kernel module.
 
 ```bash
 TAG=radxa-kernel-rk2410-<radxa-version>-isac.<rev>
@@ -76,4 +96,7 @@ sudo apt-get install ./linux-image-*-rk2410_*_arm64.deb ./linux-headers-*-rk2410
 # Keep apt from replacing the metapackages with Radxa's next official
 # release, which lacks homelab.config.
 sudo apt-mark hold linux-image-rock-5b-plus linux-headers-rock-5b-plus
+
+# After reboot: the in-kernel transport is loaded.
+modinfo -n nvmet-tcp    # → /lib/modules/<release>/kernel/drivers/nvme/target/nvmet-tcp.ko.xz
 ```

@@ -133,6 +133,9 @@ jobs:
             grep -qxF "$line" "$CFG" || { echo "missing in $CFG: $line"; missing=1; }
           done < <(grep -E '^CONFIG_[A-Z0-9_]+=' tools/radxa-kernel-rk2410/homelab.config)
           grep -E '^CONFIG_(NVME|TARGET_CORE|TCM_|ISCSI_TARGET)' "$CFG"
+          NVMET_TCP=$(find "$tmp/lib/modules/$KREL" -name 'nvmet-tcp.ko*')
+          [ -n "$NVMET_TCP" ] || { echo "nvmet-tcp module not packaged"; missing=1; }
+          echo "nvmet-tcp: ${NVMET_TCP#"$tmp"}"
           rm -rf "$tmp"
           exit "$missing"
 
@@ -158,7 +161,9 @@ jobs:
           NOTES_FILE=$(mktemp)
           cat > "$NOTES_FILE" <<'BODY_EOF'
           rock5bp kernel built from Radxa's [`radxa-pkg/linux-rk2410` __RADXA__](https://github.com/radxa-pkg/linux-rk2410/releases/tag/__RADXA__)
-          with [`homelab.config`](https://github.com/__REPO__/blob/master/tools/radxa-kernel-rk2410/homelab.config) merged in.
+          with [`homelab.config`](https://github.com/__REPO__/blob/master/tools/radxa-kernel-rk2410/homelab.config) merged in
+          and the nvmet-tcp transport replaced by Linux __NVMET_TCP__ plus the backports in
+          [`nvmet-tcp/`](https://github.com/__REPO__/tree/master/tools/radxa-kernel-rk2410/nvmet-tcp).
           Kernel release `__KREL__`; package version `+isac.__REV__` outranks the
           official build of the same Radxa release.
 
@@ -167,6 +172,7 @@ jobs:
           BODY_EOF
           sed -i \
             -e "s|__RADXA__|${RADXA_VERSION}|g" \
+            -e "s|__NVMET_TCP__|$(sed -n 's/^NVMET_TCP_RELEASE=//p' tools/radxa-kernel-rk2410/build.sh)|g" \
             -e "s|__KREL__|${KREL}|g" \
             -e "s|__REV__|${RADXA_REV}|g" \
             -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Print the rock5bp kernel build revision: the number of commits in the
-# current git history that changed a build input (Dockerfile, build.sh or
-# homelab.config). The revision becomes the `+isac.<rev>` package version
+# current git history that changed a build input (Dockerfile, build.sh,
+# homelab.config or nvmet-tcp/). The revision becomes the `+isac.<rev>` package version
 # suffix and part of the release tag, so every merged change to the build
 # produces a new release whose packages outrank the previous build of the
 # same Radxa release.
@@ -17,4 +17,4 @@ if [ "$(git -C "$SCRIPT_DIR" rev-parse --is-shallow-repository)" = "true" ]; the
   exit 1
 fi
 
-git -C "$SCRIPT_DIR" rev-list --count HEAD -- Dockerfile build.sh homelab.config
+git -C "$SCRIPT_DIR" rev-list --count HEAD -- Dockerfile build.sh homelab.config nvmet-tcp
