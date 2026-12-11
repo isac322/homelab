@@ -37,6 +37,21 @@ data:
         )
     )
 
+    OLD_HEADERS = "        self._default_headers = dict(default_headers or {})\n"
+    NEW_HEADERS = "\n".join(
+        (
+            "        import os",
+            "        _cf_id = os.getenv(\"CF_ACCESS_CLIENT_ID\", \"\").strip()",
+            "        _cf_secret = os.getenv(\"CF_ACCESS_CLIENT_SECRET\", \"\").strip()",
+            "        self._default_headers = {",
+            "            **({\"CF-Access-Client-Id\": _cf_id} if _cf_id else {}),",
+            "            **({\"CF-Access-Client-Secret\": _cf_secret} if _cf_secret else {}),",
+            "            **(default_headers or {}),",
+            "        }",
+            "",
+        )
+    )
+
     source = Path(sys.argv[1])
     target = Path(sys.argv[2])
     shutil.copyfile(source, target)
@@ -45,6 +60,12 @@ data:
     if count != 1:
         raise RuntimeError(f"expected one native Gemini predicate, found {count}")
     text = text.replace(OLD, NEW, 1)
+    header_count = text.count(OLD_HEADERS)
+    if header_count != 1:
+        raise RuntimeError(
+            f"expected one GeminiNativeClient _default_headers assignment, found {header_count}"
+        )
+    text = text.replace(OLD_HEADERS, NEW_HEADERS, 1)
     target.write_text(text)
     compile(text, str(target), "exec")
-    print("patched native Gemini base URL predicate")
+    print("patched native Gemini base URL predicate and CF Access headers")

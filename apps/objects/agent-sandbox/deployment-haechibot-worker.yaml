@@ -79,6 +79,18 @@ spec:
                 secretKeyRef:
                   name: agent-model-api
                   key: MODEL_BASE_URL
+            - name: CF_ACCESS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: agent-model-api
+                  key: CF_ACCESS_CLIENT_ID
+                  optional: true
+            - name: CF_ACCESS_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: agent-model-api
+                  key: CF_ACCESS_CLIENT_SECRET
+                  optional: true
           startupProbe:
             httpGet:
               path: /healthz

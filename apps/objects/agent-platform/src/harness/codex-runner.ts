@@ -265,6 +265,8 @@ export function buildCodexProcessEnv(params: {
   homeDir: string;
   ghConfigDir?: string;
   modelApiKey?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
   includeBuilderEnv?: boolean;
 }): Record<string, string> {
   const env: Record<string, string> = {
@@ -294,6 +296,14 @@ export function buildCodexProcessEnv(params: {
   const trimmedKey = params.modelApiKey?.trim();
   if (trimmedKey) {
     env.MODEL_API_KEY = trimmedKey;
+  }
+  const trimmedCfClientId = params.cfAccessClientId?.trim();
+  if (trimmedCfClientId) {
+    env.CF_ACCESS_CLIENT_ID = trimmedCfClientId;
+  }
+  const trimmedCfClientSecret = params.cfAccessClientSecret?.trim();
+  if (trimmedCfClientSecret) {
+    env.CF_ACCESS_CLIENT_SECRET = trimmedCfClientSecret;
   }
   return env;
 }
@@ -603,6 +613,8 @@ export interface RunCodexPrReviewOptions {
   etcCodexDir?: string;
   modelBaseUrl?: string;
   modelApiKey?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
   signal?: AbortSignal;
   onProgress?: (eventType: string) => void;
   codexFactory?: CodexFactory;
@@ -631,6 +643,8 @@ export async function runCodexPrReview(
     homeDir,
     ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
     modelApiKey: options.modelApiKey ?? process.env.MODEL_API_KEY,
+    cfAccessClientId: options.cfAccessClientId ?? process.env.CF_ACCESS_CLIENT_ID,
+    cfAccessClientSecret: options.cfAccessClientSecret ?? process.env.CF_ACCESS_CLIENT_SECRET,
   });
 
   try {
@@ -763,6 +777,8 @@ export interface RunBulgasariCodexTaskOptions {
   etcCodexDir?: string;
   modelBaseUrl?: string;
   modelApiKey?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
   signal?: AbortSignal;
   onProgress?: (eventType: string) => void;
   codexFactory?: CodexFactory;
@@ -800,6 +816,8 @@ export async function runBulgasariCodexTask(
     homeDir,
     ghConfigDir: options.ghConfigDir ?? process.env.GH_CONFIG_DIR,
     modelApiKey: options.modelApiKey ?? process.env.MODEL_API_KEY,
+    cfAccessClientId: options.cfAccessClientId ?? process.env.CF_ACCESS_CLIENT_ID,
+    cfAccessClientSecret: options.cfAccessClientSecret ?? process.env.CF_ACCESS_CLIENT_SECRET,
     includeBuilderEnv: true,
   });
 

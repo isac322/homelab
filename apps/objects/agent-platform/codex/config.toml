@@ -21,3 +21,7 @@ remote_compaction = "v2"
 
 [model_providers.model-api.http_headers]
 x-openai-actor-authorization = "1"
+
+[model_providers.model-api.env_http_headers]
+CF-Access-Client-Id = "CF_ACCESS_CLIENT_ID"
+CF-Access-Client-Secret = "CF_ACCESS_CLIENT_SECRET"
