@@ -1,0 +1,179 @@
+name: rock5bp kernel (Radxa rk2410)
+
+# Builds the rock5bp kernel the way Radxa OS does (radxa-pkg/linux-rk2410
+# release tag + its Debian packaging) with tools/radxa-kernel-rk2410/homelab.config
+# merged in, and publishes the .deb files as a GitHub release.
+#
+# - weekly schedule: checks radxa-pkg/linux-rk2410 for its latest release
+# - the release tag combines the Radxa release with the build revision from
+#   tools/radxa-kernel-rk2410/revision.sh, which grows with every commit
+#   touching the build inputs (Dockerfile, build.sh, homelab.config)
+# - if a GitHub release for that tag already exists, the workflow exits
+#   without spending build minutes
+#
+# Manual trigger via workflow_dispatch can force a rebuild of the current
+# Radxa release (force=true input).
+
+on:
+  schedule:
+    # 00:00 UTC every Sunday (≈ 09:00 KST)
+    - cron: '0 0 * * 0'
+
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if a release for the current Radxa version already exists'
+        type: boolean
+        default: false
+
+  push:
+    branches:
+      - master
+    paths:
+      - tools/radxa-kernel-rk2410/**
+      - .github/workflows/radxa-kernel-rk2410.yaml
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check for a new Radxa release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      radxa_version: ${{ steps.check.outputs.radxa_version }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      build_revision: ${{ steps.check.outputs.build_revision }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # revision.sh counts build-input commits, so it needs full history;
+          # blob:none keeps the clone small since only trees are inspected.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Resolve latest Radxa release and compare with existing releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ github.event.inputs.force }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+
+          RADXA_VERSION=$(gh release view --repo radxa-pkg/linux-rk2410 --json tagName --jq .tagName)
+          [[ "$RADXA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] \
+            || { echo "FAIL: unexpected Radxa release tag '$RADXA_VERSION'"; exit 1; }
+          echo "Latest Radxa release: $RADXA_VERSION"
+
+          REV=$(tools/radxa-kernel-rk2410/revision.sh)
+          echo "Build revision: $REV"
+          TAG="radxa-kernel-rk2410-${RADXA_VERSION}-isac.${REV}"
+          {
+            echo "build_revision=$REV"
+            echo "release_tag=$TAG"
+            echo "radxa_version=$RADXA_VERSION"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG"
+
+          if [ "${FORCE:-false}" = "true" ]; then
+            echo "Force rebuild requested via workflow_dispatch"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - skipping build"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG does not exist - will build"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Native arm64 build & publish release
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      BUILD_DIR: ${{ github.workspace }}/build-work
+      RADXA_VERSION: ${{ needs.check.outputs.radxa_version }}
+      RADXA_REV: ${{ needs.check.outputs.build_revision }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build kernel packages
+        # language=Bash
+        run: |
+          set -ex
+          bash tools/radxa-kernel-rk2410/build.sh
+
+      - name: List artifacts
+        # language=Bash
+        run: |
+          set -ex
+          ls -la "$BUILD_DIR/out/"
+
+      - name: Sanity check - homelab.config baked into the kernel config
+        # language=Bash
+        run: |
+          set -euo pipefail
+          KREL="${RADXA_VERSION}+isac.${RADXA_REV}-rk2410"
+          IMAGE_DEB=$(find "$BUILD_DIR/out" -maxdepth 1 -name "linux-image-${KREL}_*_arm64.deb" | head -n1)
+          [ -n "$IMAGE_DEB" ] || { echo "linux-image-${KREL} not built"; exit 1; }
+          tmp=$(mktemp -d)
+          dpkg-deb -x "$IMAGE_DEB" "$tmp"
+          CFG="$tmp/boot/config-$KREL"
+          missing=0
+          while IFS= read -r line; do
+            grep -qxF "$line" "$CFG" || { echo "missing in $CFG: $line"; missing=1; }
+          done < <(grep -E '^CONFIG_[A-Z0-9_]+=' tools/radxa-kernel-rk2410/homelab.config)
+          grep -E '^CONFIG_(NVME|TARGET_CORE|TCM_|ISCSI_TARGET)' "$CFG"
+          rm -rf "$tmp"
+          exit "$missing"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.release_tag }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+          KREL="${RADXA_VERSION}+isac.${RADXA_REV}-rk2410"
+
+          # Only the rock5bp-relevant packages: the kernel image/headers and
+          # the ROCK 5B+ metapackages (Radxa's build emits metapackages for
+          # every rk2410 board).
+          mapfile -t DEBS < <(find "$BUILD_DIR/out" -maxdepth 1 \( \
+              -name "linux-image-${KREL}_*_arm64.deb" -o \
+              -name "linux-headers-${KREL}_*_arm64.deb" -o \
+              -name 'linux-image-rock-5b-plus_*_all.deb' -o \
+              -name 'linux-headers-rock-5b-plus_*_all.deb' \) | sort)
+          (( ${#DEBS[@]} == 4 )) || { printf 'expected 4 packages, got:\n'; printf '%s\n' "${DEBS[@]}"; exit 1; }
+
+          NOTES_FILE=$(mktemp)
+          cat > "$NOTES_FILE" <<'BODY_EOF'
+          rock5bp kernel built from Radxa's [`radxa-pkg/linux-rk2410` __RADXA__](https://github.com/radxa-pkg/linux-rk2410/releases/tag/__RADXA__)
+          with [`homelab.config`](https://github.com/__REPO__/blob/master/tools/radxa-kernel-rk2410/homelab.config) merged in.
+          Kernel release `__KREL__`; package version `+isac.__REV__` outranks the
+          official build of the same Radxa release.
+
+          See [tools/radxa-kernel-rk2410/README.md](https://github.com/__REPO__/blob/master/tools/radxa-kernel-rk2410/README.md)
+          for the install procedure.
+          BODY_EOF
+          sed -i \
+            -e "s|__RADXA__|${RADXA_VERSION}|g" \
+            -e "s|__KREL__|${KREL}|g" \
+            -e "s|__REV__|${RADXA_REV}|g" \
+            -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+            "$NOTES_FILE"
+
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "rock5bp kernel ${RADXA_VERSION}+isac.${RADXA_REV}" \
+            --notes-file "$NOTES_FILE" \
+            "${DEBS[@]}"
