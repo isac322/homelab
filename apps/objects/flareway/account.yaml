@@ -46,6 +46,8 @@ spec:
       backends:
         namespaces: Same
         kinds: [Service]
+      unprotectedHostnames:
+        - argocd-webhook.bhyoo.com
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: agent-control
@@ -61,3 +63,5 @@ spec:
       backends:
         namespaces: Same
         kinds: [Service]
+      unprotectedHostnames:
+        - agent-webhook.bhyoo.com
