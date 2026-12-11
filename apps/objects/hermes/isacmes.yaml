@@ -451,6 +451,9 @@ spec:
         base_url: ${OPENAI_BASE_URL}
         provider: openai-api
         api_mode: codex_responses
+        default_headers:
+          CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}
+          CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}
       delegation:
         model: gpt-6.2-sol
         provider: openai-api
@@ -673,6 +676,18 @@ spec:
         secretKeyRef:
           name: isacmes-credentials
           key: baseUrl
+    - name: CF_ACCESS_CLIENT_ID
+      valueFrom:
+        secretKeyRef:
+          name: isacmes-credentials
+          key: cfAccessClientId
+          optional: true
+    - name: CF_ACCESS_CLIENT_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: isacmes-credentials
+          key: cfAccessClientSecret
+          optional: true
     - name: GEMINI_API_KEY
       valueFrom:
         secretKeyRef:

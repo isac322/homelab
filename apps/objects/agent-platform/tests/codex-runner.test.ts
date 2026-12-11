@@ -40,6 +40,10 @@ const sampleModelApiConfig = [
   '[model_providers.model-api.http_headers]',
   'x-openai-actor-authorization = "1"',
   '',
+  '[model_providers.model-api.env_http_headers]',
+  'CF-Access-Client-Id = "CF_ACCESS_CLIENT_ID"',
+  'CF-Access-Client-Secret = "CF_ACCESS_CLIENT_SECRET"',
+  '',
 ].join('\n');
 
 describe('codex-runner isolation, env filtering, structured memory, and streamed execution', () => {
@@ -80,6 +84,7 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       const catalogIdx = fastConfigToml.indexOf(`model_catalog_url = "${modelBaseUrl}/models"`);
       const capabilitiesIdx = fastConfigToml.indexOf('[model_providers.model-api.capabilities]');
       const headersIdx = fastConfigToml.indexOf('[model_providers.model-api.http_headers]');
+      const envHeadersIdx = fastConfigToml.indexOf('[model_providers.model-api.env_http_headers]');
 
       expect(realtimeIdx).toBeGreaterThanOrEqual(0);
       expect(realtimeIdx).toBeLessThan(featuresIdx);
@@ -88,6 +93,9 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       expect(baseUrlIdx).toBeLessThan(capabilitiesIdx);
       expect(catalogIdx).toBeLessThan(capabilitiesIdx);
       expect(capabilitiesIdx).toBeLessThan(headersIdx);
+      expect(headersIdx).toBeLessThan(envHeadersIdx);
+      expect(fastConfigToml).toContain('CF-Access-Client-Id = "CF_ACCESS_CLIENT_ID"');
+      expect(fastConfigToml).toContain('CF-Access-Client-Secret = "CF_ACCESS_CLIENT_SECRET"');
       expect(fastConfigToml).toContain(`[projects.${JSON.stringify(repoRoot)}]`);
       expect(fastConfigToml).toContain('trust_level = "untrusted"');
       expect(fastConfigToml).not.toContain('[mcp_servers.codegraph]');
@@ -118,10 +126,14 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
     const oldAws = process.env.AWS_SECRET_ACCESS_KEY;
     const oldGh = process.env.GITHUB_TOKEN;
     const oldModelApi = process.env.MODEL_API_KEY;
+    const oldCfId = process.env.CF_ACCESS_CLIENT_ID;
+    const oldCfSecret = process.env.CF_ACCESS_CLIENT_SECRET;
     process.env.OPENAI_API_KEY = 'sk-secret-do-not-leak';
     process.env.AWS_SECRET_ACCESS_KEY = 'aws-secret-do-not-leak';
     process.env.GITHUB_TOKEN = 'ghp-secret-do-not-leak';
     process.env.MODEL_API_KEY = 'parent-model-key-should-not-auto-leak';
+    process.env.CF_ACCESS_CLIENT_ID = 'parent-cf-id-should-not-auto-leak';
+    process.env.CF_ACCESS_CLIENT_SECRET = 'parent-cf-secret-should-not-auto-leak';
 
     try {
       const envWithoutKey = buildCodexProcessEnv({
@@ -134,6 +146,8 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       expect(envWithoutKey.HOME).toBe('/workspace/home');
       expect(envWithoutKey.GH_CONFIG_DIR).toBe('/run/agent-platform/github');
       expect(envWithoutKey.MODEL_API_KEY).toBeUndefined();
+      expect(envWithoutKey.CF_ACCESS_CLIENT_ID).toBeUndefined();
+      expect(envWithoutKey.CF_ACCESS_CLIENT_SECRET).toBeUndefined();
       expect(envWithoutKey.OPENAI_API_KEY).toBeUndefined();
       expect(envWithoutKey.AWS_SECRET_ACCESS_KEY).toBeUndefined();
       expect(envWithoutKey.GITHUB_TOKEN).toBeUndefined();
@@ -144,12 +158,25 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
         homeDir: '/workspace/home',
         ghConfigDir: '/run/agent-platform/github',
         modelApiKey: 'explicit-model-api-key',
+        cfAccessClientId: '  5f42.access  ',
+        cfAccessClientSecret: 'explicit-cf-secret',
       });
 
       expect(envWithKey.MODEL_API_KEY).toBe('explicit-model-api-key');
+      expect(envWithKey.CF_ACCESS_CLIENT_ID).toBe('5f42.access');
+      expect(envWithKey.CF_ACCESS_CLIENT_SECRET).toBe('explicit-cf-secret');
       expect(envWithKey.OPENAI_API_KEY).toBeUndefined();
       expect(envWithKey.AWS_SECRET_ACCESS_KEY).toBeUndefined();
       expect(envWithKey.GITHUB_TOKEN).toBeUndefined();
+
+      const envWithBlankCf = buildCodexProcessEnv({
+        codexHome: '/workspace/run-1/codex-home',
+        homeDir: '/workspace/home',
+        cfAccessClientId: '   ',
+        cfAccessClientSecret: '',
+      });
+      expect(envWithBlankCf.CF_ACCESS_CLIENT_ID).toBeUndefined();
+      expect(envWithBlankCf.CF_ACCESS_CLIENT_SECRET).toBeUndefined();
     } finally {
       if (oldOpenAi === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = oldOpenAi;
@@ -159,6 +186,10 @@ describe('codex-runner isolation, env filtering, structured memory, and streamed
       else process.env.GITHUB_TOKEN = oldGh;
       if (oldModelApi === undefined) delete process.env.MODEL_API_KEY;
       else process.env.MODEL_API_KEY = oldModelApi;
+      if (oldCfId === undefined) delete process.env.CF_ACCESS_CLIENT_ID;
+      else process.env.CF_ACCESS_CLIENT_ID = oldCfId;
+      if (oldCfSecret === undefined) delete process.env.CF_ACCESS_CLIENT_SECRET;
+      else process.env.CF_ACCESS_CLIENT_SECRET = oldCfSecret;
     }
   });
 
