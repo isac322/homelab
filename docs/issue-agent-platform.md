@@ -9,7 +9,7 @@
 | 네임스페이스 | Pod Security | 워크로드 | 배치 / 저장소 | 역할 |
 | :--- | :--- | :--- | :--- | :--- |
 | `agent-control` | `restricted` | `agent-webhook`, `temporal`, `temporal-ui`, `cnpg-temporal`, `control-worker` | `control-worker`·`temporal` `NotIn [rock5bp]`, `cnpg-temporal` `nodeSelector: rock5bp` (`20Gi+20Gi` PVC), `tmp 4Gi` | Flareway 인테이크(`/webhooks/github`, `/webhooks/github/bulgasaribot`), Temporal 상태/스케줄, GitHub API 쓰기·push, VersityGW Presigned URL 중개 |
-| `agent-sandbox` | `restricted` | `haechibot-worker` (`haechi-sandbox`) | `macmini`와 `rock5bp`만 허용, 배치 시 `macmini` 우선, PVC 없음 (`emptyDir`), 임시 저장 공간 합계 3GiB | PR head 기준 읽기 전용 코드 리뷰 (`Codex` SDK + `CodeGraph` MCP) |
+| `agent-sandbox` | `restricted` | `haechibot-worker` (`haechi-sandbox`) | `macmini`와 `rock5bp`만 허용, 배치 시 `macmini` 우선, 임시 저장 공간 합계 3GiB, Git 캐시 전용 `ssd-ha` PVC 8GiB | PR head 기준 읽기 전용 코드 리뷰 (`Codex` SDK + `CodeGraph` MCP) |
 | `agent-builder` | `privileged` (`audit/warn: restricted`) | `bulgasaribot-worker` (`bulgasari-builder`) + `dockerd` sidecar | `nodeSelector: rock5bp`, `bulgasaribot-worktrees` `80Gi`, `bulgasaribot-docker` `60Gi`, `tmp 16Gi` | 이슈 triage/implement/followup/pr_repair (`Codex` SDK, `CodeGraph` MCP, `sccache`, `Go`/`rustup`, Docker + `/dev/dri`) |
 
 ## 실행 흐름과 아티팩트 전달
@@ -26,6 +26,8 @@
    - 취약점 이슈는 공개 댓글·라벨 없이 비공개 GHSA draft를 생성하고 `securityAdvisoryLocked` 영구 락으로 보호한다.
    - `pr_repair`는 3중 루프 브레이커(`base`/`checks`/`review` streak 3, 지수 backoff `1h/4h/16h`, 24시간 상한 10회)를 적용하며, `haechibot`의 `REQUEST_CHANGES`에 `no_change`로 반박한 경우 `pr-review:<repo>#<n>`에 재리뷰 시그널을 보낸다.
 4. **네트워크·컨테이너 격리 및 정리**:
+   - `haechibot-worker`는 `/review-cache`에 저장소별 Git 객체 팩만 보관한다. 리뷰마다 로컬 `emptyDir`에서 `git index-pack --strict`로 검증하고 원격 변경분을 받는다. 팩이 손상되면 GitHub에서 다시 받는다. 팩당 512MiB, 전체 6GiB 한도로 사용한 지 가장 오래된 팩부터 정리한다.
+   - `haechibot-review-cache`는 한 번에 한 노드에 연결된다. 노드 이동 시 볼륨을 다시 연결해야 하므로 스토리지 장애가 발생하면 워커 시작이 지연될 수 있다. 캐시 없이 운영하려면 Deployment에서 캐시 환경변수와 마운트, 볼륨 참조를 함께 제거한다.
    - `agent-builder` Cilium NetworkPolicy는 RFC1918 `:443` Egress를 차단하고, Temporal (`13`개 허용 RPC만 L7 허용)과 VersityGW (`PUT /<bucket>/staging/.*$`만 L7 허용)로 통신을 제한한다. `bulgasaribot-worker`에는 쓰기 토큰과 S3 키가 마운트되지 않는다.
    - `dockerd`는 Docker authz 정책(`/opt/issue-agent/bin/issue-agent-authz`), `issue-agent-chown-sweep`(루트 소유 `/run/issue-agent-janitor/status` `0644` 및 `ro` 마운트 분리), `/dev/dri/{card0,renderD128}` curated 마운트, `dockerd-janitor`(idle & 사용률 >=70% 시 20분 lease prune)로 동작한다.
    - Temporal Schedule(`bulgasari-maintenance-periodic`)은 30분 주기로 `bulgasariMaintenanceWorkflow`(S3 스테이징 객체 만료 스윕, 14일 초과 캐시 정리, `dockerd-janitor` prune 요청)를 실행한다. PR 상태 재조정·유휴 스윕은 각 `issueLifecycleWorkflow` 내부에서 수행하며(`checksPending` 시 5분, idle 시 6시간 `OPEN_PR_IDLE_SWEEP_MS`), `issues.closed` 웹훅 시 워크트리와 이슈별 `$CODEX_HOME`을 즉시 삭제한다.

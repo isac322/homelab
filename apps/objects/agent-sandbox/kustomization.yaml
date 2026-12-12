@@ -6,5 +6,6 @@ resources:
   - secret-store.yaml
   - external-secret-mirror.yaml
   - external-secret-model-api.yaml
+  - review-cache.yaml
   - deployment-haechibot-worker.yaml
   - network-policy.yaml
