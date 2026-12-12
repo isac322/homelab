@@ -49,7 +49,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: haechibot-worker
-          image: ghcr.io/isac322/agent-platform:sha-df2f56d786b6@sha256:bf21f9bcc02bc7a01f17064a9d78ca5212b2fa3d591d64b037fe63ac58dad1a7
+          image: ghcr.io/isac322/agent-platform:sha-394b3ee7b057@sha256:35a5bf6fa66aacf42a96bd6536c3c5fbcc3743fb263702973a3eb52c4ba01a47
           ports:
             - name: health
               containerPort: 8083
@@ -68,6 +68,8 @@ spec:
               value: "2"
             - name: AGENT_WORKSPACE_DIR
               value: /workspace
+            - name: REVIEW_GIT_CACHE_DIR
+              value: /review-cache
             - name: HOME
               value: /workspace/home
             - name: GITHUB_TOKEN_FILE
@@ -139,12 +141,17 @@ spec:
           volumeMounts:
             - name: workspace
               mountPath: /workspace
+            - name: review-cache
+              mountPath: /review-cache
             - name: tmp
               mountPath: /tmp
             - name: github-read
               mountPath: /run/agent-platform/github
               readOnly: true
       volumes:
+        - name: review-cache
+          persistentVolumeClaim:
+            claimName: haechibot-review-cache
         - name: workspace
           emptyDir:
             sizeLimit: 3Gi
