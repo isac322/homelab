@@ -51,6 +51,7 @@
             ./nix/modules/linux/wireguard.nix
             ./nix/modules/linux/k3s-host.nix
             ./nix/modules/linux/nvme-tcp-dkms.nix
+            ./nix/modules/linux/kernel-btf.nix
             ./nix/modules/linux/irq-affinity.nix
             ./nix/modules/linux/zfs-scrub.nix
           ]
