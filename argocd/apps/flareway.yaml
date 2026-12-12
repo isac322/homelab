@@ -15,7 +15,7 @@ spec:
       ref: homelab
     - repoURL: oci://ghcr.io/isac322/charts/flareway
       path: .
-      targetRevision: sha256:f7142de7dc62994ab49f42315b62b25033167642d21c70e6e632b3e9707674fb # renovate: chart=ghcr.io/isac322/charts/flareway version=0.8.0-rc.2
+      targetRevision: sha256:fd4faf298e7e640917f123c0bf9540ff734c0184acac83243769d3db973f74e9 # renovate: chart=ghcr.io/isac322/charts/flareway version=0.8.0
       helm:
         releaseName: flareway
         valueFiles:
