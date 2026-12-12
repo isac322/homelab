@@ -9,7 +9,7 @@
 | 네임스페이스 | Pod Security | 워크로드 | 배치 / 저장소 | 역할 |
 | :--- | :--- | :--- | :--- | :--- |
 | `agent-control` | `restricted` | `agent-webhook`, `temporal`, `temporal-ui`, `cnpg-temporal`, `control-worker` | `control-worker`·`temporal` `NotIn [rock5bp]`, `cnpg-temporal` `nodeSelector: rock5bp` (`20Gi+20Gi` PVC), `tmp 4Gi` | Flareway 인테이크(`/webhooks/github`, `/webhooks/github/bulgasaribot`), Temporal 상태/스케줄, GitHub API 쓰기·push, VersityGW Presigned URL 중개 |
-| `agent-sandbox` | `restricted` | `haechibot-worker` (`haechi-sandbox`) | `nodeSelector: macmini`, PVC 없음 (`emptyDir`) | PR head 기준 읽기 전용 코드 리뷰 (`Codex` SDK + `CodeGraph` MCP) |
+| `agent-sandbox` | `restricted` | `haechibot-worker` (`haechi-sandbox`) | `macmini`와 `rock5bp`만 허용, `macmini` 우선, PVC 없음 (`emptyDir`) | PR head 기준 읽기 전용 코드 리뷰 (`Codex` SDK + `CodeGraph` MCP) |
 | `agent-builder` | `privileged` (`audit/warn: restricted`) | `bulgasaribot-worker` (`bulgasari-builder`) + `dockerd` sidecar | `nodeSelector: rock5bp`, `bulgasaribot-worktrees` `80Gi`, `bulgasaribot-docker` `60Gi`, `tmp 16Gi` | 이슈 triage/implement/followup/pr_repair (`Codex` SDK, `CodeGraph` MCP, `sccache`, `Go`/`rustup`, Docker + `/dev/dri`) |
 
 ## 실행 흐름과 아티팩트 전달
