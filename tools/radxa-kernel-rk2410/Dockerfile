@@ -18,7 +18,8 @@ RUN set -eux; \
     apt-get update; \
     # rsync: kbuild headers_install (bindeb-pkg); Radxa's devcontainer base
     # image ships it, debian:bookworm does not.
+    # dwarves: pahole, which generates the kernel and module BTF.
     apt-get install -y --no-install-recommends \
-      build-essential devscripts equivs fakeroot git ca-certificates rsync
+      build-essential devscripts equivs fakeroot git ca-certificates rsync dwarves
 
 WORKDIR /work

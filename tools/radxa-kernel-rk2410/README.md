@@ -1,11 +1,14 @@
 # rock5bp kernel (Radxa rk2410 + homelab config)
 
 rock5bp (ROCK 5B+) runs Radxa's vendor kernel, which does not build the
-NVMe over Fabrics target or the LIO target modules rock5bp needs. This build
-produces the same packages Radxa OS ships, with two changes:
+NVMe over Fabrics target or the LIO target modules rock5bp needs, nor the
+kernel/module BTF and socket destruction (`INET_DIAG_DESTROY`) Cilium uses.
+This build produces the same packages Radxa OS ships, with two changes:
 
 * [`homelab.config`](homelab.config) is merged after Radxa's config
-  fragments.
+  fragments. Its BTF options build the kernel with DWARF so pahole (from
+  `dwarves` in the builder) can generate BTF; the CI sanity check requires
+  the packaged `nvmet-tcp.ko` to carry a `.BTF` section.
 * The NVMe/TCP target transport `drivers/nvme/target/tcp.c` is replaced by
   the Linux stable release pinned in `build.sh` (`NVMET_TCP_RELEASE`,
   verified against kernel.org's tarball sha256) plus the local backports in

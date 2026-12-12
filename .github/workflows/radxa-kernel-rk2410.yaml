@@ -136,6 +136,15 @@ jobs:
           NVMET_TCP=$(find "$tmp/lib/modules/$KREL" -name 'nvmet-tcp.ko*')
           [ -n "$NVMET_TCP" ] || { echo "nvmet-tcp module not packaged"; missing=1; }
           echo "nvmet-tcp: ${NVMET_TCP#"$tmp"}"
+          # Module BTF (and thus pahole) made it into the packaged modules.
+          if [ -n "$NVMET_TCP" ]; then
+            ko="$tmp/nvmet-tcp.ko"
+            case "$NVMET_TCP" in *.xz) xz -dc "$NVMET_TCP" > "$ko" ;; *) cp "$NVMET_TCP" "$ko" ;; esac
+            readelf -SW "$ko" > "$tmp/sections"
+            grep -q ' \.BTF ' "$tmp/sections" || { echo "nvmet-tcp has no .BTF section"; missing=1; }
+            if grep -q ' \.debug_info ' "$tmp/sections"; then echo "note: packaged modules carry DWARF"; fi
+            ls -l "$IMAGE_DEB"
+          fi
           rm -rf "$tmp"
           exit "$missing"
 
