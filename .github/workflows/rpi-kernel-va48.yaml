@@ -143,6 +143,12 @@ jobs:
           grep -q '^CONFIG_ARM64_VA_BITS=48$' "$CFG"
           grep -q '^CONFIG_PGTABLE_LEVELS=4$' "$CFG"
           grep -q '^CONFIG_ARM64_4K_PAGES=y$' "$CFG"
+          grep -E '^CONFIG_(DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|INET_UDP_DIAG|INET_DIAG_DESTROY)=' "$CFG"
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y$' "$CFG"
+          grep -q '^CONFIG_DEBUG_INFO_BTF_MODULES=y$' "$CFG"
+          grep -q '^CONFIG_INET_UDP_DIAG=[ym]$' "$CFG"
+          grep -q '^CONFIG_INET_DIAG_DESTROY=y$' "$CFG"
+          ls -l "$IMAGE_DEB"
           rm -rf "$tmp"
 
       - name: Publish GitHub release

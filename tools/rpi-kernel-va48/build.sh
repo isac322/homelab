@@ -20,7 +20,10 @@
 #   The official RPi kernel (linux-image-rpi-v8) is built with
 #   CONFIG_ARM64_VA_BITS=39, which causes Envoy's bundled tcmalloc
 #   (hardcoded 48-bit VA assumption on aarch64) to abort during init.
-#   This rebuild changes only that one Kconfig knob to VA_BITS=48.
+#   This rebuild switches that Kconfig knob to VA_BITS=48. It also enables
+#   what Cilium uses but the stock config leaves out: kernel/module BTF (for
+#   its CO-RE helper checks) and INET_UDP_DIAG + INET_DIAG_DESTROY (so socket
+#   LB can close sockets still connected to deleted service backends).
 #
 # Usage:
 #   bash tools/rpi-kernel-va48/build.sh
@@ -96,6 +99,18 @@ else
   echo "   WARNING: VA_BITS_39 line not found - upstream may have changed. inspecting:"
   head -5 debian/config/arm64/rpi/config.v8
 fi
+# Later lines in the flavour fragment win over the base config.
+cat >> debian/config/arm64/rpi/config.v8 <<'KCONFIG'
+
+## homelab: Cilium
+# CONFIG_DEBUG_INFO_NONE is not set
+CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_DEBUG_INFO_BTF_MODULES=y
+CONFIG_INET_UDP_DIAG=m
+CONFIG_INET_DIAG_DESTROY=y
+KCONFIG
+echo "   appended Cilium BTF + socket-diag options"
 
 echo "[6/7] defines.toml: v8 flavour만 남기고 v8-rt/2712 제거 + changelog 패치..."
 python3 <<PY
@@ -121,6 +136,8 @@ body = (
     "  * Local build: enable CONFIG_ARM64_VA_BITS_48 on arm64 v8 flavour\n"
     "    to fix Google TCMalloc startup crash on Pi 4 (Envoy / cilium-envoy).\n"
     "    PGTABLE_LEVELS=4 implied. 4K page size preserved.\n"
+    "  * Enable DEBUG_INFO_BTF(_MODULES), INET_UDP_DIAG and INET_DIAG_DESTROY\n"
+    "    for Cilium.\n"
     "    Other flavours (v8-rt, 2712, v6, v7) NOT built here.\n"
     "  * Based on raspberrypi/linux $LATEST_VER (source verified by sha256).\n"
     "\n"

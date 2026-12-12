@@ -6,16 +6,25 @@ specifically Envoy / `cilium-envoy`, whose bundled `tcmalloc` hardcodes
 `kAddressBits = 48` and aborts during init on the stock RPi kernel
 (`CONFIG_ARM64_VA_BITS=39`, 512 GB user VA).
 
-The build changes **only one Kconfig knob** in the upstream RPi source
+The build changes these Kconfig options in the upstream RPi source
 (`bcm2711` defconfig, `arm64/rpi/config.v8`):
 
 ```diff
 -CONFIG_ARM64_VA_BITS_39=y
 +CONFIG_ARM64_VA_BITS_48=y
++# Cilium: kernel/module BTF and socket destruction for socket LB
++# CONFIG_DEBUG_INFO_NONE is not set
++CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y
++CONFIG_DEBUG_INFO_BTF=y
++CONFIG_DEBUG_INFO_BTF_MODULES=y
++CONFIG_INET_UDP_DIAG=m
++CONFIG_INET_DIAG_DESTROY=y
 ```
 
-Everything else (page size, page table levels, RPi downstream patches,
-device trees, overlays) is the unmodified upstream RPi v8 build.
+Everything else (page size, RPi downstream patches, device trees, overlays)
+is the unmodified upstream RPi v8 build. VA_BITS=48 implies
+`CONFIG_PGTABLE_LEVELS=4`. The debug info only feeds BTF generation; the
+`-dbg` packages it produces are not published.
 
 ## Automation
 
@@ -134,16 +143,17 @@ sudo dpkg -i \
 # its next daily run instead.
 sudo apt-mark hold linux-image-rpi-v8 linux-base-rpi-v8 linux-headers-rpi-v8
 
-# Verify VA_BITS=48 baked in + firmware copy matches /boot/vmlinuz-*.
+# Verify VA_BITS=48 and BTF baked in + firmware copy matches /boot/vmlinuz-*.
 KVER=$(ls -1 /boot/config-*+rpt-rpi-v8 | sed 's,/boot/config-,,' | tail -1)
 grep '^CONFIG_ARM64_VA_BITS=' "/boot/config-$KVER"   # → 48
+grep '^CONFIG_DEBUG_INFO_BTF=' "/boot/config-$KVER"  # → y
 md5sum /boot/firmware/kernel8.img "/boot/vmlinuz-$KVER"
 
 sudo reboot
 ```
 
-After reboot `uname -r` is unchanged (`+rpt-rpi-v8`); only
-`CONFIG_ARM64_VA_BITS=48` differs from the stock build.
+After reboot `uname -r` is unchanged (`+rpt-rpi-v8`); only the options
+above differ from the stock build, and `/sys/kernel/btf/vmlinux` exists.
 
 ## Recovery from a boot failure
 
