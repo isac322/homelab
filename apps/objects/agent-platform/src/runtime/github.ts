@@ -16,7 +16,8 @@ import {
   type OpenBlockingThreadRef,
 } from '../context-pack/r2-policy.js';
 import { isDocOrLockfilePath } from '../context-pack/review-tier.js';
-import { runHardenedGit } from '../gateway/git-exec.js';
+import { runHardenedGit, withRepoLock } from '../gateway/git-exec.js';
+import { restoreReviewPack, reviewCache, saveReviewPack } from './review-cache.js';
 import {
   GITHUB_API_BASE,
   executeGraphql,
@@ -1040,10 +1041,12 @@ async function isAncestorCommit(
 async function computePatchId(
   gitDir: string,
   sha: string,
+  token: string,
   signal?: AbortSignal,
 ): Promise<string | null> {
   const showRes = await runHardenedGit({
     args: ['--git-dir', gitDir, 'show', '--format=', sha],
+    token,
     signal,
   });
   if (showRes.code !== 0 || !showRes.stdout.trim()) return null;
@@ -1135,6 +1138,7 @@ async function computeDiffStats(
   gitDir: string,
   fromRef: string,
   toRef: string,
+  token: string,
   signal?: AbortSignal,
 ): Promise<{
   changedFiles: string[];
@@ -1144,6 +1148,7 @@ async function computeDiffStats(
 }> {
   const namesRes = await runHardenedGit({
     args: ['--git-dir', gitDir, 'diff', '--name-only', `${fromRef}..${toRef}`],
+    token,
     signal,
   });
   const changedFiles = (namesRes.code === 0 ? namesRes.stdout : '')
@@ -1153,6 +1158,7 @@ async function computeDiffStats(
 
   const numstatRes = await runHardenedGit({
     args: ['--git-dir', gitDir, 'diff', '--numstat', `${fromRef}..${toRef}`],
+    token,
     signal,
   });
   let additions = 0;
@@ -1181,6 +1187,7 @@ async function computeDiffStats(
         '--',
         ...codeFiles.slice(0, 100),
       ],
+      token,
       signal,
     }).catch(() => ({ code: 1, stdout: '', stderr: '' }));
     if (rawDiffRes.code === 0) {
@@ -1214,6 +1221,9 @@ async function fetchPrCommitsIntoGitDir(options: {
     signal: options.signal,
   });
 
+  // Preflight has a four-minute activity deadline. A full checkout has
+  // fifteen minutes, including the first fetch before a cache exists.
+  const fetchTimeout = options.blobless ? 180_000 : 600_000;
   const filterArgs = options.blobless ? ['--filter=blob:none'] : [];
   const refspecs: string[] = [];
   if (options.baseRef) {
@@ -1227,7 +1237,7 @@ async function fetchPrCommitsIntoGitDir(options: {
     const res = await runHardenedGit({
       args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', ...refspecs],
       token: options.token,
-      timeoutMs: 180_000,
+      timeoutMs: fetchTimeout,
       signal: options.signal,
     });
     if (res.code !== 0) {
@@ -1236,7 +1246,7 @@ async function fetchPrCommitsIntoGitDir(options: {
         const fallback = await runHardenedGit({
           args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', ...shas],
           token: options.token,
-          timeoutMs: 180_000,
+          timeoutMs: fetchTimeout,
           signal: options.signal,
         });
         if (fallback.code !== 0) {
@@ -1252,7 +1262,7 @@ async function fetchPrCommitsIntoGitDir(options: {
       const res = await runHardenedGit({
         args: ['--git-dir', options.gitDir, 'fetch', '-q', '--no-tags', ...filterArgs, 'origin', ...shas],
         token: options.token,
-        timeoutMs: 180_000,
+        timeoutMs: fetchTimeout,
         signal: options.signal,
       });
       if (res.code !== 0) {
@@ -1291,7 +1301,7 @@ async function fetchPrCommitsIntoGitDir(options: {
 
 /**
  * Inspects PR merge-base, patch-ids, diff metrics, and incremental ranges inside an isolated
- * ephemeral bare directory deleted immediately in `finally` (zero persistent shared mirrors).
+ * ephemeral bare directory. Only verified Git object packs can be reused.
  */
 export async function ensureRepoMirrorAndInspect(options: {
   repo: string;
@@ -1317,6 +1327,8 @@ export async function ensureRepoMirrorAndInspect(options: {
       throw new Error(`git init --bare failed: ${initRes.stderr}`);
     }
 
+    const cache = reviewCache(options.repo, options.baseSha, options.headSha);
+    if (cache) await restoreReviewPack(cache, gitDir, options.signal);
     await fetchPrCommitsIntoGitDir({
       gitDir,
       repo: options.repo,
@@ -1363,12 +1375,13 @@ export async function ensureRepoMirrorAndInspect(options: {
       if (commits.length <= MAX_PATCH_ID_COMMITS) {
         let allResolved = true;
         for (const sha of commits) {
-          const pid = await computePatchId(gitDir, sha, options.signal);
+          const pid = await computePatchId(gitDir, sha, options.token, options.signal);
           if (pid) {
             patchIds.push(pid);
           } else {
             const diffStatRes = await runHardenedGit({
               args: ['--git-dir', gitDir, 'show', '--format=', sha],
+              token: options.token,
               signal: options.signal,
             });
             if (diffStatRes.stdout.trim()) {
@@ -1382,7 +1395,7 @@ export async function ensureRepoMirrorAndInspect(options: {
       patchIdsComplete = false;
     }
 
-    const fullStats = await computeDiffStats(gitDir, mergeBase, options.headSha, options.signal);
+    const fullStats = await computeDiffStats(gitDir, mergeBase, options.headSha, options.token, options.signal);
 
     let incrementalChangedFiles = fullStats.changedFiles;
     let incrementalAdditions = fullStats.additions;
@@ -1412,6 +1425,7 @@ export async function ensureRepoMirrorAndInspect(options: {
             gitDir,
             options.lastReviewedSha,
             options.headSha,
+            options.token,
             options.signal,
           );
           try {
@@ -1423,6 +1437,7 @@ export async function ensureRepoMirrorAndInspect(options: {
                 '--unified=0',
                 `${options.lastReviewedSha}..${options.headSha}`,
               ],
+              token: options.token,
               signal: options.signal,
             });
             if (parsedAllDiff.code !== 0) {
@@ -1540,17 +1555,17 @@ export async function acquirePrWorktreeSlot(options: {
       throw new Error('GitHub read token is required to fetch ephemeral PR checkout');
     }
 
-    await fetchPrCommitsIntoGitDir({
-      gitDir: path.join(repoRoot, '.git'),
-      repo: options.repo,
-      token: options.token,
-      prNumber: options.prNumber,
-      baseRef: options.baseRef,
-      baseSha: options.baseSha,
-      headSha: options.headSha,
-      blobless: false,
-      signal: options.signal,
-    });
+    const gitDir = path.join(repoRoot, '.git');
+    const cache = reviewCache(options.repo, options.baseSha, options.headSha);
+    const token = options.token;
+    const prepare = async () => {
+      const restored = cache && await restoreReviewPack(cache, gitDir, options.signal);
+      // Review tools must be able to read arbitrary history offline.
+      await fetchPrCommitsIntoGitDir({ ...options, gitDir, token, blobless: false });
+      if (cache && restored !== cache.file) await saveReviewPack(cache, gitDir, options.signal);
+    };
+    if (cache) await withRepoLock(`review:${cache.key}`, prepare);
+    else await prepare();
 
     const checkoutRes = await runHardenedGit({
       args: ['-C', repoRoot, 'checkout', '-q', '--force', '--detach', options.headSha],

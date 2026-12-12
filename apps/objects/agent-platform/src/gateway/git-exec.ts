@@ -42,6 +42,7 @@ export interface HardenedGitOptions {
   token?: string;
   extraEnv?: Record<string, string>;
   stdinText?: string;
+  stdinFd?: number;
   timeoutMs?: number;
   allowFileProtocol?: boolean;
   signal?: AbortSignal;
@@ -110,7 +111,7 @@ export async function runHardenedGit(params: HardenedGitOptions): Promise<Harden
     const child = spawn('git', args, {
       cwd: params.cwd,
       env,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: [params.stdinFd ?? 'pipe', 'pipe', 'pipe'],
     });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -156,8 +157,8 @@ export async function runHardenedGit(params: HardenedGitOptions): Promise<Harden
       }
     }, timeoutMs);
 
-    child.stdout.on('data', (c) => outChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-    child.stderr.on('data', (c) => errChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+    child.stdout!.on('data', (c) => outChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+    child.stderr!.on('data', (c) => errChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
     child.on('error', (err) => {
       if (!settled) {
         settled = true;
@@ -178,10 +179,7 @@ export async function runHardenedGit(params: HardenedGitOptions): Promise<Harden
         });
       }
     });
-    if (params.stdinText !== undefined) {
-      child.stdin.write(params.stdinText);
-    }
-    child.stdin.end();
+    child.stdin?.end(params.stdinText);
   });
 }
 
