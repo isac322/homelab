@@ -19,6 +19,7 @@ import {
   readTokenFromFile,
 } from './github.js';
 import { connectTemporalNativeWithRetry } from './temporal-client.js';
+import { discardInterruptedPacks } from './review-cache.js';
 
 export function createSandboxHaechiActivities(options: {
   profilesDir: string;
@@ -271,6 +272,7 @@ export async function startHaechiWorkerFromEnv(): Promise<void> {
   const workspaceBaseDir = process.env.AGENT_WORKSPACE_DIR ?? '/workspace';
   const healthPort = Number.parseInt(process.env.HEALTH_PORT ?? '8083', 10);
 
+  await discardInterruptedPacks();
   const connection = await connectTemporalNativeWithRetry({
     address: temporalAddress,
     role: 'haechi-worker',
