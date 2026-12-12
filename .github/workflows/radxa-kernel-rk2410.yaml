@@ -142,7 +142,7 @@ jobs:
             case "$NVMET_TCP" in *.xz) xz -dc "$NVMET_TCP" > "$ko" ;; *) cp "$NVMET_TCP" "$ko" ;; esac
             readelf -SW "$ko" > "$tmp/sections"
             grep -q ' \.BTF ' "$tmp/sections" || { echo "nvmet-tcp has no .BTF section"; missing=1; }
-            if grep -q ' \.debug_info ' "$tmp/sections"; then echo "note: packaged modules carry DWARF"; fi
+            if grep -q ' \.debug_info ' "$tmp/sections"; then echo "nvmet-tcp still carries DWARF (modules not stripped)"; missing=1; fi
             ls -l "$IMAGE_DEB"
           fi
           rm -rf "$tmp"

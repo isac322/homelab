@@ -80,6 +80,10 @@ echo "[4/5] homelab config fragment..."
 cp "$SCRIPT_DIR/homelab.config" "$SRC_DIR/linux-rk2410/src/arch/arm64/configs/homelab.config"
 # Radxa's Makefile.local sets KERNEL_DEFCONFIG; merge our fragment last.
 printf '\nKERNEL_DEFCONFIG += homelab.config\n' >> "$SRC_DIR/linux-rk2410/.github/local/Makefile.local"
+# homelab.config builds with DWARF only so pahole can generate BTF. Strip the
+# debug sections from installed modules (.BTF is kept); unstripped, the image
+# package grows from ~27 MiB to ~280 MiB.
+printf 'CUSTOM_MAKE_DEFINITIONS += INSTALL_MOD_STRIP=1\n' >> "$SRC_DIR/linux-rk2410/.github/local/Makefile.local"
 
 echo "[5/5] dpkg-buildpackage (Radxa's debian/rules)..."
 docker run --rm \

@@ -7,8 +7,10 @@ This build produces the same packages Radxa OS ships, with two changes:
 
 * [`homelab.config`](homelab.config) is merged after Radxa's config
   fragments. Its BTF options build the kernel with DWARF so pahole (from
-  `dwarves` in the builder) can generate BTF; the CI sanity check requires
-  the packaged `nvmet-tcp.ko` to carry a `.BTF` section.
+  `dwarves` in the builder) can generate BTF. Modules are installed with
+  `INSTALL_MOD_STRIP=1`, which drops the DWARF and keeps `.BTF`; the CI
+  sanity check requires the packaged `nvmet-tcp.ko` to have `.BTF` and no
+  `.debug_info`.
 * The NVMe/TCP target transport `drivers/nvme/target/tcp.c` is replaced by
   the Linux stable release pinned in `build.sh` (`NVMET_TCP_RELEASE`,
   verified against kernel.org's tarball sha256) plus the local backports in
