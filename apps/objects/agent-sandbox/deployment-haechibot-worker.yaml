@@ -1,5 +1,5 @@
-# haechibot-worker pinned to macmini with node-local emptyDir (43Gi)
-# per homelab#385.
+# Prefer macmini for workspace capacity. Keep the workspace on node-local
+# emptyDir on either node, away from persistent zvols (homelab#385).
 # Runs native Codex CLI directly against MODEL_BASE_URL and connects to Temporal :7233 under Cilium L7 gRPC allowlist.
 apiVersion: apps/v1
 kind: Deployment
@@ -24,8 +24,21 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      nodeSelector:
-        kubernetes.io/hostname: macmini
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [macmini, rock5bp]
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [macmini]
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -113,9 +126,11 @@ spec:
             requests:
               cpu: 100m
               memory: 1Gi
+              ephemeral-storage: 3Gi
             limits:
               # Tier 3 rule: never set limits.cpu.
               memory: 4Gi
+              ephemeral-storage: 3Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -132,7 +147,7 @@ spec:
       volumes:
         - name: workspace
           emptyDir:
-            sizeLimit: 43Gi
+            sizeLimit: 3Gi
         - name: tmp
           emptyDir:
             sizeLimit: 2Gi
