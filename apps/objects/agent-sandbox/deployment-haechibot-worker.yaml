@@ -126,9 +126,11 @@ spec:
             requests:
               cpu: 100m
               memory: 1Gi
+              ephemeral-storage: 3Gi
             limits:
               # Tier 3 rule: never set limits.cpu.
               memory: 4Gi
+              ephemeral-storage: 3Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -145,7 +147,7 @@ spec:
       volumes:
         - name: workspace
           emptyDir:
-            sizeLimit: 43Gi
+            sizeLimit: 3Gi
         - name: tmp
           emptyDir:
             sizeLimit: 2Gi
