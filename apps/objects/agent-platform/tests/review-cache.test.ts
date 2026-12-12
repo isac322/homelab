@@ -111,6 +111,26 @@ it('recovers interrupted publications and removes only the oldest unused packs a
   expect((await fs.stat(unrelated)).isDirectory()).toBe(true);
 });
 
+it('publishes and reuses packs on a separate cache filesystem', async () => {
+  const mount = process.platform === 'linux' ? '/dev/shm' : root;
+  const volume = await fs.mkdtemp(path.join(mount, 'review-volume-'));
+  vi.stubEnv('REVIEW_GIT_CACHE_DIR', volume);
+  try {
+    const head = await commit('cross-device');
+    const cold = await acquirePrWorktreeSlot(options(head));
+    await cold.release();
+    const warm = await acquirePrWorktreeSlot(options(head));
+    try {
+      expect(run(warm.repoRoot, 'rev-parse', 'refs/cache/head')).toBe(head);
+      expect(run(warm.repoRoot, 'show', 'HEAD:file.ts')).toBe('cross-device');
+    } finally {
+      await warm.release();
+    }
+  } finally {
+    await fs.rm(volume, { recursive: true, force: true });
+  }
+});
+
 it('rejects damaged packs and symlinks without trusting or modifying their target', async () => {
   const head = await commit('review');
   const file = path.join(cache, reviewCache('example/project', baseSha, head)!.file);

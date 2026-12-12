@@ -85,13 +85,20 @@ export async function saveReviewPack(cache: ReviewCache, gitDir: string, signal?
     const temp = await fs.mkdtemp(path.join(root, '.writing-'));
     try {
       const [, , base, head] = snapshot.exec(file)!;
-      const result = await runHardenedGitChecked({
-        args: ['--git-dir', gitDir, 'pack-objects', '-q', '--revs', path.join(temp, 'pack')],
-        stdinText: `${base}\n${head}\n`, signal,
-      });
-      const hash = result.stdout.trim();
-      if (!/^[0-9a-f]{40}$/.test(hash)) throw new Error('Unexpected Git pack ID');
-      const pack = path.join(temp, `pack-${hash}.pack`);
+      // Git 2.39 stages named packs in the local object store. Stream to
+      // the cache filesystem so only the final, same-volume rename is needed.
+      const pack = path.join(temp, 'snapshot.pack');
+      const output = await fs.open(pack, 'wx', 0o600);
+      try {
+        await runHardenedGitChecked({
+          args: ['--git-dir', gitDir, 'pack-objects', '-q', '--revs', '--stdout'],
+          stdinText: `${base}\n${head}\n`,
+          stdoutFd: output.fd,
+          signal,
+        });
+      } finally {
+        await output.close();
+      }
       const { size } = await fs.stat(pack);
       if (size > maxPackBytes) return;
       await withRepoLock('review-cache:publish', async () => {
