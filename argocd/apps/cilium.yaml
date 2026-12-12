@@ -16,7 +16,7 @@ spec:
       ref: homelab
     - path: .
       repoURL: oci://quay.io/cilium/charts/cilium
-      targetRevision: sha256:906ce40d35daad838d12add8a5ba7033e767767f51799a93c7eace2cec9cdc05 # renovate: chart=quay.io/cilium/charts/cilium version=1.20.1
+      targetRevision: sha256:873a782bf1064b08fbb05f64c4ed50fcb66d6f05f981f817bddd91f038b69935 # renovate: chart=quay.io/cilium/charts/cilium version=1.20.5
       helm:
         releaseName: cilium
         valueFiles:
