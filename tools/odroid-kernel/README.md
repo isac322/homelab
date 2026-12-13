@@ -25,10 +25,17 @@ as it does for the PPA kernel. The package version
 `<stable>-<build time>~<suite>`; the install procedure holds the packages so
 apt does not replace them.
 
+The PPA's `mali-bifrost-dkms` (r51, last released 2024-09) does not build
+for 6.12 or later kernels (its module already fails to load on the 6.12 PPA
+kernel), and a DKMS build failure aborts the kernel package's postinst. The
+install procedure removes it together with the `libmali` packages that
+depend on it.
+
 In 6.18 Hardkernel rebased the N2+ device tree on mainline's. Compared with
-the 6.12 PPA kernel it has no 2.304/2.4 GHz big-core operating points (the
-maximum is 2.208 GHz) and no `pwm-fan` node; the `gpio-fan` node, which
-n2p1's fan uses, is still there.
+the 6.12 PPA kernel its CPU operating points stop at 1.8 GHz on the A53
+cluster (6.12: 2.016 GHz) and 2.208 GHz on the A73 cluster (6.12: 2.4 GHz),
+at the same regulator range (0.68–1.04 V), and it has no `pwm-fan` node; the
+`gpio-fan` node, which n2p1's fan uses, is still there.
 
 ## Automation
 

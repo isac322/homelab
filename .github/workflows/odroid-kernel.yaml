@@ -176,6 +176,12 @@ jobs:
           BASE="https://github.com/__REPO__/releases/download/$TAG"
           wget --no-verbose "$BASE/__IMAGE_DEB__" "$BASE/__HEADERS_DEB__"
 
+          # The PPA's mali-bifrost-dkms (r51) cannot build for 6.18, and its
+          # DKMS failure aborts the kernel postinst. It is the last release
+          # and its module does not load on 6.12 either; remove it (apt also
+          # removes the libmali packages that depend on it).
+          dpkg-query -W -f='${Package}\n' mali-bifrost-dkms 2>/dev/null | xargs -r sudo apt-get remove -y
+
           # Boot script of the current kernel, for recovery from a rescue host.
           sudo cp -n /boot/boot.scr "/boot/boot.scr.$(uname -r)"
 
