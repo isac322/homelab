@@ -1,0 +1,221 @@
+name: ODROID-N2+ kernel (n2p1, n2p2)
+
+# Builds Hardkernel's odroid-6.18.y kernel with the newest 6.18 stable merged
+# in and BTF enabled (see tools/odroid-kernel/README.md), and publishes the
+# .deb files as a GitHub release.
+#
+# - daily schedule: resolves the newest 6.18 stable and the odroid-6.18.y head
+# - the release tag combines the stable release, the odroid commit time and
+#   the build revision from tools/odroid-kernel/revision.sh, which grows with
+#   every commit touching the build inputs
+# - if a GitHub release for that tag already exists, the workflow exits
+#   without spending build minutes
+#
+# Manual trigger via workflow_dispatch can force a rebuild (force=true input).
+
+on:
+  schedule:
+    # 00:00 UTC daily (≈ 09:00 KST)
+    - cron: '0 0 * * *'
+
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if a release for the current sources already exists'
+        type: boolean
+        default: false
+
+  push:
+    branches:
+      - master
+    paths:
+      - tools/odroid-kernel/**
+      - .github/workflows/odroid-kernel.yaml
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check for new sources
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      build_revision: ${{ steps.check.outputs.build_revision }}
+      stable_version: ${{ steps.check.outputs.stable_version }}
+      odroid_sha: ${{ steps.check.outputs.odroid_sha }}
+      odroid_date: ${{ steps.check.outputs.odroid_date }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # revision.sh counts build-input commits, so it needs full history;
+          # blob:none keeps the clone small since only trees are inspected.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Resolve sources and compare with existing releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ github.event.inputs.force }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+          eval "$(tools/odroid-kernel/resolve.sh)"
+          REV=$(tools/odroid-kernel/revision.sh)
+          TAG="odroid-kernel-${STABLE_VERSION}-${ODROID_DATE}-isacbtf.${REV}"
+          {
+            echo "build_revision=$REV"
+            echo "release_tag=$TAG"
+            echo "stable_version=$STABLE_VERSION"
+            echo "odroid_sha=$ODROID_SHA"
+            echo "odroid_date=$ODROID_DATE"
+          } >> "$GITHUB_OUTPUT"
+          echo "$ODROID_BRANCH@$ODROID_SHA ($ODROID_DATE) + v$STABLE_VERSION, rev $REV → $TAG"
+
+          if [ "${FORCE:-false}" = "true" ]; then
+            echo "Force rebuild requested via workflow_dispatch"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - skipping build"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG does not exist - will build"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Native arm64 build & publish release
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      BUILD_DIR: ${{ github.workspace }}/build-work
+      BUILD_REV: ${{ needs.check.outputs.build_revision }}
+      STABLE_VERSION: ${{ needs.check.outputs.stable_version }}
+      ODROID_SHA: ${{ needs.check.outputs.odroid_sha }}
+      ODROID_DATE: ${{ needs.check.outputs.odroid_date }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build kernel packages
+        # language=Bash
+        run: |
+          set -ex
+          bash tools/odroid-kernel/build.sh
+
+      - name: Sanity check - config, module BTF, N2+ device tree
+        # language=Bash
+        run: |
+          set -euo pipefail
+          . "$BUILD_DIR/.build-info"
+          IMAGE_DEB=$(find "$BUILD_DIR/out" -maxdepth 1 -name "linux-image-${KREL}_${PKG_VERSION}_arm64.deb")
+          [ -n "$IMAGE_DEB" ] || { echo "linux-image-${KREL}_${PKG_VERSION} not built"; ls "$BUILD_DIR/out"; exit 1; }
+          tmp=$(mktemp -d)
+          dpkg-deb -x "$IMAGE_DEB" "$tmp"
+          CFG="$tmp/boot/config-$KREL"
+          missing=0
+          while IFS= read -r line; do
+            grep -qxF -- "$line" "$CFG" || { echo "missing in $CFG: $line"; missing=1; }
+          done < <(grep -E '^(CONFIG_[A-Z0-9_]+=|# CONFIG_[A-Z0-9_]+ is not set)' tools/odroid-kernel/homelab.config)
+          grep -E '^CONFIG_(NVME_TCP|NVME_TARGET_TCP|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|INET_DIAG_DESTROY)=' "$CFG"
+          [ -f "$tmp/boot/vmlinuz-$KREL" ] || { echo "vmlinuz-$KREL missing"; missing=1; }
+          # boot.scr loads this name (fdtfile = meson64_odroid${variant}.dtb).
+          DTB="$tmp/usr/lib/linux-image-$KREL/amlogic/meson64_odroidn2_plus.dtb"
+          [ -f "$DTB" ] || { echo "N2+ device tree missing: ${DTB#"$tmp"}"; missing=1; }
+          # Module BTF made it into the packaged (stripped) modules.
+          KO=$(find "$tmp/lib/modules/$KREL" -name 'nvme-tcp.ko*' | head -n1)
+          if [ -z "$KO" ]; then
+            echo "nvme-tcp module not packaged"; missing=1
+          else
+            readelf -SW "$KO" > "$tmp/sections"
+            grep -q ' \.BTF ' "$tmp/sections" || { echo "nvme-tcp has no .BTF section"; missing=1; }
+            if grep -q ' \.debug_info ' "$tmp/sections"; then echo "nvme-tcp still carries DWARF"; missing=1; fi
+          fi
+          ls -l "$BUILD_DIR"/out/*.deb
+          rm -rf "$tmp"
+          exit "$missing"
+
+      - name: Publish GitHub release
+        env:
+          TAG: ${{ needs.check.outputs.release_tag }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+          . "$BUILD_DIR/.build-info"
+          # The libc-dev package is not installed on the nodes.
+          mapfile -t DEBS < <(find "$BUILD_DIR/out" -maxdepth 1 \( \
+              -name "linux-image-${KREL}_${PKG_VERSION}_arm64.deb" -o \
+              -name "linux-headers-${KREL}_${PKG_VERSION}_arm64.deb" \) | sort)
+          (( ${#DEBS[@]} == 2 )) || { printf 'expected 2 packages, got:\n'; printf '%s\n' "${DEBS[@]}"; exit 1; }
+
+          NOTES_FILE=$(mktemp)
+          cat > "$NOTES_FILE" <<'BODY_EOF'
+          ODROID-N2+ kernel for n2p1/n2p2: Hardkernel's [`tobetter/linux` `odroid-6.18.y`](https://github.com/tobetter/linux/commit/__SHA__)
+          with Linux __STABLE__ merged in, built from the PPA kernel's config plus
+          [`homelab.config`](https://github.com/__REPO__/blob/master/tools/odroid-kernel/homelab.config)
+          (kernel/module BTF and `INET_DIAG_DESTROY` for Cilium).
+          Kernel release `__KREL__` (same name as the PPA kernel); package version `__PKGVER__`.
+
+          See [tools/odroid-kernel/README.md](https://github.com/__REPO__/blob/master/tools/odroid-kernel/README.md)
+          for build details.
+
+          ## Install
+
+          ```bash
+          TAG="__TAG__"
+          WORK=$(mktemp -d) && cd "$WORK"
+          BASE="https://github.com/__REPO__/releases/download/$TAG"
+          wget --no-verbose "$BASE/__IMAGE_DEB__" "$BASE/__HEADERS_DEB__"
+
+          # Boot script of the current kernel, for recovery from a rescue host.
+          sudo cp -n /boot/boot.scr "/boot/boot.scr.$(uname -r)"
+
+          sudo apt-mark unhold linux-image-__KREL__ linux-headers-__KREL__ 2>/dev/null || true
+          sudo dpkg -i ./__IMAGE_DEB__ ./__HEADERS_DEB__
+          sudo apt-mark hold linux-image-__KREL__ linux-headers-__KREL__
+
+          # flash-kernel regenerated boot.scr for the new kernel.
+          strings /boot/boot.scr | grep 'setenv fk_kvers'   # → __KREL__
+          ls /boot/vmlinuz-__KREL__ /boot/initrd.img-__KREL__ /boot/dtbs/__KREL__/amlogic/meson64_odroidn2_plus.dtb
+          grep '^CONFIG_DEBUG_INFO_BTF=' /boot/config-__KREL__   # → y
+
+          sudo reboot
+          ```
+
+          After reboot `uname -r` is `__KREL__` and `/sys/kernel/btf/vmlinux` exists.
+
+          ## Recovery from a boot failure
+
+          U-Boot has no automatic fallback. Power off, attach the eMMC to a
+          rescue host, and in the root filesystem restore the previous boot
+          script (the older kernel stays installed):
+
+          ```bash
+          cp boot/boot.scr.<previous kernel release> boot/boot.scr
+          ```
+          BODY_EOF
+          sed -i \
+            -e "s|__TAG__|${TAG}|g" \
+            -e "s|__IMAGE_DEB__|linux-image-${KREL}_${PKG_VERSION}_arm64.deb|g" \
+            -e "s|__HEADERS_DEB__|linux-headers-${KREL}_${PKG_VERSION}_arm64.deb|g" \
+            -e "s|__SHA__|${ODROID_SHA}|g" \
+            -e "s|__STABLE__|${STABLE_VERSION}|g" \
+            -e "s|__KREL__|${KREL}|g" \
+            -e "s|__PKGVER__|${PKG_VERSION}|g" \
+            -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+            "$NOTES_FILE"
+
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "n2p kernel ${STABLE_VERSION}-${ODROID_DATE}+isacbtf.${BUILD_REV}" \
+            --notes-file "$NOTES_FILE" \
+            "${DEBS[@]}"
