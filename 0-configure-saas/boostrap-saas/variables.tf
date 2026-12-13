@@ -98,6 +98,12 @@ variable "openai_api_key" {
   ephemeral = true
 }
 
+variable "liquid_api_key" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
 variable "hermes_model_api" {
   type = object({
     api_key         = string

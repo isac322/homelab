@@ -79,6 +79,7 @@ module "dns_secrets" {
   cloudflare_account_id               = var.cloudflare_account_id
   cloudflare_main_zone_id             = var.cloudflare_main_zone_id
   openai_api_key                      = var.openai_api_key
+  liquid_api_key                      = var.liquid_api_key
   hermes_model_api                    = var.hermes_model_api
   grafana_telegram_bot_token          = var.grafana_telegram_bot_token
   grafana_telegram_chat_id            = var.grafana_telegram_chat_id

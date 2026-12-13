@@ -18,6 +18,12 @@ variable "openai_api_key" {
   default   = null
 }
 
+variable "liquid_api_key" {
+  type      = string
+  sensitive = true
+  default   = null
+}
+
 variable "hermes_model_api" {
   type = object({
     api_key         = string

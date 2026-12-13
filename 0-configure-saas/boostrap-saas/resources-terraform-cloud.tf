@@ -168,6 +168,18 @@ resource "tfe_variable" "openai_api_key" {
   }
 }
 
+resource "tfe_variable" "liquid_api_key" {
+  key          = "liquid_api_key"
+  value_wo     = var.liquid_api_key
+  category     = "terraform"
+  sensitive    = true
+  workspace_id = tfe_workspace.backbone.id
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 resource "tfe_variable" "hermes_model_api" {
   key          = "hermes_model_api"
   value_wo     = jsonencode(var.hermes_model_api)
