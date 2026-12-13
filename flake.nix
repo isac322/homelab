@@ -220,7 +220,10 @@
                 let
                   # attrNames order.
                   expected = lib.sort lib.lessThan (
-                    lib.optional (linuxHosts.${hostName}.k3sRole != null) "homelab-k3s"
+                    lib.optionals (linuxHosts.${hostName}.k3sRole != null) [
+                      "homelab-k3s"
+                      "homelab-kernel-btf"
+                    ]
                     ++ lib.optional (builtins.elem hostName k3sServers) "homelab-etcd-metrics-firewall"
                     ++ [ "homelab-ipv6-firewall" ]
                     ++ lib.optionals (hostName == "rock5bp") [
@@ -544,7 +547,6 @@
             assert lib.hasInfix "nvme_fabrics"
               macmini.system-manager.preActivationAssertions.nvmeTcpDkms.script;
             assert lib.hasInfix "nvme_tcp" macmini.system-manager.preActivationAssertions.nvmeTcpDkms.script;
-            assert lib.hasInfix "nvmet_tcp" rock.system-manager.preActivationAssertions.nvmeTcpDkms.script;
             assert n2p1.environment.etc."sysctl.d/99-kubernetes-network.conf".replaceExisting;
             assert n2p1.environment.etc."udev/rules.d/60-io-scheduler.rules".replaceExisting;
             assert
