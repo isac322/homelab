@@ -171,8 +171,9 @@ jobs:
           grep -q '^CONFIG_INET_DIAG_DESTROY=y$' "$CFG"
           grep -E '^CONFIG_NVME_(FABRICS|TCP)=' "$CFG"
           grep -q '^CONFIG_NVME_TCP=m$' "$CFG"
-          find "$tmp/lib/modules" -name 'nvme-tcp.ko*' | grep -q .
-          find "$tmp/lib/modules" -name 'nvme-fabrics.ko*' | grep -q .
+          # trixie packages use the merged-/usr layout (usr/lib/modules).
+          find "$tmp" -path '*/lib/modules/*' -name 'nvme-tcp.ko*' | grep -q .
+          find "$tmp" -path '*/lib/modules/*' -name 'nvme-fabrics.ko*' | grep -q .
           ls -l "$IMAGE_DEB"
           rm -rf "$tmp"
 
