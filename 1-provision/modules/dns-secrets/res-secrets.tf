@@ -23,6 +23,7 @@ locals {
     postmark_smtp_token_for_immich              = "Postmark SMTP token for Immich"
     hindsight_api_key                           = "Bearer token for the self-hosted Hindsight API and its authorized clients"
     hindsight_openai_api_key                    = "OpenAI API key for Hindsight's LLM and embeddings"
+    liquid_api_key                              = "Liquid AI API key for decision models"
     hermes_model_api                            = "Model API credentials for Hermes agents"
     grafana_telegram_bot_token                  = "Telegram bot token for Grafana-managed alerts"
     hermes_isacmes_telegram_token               = "Telegram bot token for the Isacmes Hermes instance"
@@ -83,6 +84,15 @@ resource "aws_ssm_parameter" "hindsight_openai_api_key" {
   type             = "SecureString"
   value_wo         = var.openai_api_key
   value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.hindsight_openai_api_key}\n${var.openai_api_key}"), 0, 12), 16) + 1
+}
+
+resource "aws_ssm_parameter" "liquid_api_key" {
+  count            = var.liquid_api_key == null ? 0 : 1
+  name             = "/homelab/cluster/${var.k8s_cluster_name}/token/liquid/api-key"
+  description      = local.secure_parameter_descriptions.liquid_api_key
+  type             = "SecureString"
+  value_wo         = var.liquid_api_key
+  value_wo_version = parseint(substr(sha256("${local.secure_parameter_descriptions.liquid_api_key}\n${var.liquid_api_key}"), 0, 12), 16) + 1
 }
 
 # --- Hermes agents ---
@@ -204,6 +214,7 @@ data "aws_iam_policy_document" "secret_read" {
         "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter/homelab/cluster/${var.k8s_cluster_name}/argocd/github-oauth-client-secret",
       ],
       var.openai_api_key == null ? [] : [aws_ssm_parameter.hindsight_openai_api_key[0].arn],
+      var.liquid_api_key == null ? [] : [aws_ssm_parameter.liquid_api_key[0].arn],
       [aws_ssm_parameter.hindsight_api_key.arn],
       var.hermes_model_api == null ? [] : [aws_ssm_parameter.hermes_model_api[0].arn],
       var.grafana_telegram_chat_id == null ? [] : [aws_ssm_parameter.grafana_telegram_chat_id[0].arn],

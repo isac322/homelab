@@ -40,6 +40,7 @@ module "saas" {
   vultr_personal_access_token         = var.vultr_personal_access_token
   postmark_account_token              = var.postmark_account_token
   openai_api_key                      = var.openai_api_key
+  liquid_api_key                      = var.liquid_api_key
   hermes_model_api                    = var.hermes_model_api
   grafana_telegram_bot_token          = var.grafana_telegram_bot_token
   grafana_telegram_chat_id            = var.grafana_telegram_chat_id

@@ -30,10 +30,27 @@ api:
     # Unset, gpt-6-luna spent ~3.1k reasoning tokens and a median 27 s per consolidation
     # call. Upstream's performance guide recommends low effort for consolidation.
     HINDSIGHT_API_CONSOLIDATION_LLM_REASONING_EFFORT: "low"
-    # LLM: OpenAI with the key shared with embeddings (HINDSIGHT_API_LLM_API_KEY from hindsight-secrets).
+    # LLM: the shared OpenAI-compatible model API (key, base URL and Cloudflare Access
+    # headers come from hindsight-secrets). On 2026-12-13, replaying 46 production calls,
+    # it returned valid JSON for 44 (api.openai.com: 46) at ~2x the median latency; every
+    # LLM caller here is asynchronous except reflect.
     # gpt-6-luna ranks #2 on Hindsight 1.2.0's retain and all-operations leaderboards at the lowest cost.
     HINDSIGHT_API_LLM_PROVIDER: "openai"
     HINDSIGHT_API_LLM_MODEL: "gpt-6-luna"
+    # Decision model: Liquid d1 through the System One API (`typesafe` provider speaks it;
+    # Liquid serves it at <base_url>/v1/systemone). Consolidation, reflect and mental-model
+    # refresh use the most capable d1.3-ultra; recall uses d1.3, Liquid's default model,
+    # at half the input price. On 2026-12-13 both answered a 20-question Korean pool in
+    # ~0.4 s, so latency does not separate them.
+    # cl100k_base counts Korean conservatively against the 26k-token request cap
+    # (d1.3 window: 65,536). A failed recall ranking falls back to the RRF reranker
+    # instead of failing the recall.
+    HINDSIGHT_API_DECISION_MODEL_PROVIDER: "typesafe"
+    HINDSIGHT_API_DECISION_MODEL_BASE_URL: "https://api.liquid.ai/decisions"
+    HINDSIGHT_API_DECISION_MODEL_MODEL: "d1.3-ultra"
+    HINDSIGHT_API_DECISION_MODEL_TOKENIZER: "cl100k_base"
+    HINDSIGHT_API_RECALL_DECISION_MODEL_MODEL: "d1.3"
+    HINDSIGHT_API_RECALL_DECISION_MODEL_FALLBACK: "true"
     # Vector extension
     HINDSIGHT_API_VECTOR_EXTENSION: "vchord"
     # Retain
@@ -92,7 +109,7 @@ existingSecret: hindsight-secrets
 
 # Bump in Git after hindsight-secrets changes; API and control plane read envFrom at pod start.
 podAnnotations:
-  kubectl.kubernetes.io/restartedAt: "2026-11-18T06:00:00Z"
+  kubectl.kubernetes.io/restartedAt: "2026-12-13T15:00:00Z"
 
 ingress:
   enabled: false
