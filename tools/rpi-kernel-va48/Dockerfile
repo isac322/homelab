@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# Build environment for the rpi4 kernel package. Same image is used for both
+# Build environment for the RPi kernel packages. SUITE must match the target
+# node's Debian release (trixie for rpi4, bookworm for rpi5) so linux-kbuild's
+# host tools link against that release's glibc. Same image is used for both
 # native and cross builds:
 #
 #   * arm64 container (e.g. on `ubuntu-24.04-arm` or a Pi5): native build,
@@ -9,14 +11,20 @@
 #     pulls in crossbuild-essential-arm64 + arm64 multiarch headers.
 #
 # Pick the path by passing `--platform=linux/arm64` (or amd64) to `docker build`.
-FROM debian:trixie
+ARG SUITE=trixie
+FROM debian:${SUITE}
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN set -eux; \
     host_arch=$(dpkg --print-architecture); \
+    case "$(. /etc/os-release; echo "$VERSION_CODENAME")" in \
+        bookworm) gcc_ver=12 ;; \
+        trixie) gcc_ver=14 ;; \
+        *) echo "unsupported suite" >&2; exit 1 ;; \
+    esac; \
     if [ "$host_arch" = "amd64" ]; then \
         dpkg --add-architecture arm64; \
-        extra_pkgs="crossbuild-essential-arm64 gcc-arm-linux-gnueabihf gcc-14-arm-linux-gnueabihf libssl-dev:arm64 libelf-dev:arm64"; \
+        extra_pkgs="crossbuild-essential-arm64 gcc-arm-linux-gnueabihf gcc-${gcc_ver}-arm-linux-gnueabihf libssl-dev:arm64 libelf-dev:arm64"; \
     else \
         extra_pkgs="gcc-arm-linux-gnueabihf"; \
     fi; \

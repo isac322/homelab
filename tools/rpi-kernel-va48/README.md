@@ -1,6 +1,23 @@
-# RPi v8 kernel with `CONFIG_ARM64_VA_BITS=48` for rpi4
+# Custom RPi kernels: rpi4 (`VA_BITS=48` + BTF) and rpi5 (BTF)
 
-Custom build of the official `linux-image-rpi-v8` package so it can run
+One build script, two targets selected by `TARGET`:
+
+| `TARGET` | Node | RPi source suite | Flavour | Version suffix | Release tag prefix |
+|---|---|---|---|---|---|
+| `rpi4` (default) | rpi4 | `trixie` | `v8` | `+isacva48.<rev>` | `rpi-kernel-va48-` |
+| `rpi5` | rpi5 | `bookworm` | `2712` | `+isacbtf.<rev>` | `rpi-kernel-2712-` |
+
+The suite must match the node's Debian release: `linux-kbuild` host tools
+(used by DKMS) link against the builder's glibc. When rpi5 moves to trixie,
+switch its suite in `build.sh` and the workflow matrix.
+
+**rpi5** only appends the Cilium block below to `config.2712`; VA bits
+(47) and 16K pages stay as shipped. RPi does not ship BTF on any flavour
+([raspberrypi/linux#6622](https://github.com/raspberrypi/linux/issues/6622)),
+and an external BTF file does not satisfy the kernel verifier for Cilium's BPF
+masquerade, so the kernel has to be rebuilt.
+
+**rpi4**: custom build of the official `linux-image-rpi-v8` package so it can run
 software that assumes a 48-bit virtual address space on `aarch64` —
 specifically Envoy / `cilium-envoy`, whose bundled `tcmalloc` hardcodes
 `kAddressBits = 48` and aborts during init on the stock RPi kernel
@@ -29,27 +46,32 @@ is the unmodified upstream RPi v8 build. VA_BITS=48 implies
 ## Automation
 
 The [`rpi-kernel-va48`](../../.github/workflows/rpi-kernel-va48.yaml)
-workflow runs daily on a `ubuntu-24.04-arm` runner, polls the RPi
-`trixie` archive for the latest `src:linux` source version, and:
+workflow runs daily on a `ubuntu-24.04-arm` runner, one matrix job per
+target, polls the target's RPi archive suite for the latest `src:linux`
+source version, and:
 
 * **skips** if a release tagged for that exact version and build revision
   already exists,
 * **builds + publishes** a GitHub release otherwise, attaching all the
   `.deb` artifacts.
 
-So as soon as RPi cuts a new stable, this repo ships a `VA_BITS=48`
+So as soon as RPi cuts a new stable, this repo ships the rebuilt
 counterpart on the next daily run. Releases are named
-`rpi-kernel-va48-<sanitized-version>-isacva48.<rev>` (e.g.
-`rpi-kernel-va48-1-6.18.50-1-rpt1-isacva48.5`).
+`<prefix><sanitized-version>-<suffix>.<rev>` (e.g.
+`rpi-kernel-va48-1-6.18.50-1-rpt1-isacva48.5`,
+`rpi-kernel-2712-1-6.12.119-1-rpt1-isacbtf.8`). Each release's notes carry
+the exact install and recovery commands for its node.
 
 ### Build revision
 
 `<rev>` is printed by [`revision.sh`](revision.sh): the number of commits
 that changed `Dockerfile` or `build.sh`. Merging a change to either file
-therefore produces a new release on the push-triggered run, even when RPi
-has not published a new source version, and its `+isacva48.<rev>` package
-version outranks the previous build. `revision.sh` needs full git history;
-set `VA48_REV` to override it (CI passes the value from the check job).
+therefore produces a new release for both targets on the push-triggered run,
+even when RPi has not published a new source version, and its
+`+<suffix>.<rev>` package version outranks the previous build. `revision.sh`
+needs full git history; set `BUILD_REV` to override it (CI passes the value
+from the check step). Do not rename this directory or the two files: the
+count would restart at 1 and new packages would rank below installed ones.
 
 ## How the build works
 
@@ -69,12 +91,13 @@ of output `.deb` files — only the `dpkg-buildpackage` invocation differs.
 
 ```bash
 cd <homelab repo root>
-bash tools/rpi-kernel-va48/build.sh
-# → out/*.deb (always against the current RPi `trixie` archive head)
+bash tools/rpi-kernel-va48/build.sh              # rpi4
+TARGET=rpi5 bash tools/rpi-kernel-va48/build.sh  # rpi5
+# → out/*.deb (always against the current archive head of the target's suite)
 ```
 
 Requires only `docker`. The first run builds the
-`rpi-kernel-builder:trixie` image; subsequent runs reuse it. Takes
+`rpi-kernel-builder:<suite>` image; subsequent runs reuse it. Takes
 ~8–10 minutes on a 16-core host. Output:
 
 * `linux-image-6.18.34+rpt-rpi-v8_<ver>+isacva48.<rev>_arm64.deb` — vmlinuz + modules + dtb
@@ -88,6 +111,15 @@ Requires only `docker`. The first run builds the
 Package names are **identical to the official RPi packages** so `dpkg -i`
 overwrites them in place. The version suffix `+isacva48.<rev>` ranks higher
 than `+rpt1`, so dpkg accepts it without `--force-downgrade`.
+
+## Install on rpi5
+
+Use the commands in the `rpi-kernel-2712-*` release notes. They match the
+rpi4 steps below with the `2712` flavour (`kernel_2712.img`,
+`initramfs_2712`, `linux-*-rpi-2712`), plus one extra step: the rebuilt
+`linux-headers-*-common-rpi` replaces the official one, which the official
+`v8` headers pin to an exact version, so the `v8` headers are purged first.
+The `v8` kernel image itself stays (Pi 5 firmware boots `kernel_2712.img`).
 
 ## Install on rpi4
 

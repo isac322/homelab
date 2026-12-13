@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Build RPi v8 kernel package with CONFIG_ARM64_VA_BITS_48=y for rpi4.
+# Build a Raspberry Pi kernel package from the official RPi Debian source with
+# a few Kconfig changes. TARGET picks the node:
+#   * rpi4 (default): trixie source, `v8` flavour, CONFIG_ARM64_VA_BITS_48=y
+#     plus the Cilium options below.
+#   * rpi5: bookworm source (rpi5 still runs bookworm), `2712` flavour, only
+#     the Cilium options; VA bits and 16K pages stay as shipped.
 #
 # Works on any host that has docker:
 #   * amd64 host (developer workstation)         → cross build into arm64
@@ -10,29 +15,33 @@
 # same output .deb files — only the dpkg-buildpackage flags differ.
 #
 # Always picks up the LATEST source version currently published by RPi in the
-# trixie archive — no version pinning. The resulting .deb files use the same
-# package names as the official `linux-image-rpi-v8` metapackage chain, with
-# the version suffix "+isacva48.<rev>" so dpkg treats them as a higher version
-# and correctly overwrites the official files (including kernel8.img). <rev>
-# comes from revision.sh and grows whenever this build changes.
+# target's suite archive — no version pinning. The resulting .deb files use
+# the same package names as the official `linux-image-rpi-<flavour>`
+# metapackage chain, with the version suffix "+<suffix>.<rev>" (isacva48 for
+# rpi4, isacbtf for rpi5) so dpkg treats them as a higher version and
+# overwrites the official files (including kernel8.img / kernel_2712.img).
+# <rev> comes from revision.sh and grows whenever this build changes.
 #
 # Why this build exists:
 #   The official RPi kernel (linux-image-rpi-v8) is built with
 #   CONFIG_ARM64_VA_BITS=39, which causes Envoy's bundled tcmalloc
 #   (hardcoded 48-bit VA assumption on aarch64) to abort during init.
-#   This rebuild switches that Kconfig knob to VA_BITS=48. It also enables
-#   what Cilium uses but the stock config leaves out: kernel/module BTF (for
-#   its CO-RE helper checks) and INET_UDP_DIAG + INET_DIAG_DESTROY (so socket
-#   LB can close sockets still connected to deleted service backends).
+#   The rpi4 rebuild switches that Kconfig knob to VA_BITS=48. Both targets
+#   enable what Cilium uses but the stock config leaves out: kernel/module BTF
+#   (BPF masquerade's verifier and CO-RE helper checks) and INET_UDP_DIAG +
+#   INET_DIAG_DESTROY (so socket LB can close sockets still connected to
+#   deleted service backends).
 #
 # Usage:
-#   bash tools/rpi-kernel-va48/build.sh
+#   bash tools/rpi-kernel-va48/build.sh              # rpi4
+#   TARGET=rpi5 bash tools/rpi-kernel-va48/build.sh  # rpi5
 #   # → $BUILD_DIR/out/*.deb (default BUILD_DIR is the current directory)
 #
 # Env vars (optional):
+#   TARGET       rpi4 (default) or rpi5
 #   BUILD_DIR    working directory (default: $PWD)
 #   DOCKER_HOST  docker daemon endpoint (default: docker default)
-#   VA48_REV     build revision (default: output of revision.sh, which
+#   BUILD_REV    build revision (default: output of revision.sh, which
 #                needs full git history)
 #
 # Requirements:
@@ -45,18 +54,26 @@ BUILD_DIR=${BUILD_DIR:-$(pwd)}
 SRC_DIR=$BUILD_DIR/src
 OUT_DIR=$BUILD_DIR/out
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-VA48_REV=${VA48_REV:-$("$SCRIPT_DIR/revision.sh")}
-[[ "$VA48_REV" =~ ^[1-9][0-9]*$ ]] || { echo "invalid VA48_REV: '$VA48_REV'" >&2; exit 1; }
+TARGET=${TARGET:-rpi4}
+case "$TARGET" in
+  rpi4) SUITE=trixie   FLAVOUR=v8   SUFFIX=isacva48 ;;
+  rpi5) SUITE=bookworm FLAVOUR=2712 SUFFIX=isacbtf ;;
+  *) echo "invalid TARGET: '$TARGET' (rpi4|rpi5)" >&2; exit 1 ;;
+esac
+BUILD_REV=${BUILD_REV:-$("$SCRIPT_DIR/revision.sh")}
+[[ "$BUILD_REV" =~ ^[1-9][0-9]*$ ]] || { echo "invalid BUILD_REV: '$BUILD_REV'" >&2; exit 1; }
 RPI_POOL=https://archive.raspberrypi.com/debian/pool/main/l/linux
-SOURCES_URL=https://archive.raspberrypi.com/debian/dists/trixie/main/source/Sources.gz
-BUILDER_IMAGE=rpi-kernel-builder:trixie
+SOURCES_URL=https://archive.raspberrypi.com/debian/dists/$SUITE/main/source/Sources.gz
+BUILDER_IMAGE=rpi-kernel-builder:$SUITE
+FLAVOUR_CONFIG=debian/config/arm64/rpi/config.$FLAVOUR
+echo "target: $TARGET (suite=$SUITE flavour=$FLAVOUR suffix=$SUFFIX rev=$BUILD_REV)"
 
 mkdir -p "$SRC_DIR" "$OUT_DIR"
 
 echo "[0/7] builder 이미지 준비 (없으면 build)..."
 if ! docker image inspect "$BUILDER_IMAGE" >/dev/null 2>&1; then
   echo "   building $BUILDER_IMAGE from $SCRIPT_DIR/Dockerfile"
-  docker build -t "$BUILDER_IMAGE" "$SCRIPT_DIR"
+  docker build --build-arg "SUITE=$SUITE" -t "$BUILDER_IMAGE" "$SCRIPT_DIR"
 else
   echo "   $BUILDER_IMAGE already exists - skipping"
 fi
@@ -91,16 +108,18 @@ tar xf "linux_${ORIG_VER}.orig.tar.xz"
 cd "linux-${ORIG_VER}"
 tar xf "../linux_${FILE_VER}.debian.tar.xz"
 
-echo "[5/7] config.v8: VA_BITS_39 → VA_BITS_48 패치..."
-if grep -q '^CONFIG_ARM64_VA_BITS_39=y$' debian/config/arm64/rpi/config.v8; then
-  sed -i 's/^CONFIG_ARM64_VA_BITS_39=y$/CONFIG_ARM64_VA_BITS_48=y/' debian/config/arm64/rpi/config.v8
-  echo "   patched"
-else
-  echo "   WARNING: VA_BITS_39 line not found - upstream may have changed. inspecting:"
-  head -5 debian/config/arm64/rpi/config.v8
+echo "[5/7] config.$FLAVOUR 패치..."
+if [ "$TARGET" = rpi4 ]; then
+  if grep -q '^CONFIG_ARM64_VA_BITS_39=y$' "$FLAVOUR_CONFIG"; then
+    sed -i 's/^CONFIG_ARM64_VA_BITS_39=y$/CONFIG_ARM64_VA_BITS_48=y/' "$FLAVOUR_CONFIG"
+    echo "   VA_BITS_39 → VA_BITS_48 patched"
+  else
+    echo "   WARNING: VA_BITS_39 line not found - upstream may have changed. inspecting:"
+    head -5 "$FLAVOUR_CONFIG"
+  fi
 fi
 # Later lines in the flavour fragment win over the base config.
-cat >> debian/config/arm64/rpi/config.v8 <<'KCONFIG'
+cat >> "$FLAVOUR_CONFIG" <<'KCONFIG'
 
 ## homelab: Cilium
 # CONFIG_DEBUG_INFO_NONE is not set
@@ -112,45 +131,48 @@ CONFIG_INET_DIAG_DESTROY=y
 KCONFIG
 echo "   appended Cilium BTF + socket-diag options"
 
-echo "[6/7] defines.toml: v8 flavour만 남기고 v8-rt/2712 제거 + changelog 패치..."
+echo "[6/7] defines.toml: $FLAVOUR flavour만 남기고 나머지 rpi flavour 제거 + changelog 패치..."
 python3 <<PY
 from pathlib import Path
 import re
 p = Path("debian/config/arm64/defines.toml")
 t = p.read_text()
-for f in ('v8-rt', '2712'):
+drop = [f for f in ('v8', 'v8-rt', '2712') if f != '$FLAVOUR']
+for f in drop:
     t = re.sub(r"\[\[flavour\]\]\nname = '" + f + r"'(?:\n(?!\[\[).*)*\n*", "", t)
-for f in ('v8-rt', '2712'):
+for f in drop:
     t = re.sub(r"\[\[featureset\.flavour\]\]\nname = '" + f + r"'\n", "", t)
 p.write_text(t)
 PY
 
-NEW_VER="${LATEST_VER}+isacva48.${VA48_REV}"
+NEW_VER="${LATEST_VER}+${SUFFIX}.${BUILD_REV}"
 TS="$(LC_ALL=C date -R)"
-python3 <<PY
+if [ "$TARGET" = rpi4 ]; then
+  CHANGE="  * Local build: enable CONFIG_ARM64_VA_BITS_48 on arm64 v8 flavour
+    to fix Google TCMalloc startup crash on Pi 4 (Envoy / cilium-envoy).
+    PGTABLE_LEVELS=4 implied. 4K page size preserved."
+else
+  CHANGE="  * Local build of the arm64 2712 flavour for Pi 5. VA bits and 16K
+    pages unchanged."
+fi
+CHANGE="$CHANGE
+  * Enable DEBUG_INFO_BTF(_MODULES), INET_UDP_DIAG and INET_DIAG_DESTROY
+    for Cilium.
+    Other flavours NOT built here.
+  * Based on raspberrypi/linux $LATEST_VER (source verified by sha256)." python3 <<PY
+import os
 from pathlib import Path
 p = Path("debian/changelog")
 old = p.read_text()
-header = "linux (${NEW_VER}) trixie; urgency=medium\n\n"
-body = (
-    "  * Local build: enable CONFIG_ARM64_VA_BITS_48 on arm64 v8 flavour\n"
-    "    to fix Google TCMalloc startup crash on Pi 4 (Envoy / cilium-envoy).\n"
-    "    PGTABLE_LEVELS=4 implied. 4K page size preserved.\n"
-    "  * Enable DEBUG_INFO_BTF(_MODULES), INET_UDP_DIAG and INET_DIAG_DESTROY\n"
-    "    for Cilium.\n"
-    "    Other flavours (v8-rt, 2712, v6, v7) NOT built here.\n"
-    "  * Based on raspberrypi/linux $LATEST_VER (source verified by sha256).\n"
-    "\n"
-    " -- Isac Yoo <isac@runbear.io>  ${TS}\n"
-    "\n"
-)
+header = "linux (${NEW_VER}) ${SUITE}; urgency=medium\n\n"
+body = os.environ["CHANGE"] + "\n\n -- Isac Yoo <isac@runbear.io>  ${TS}\n\n"
 p.write_text(header + body + old)
 PY
 # Drop the official `1:<ORIG_VER>-1+rpt1` entry so the gencontrol ABINAME stays
 # as plain `+rpt` (matching the official package name), instead of `+rpt+1`
 # which would collide with z50-raspi-firmware's `sort -V` check on the next
 # install.
-sed -i "/^linux (1:${ORIG_VER}-1+rpt1) trixie;/,/^ -- Serge Schneider/d" debian/changelog
+sed -i "/^linux (1:${ORIG_VER}-1+rpt1) ${SUITE};/,/^ -- Serge Schneider/d" debian/changelog
 head -10 debian/changelog
 
 echo "[7/7] 컨테이너 안에서 build (host arch에 맞춰 cross/native 자동 분기)..."
@@ -170,8 +192,9 @@ common_profiles="nocheck pkg.linux.mintools pkg.linux.nokerneldoc pkg.linux.noso
 if [ "$container_arch" = "amd64" ]; then
     # Cross-build amd64 -> arm64.
     # `-d` skips dpkg-checkbuilddeps because the union Build-Depends-Arch
-    # references `gcc-14-for-host` (sid-only virtual package not in trixie).
-    # The real aarch64 toolchain (crossbuild-essential-arm64) IS installed.
+    # references `gcc-<N>-for-host` (sid-only virtual package not in
+    # trixie/bookworm). The real aarch64 toolchain (crossbuild-essential-arm64)
+    # IS installed.
     profiles="cross $common_profiles"
     arch_flag="-aarm64"
     dep_flag="-d"
@@ -179,7 +202,7 @@ elif [ "$container_arch" = "arm64" ]; then
     # Native arm64. No cross profile and no arch override needed.
     profiles="$common_profiles"
     arch_flag=""
-    # Same `gcc-14-for-host` false positive as the cross path.
+    # Same `gcc-<N>-for-host` false positive as the cross path.
     dep_flag="-d"
 else
     echo "unsupported container arch: $container_arch" >&2

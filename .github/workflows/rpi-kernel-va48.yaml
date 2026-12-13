@@ -1,14 +1,17 @@
-name: RPi v8 kernel (VA_BITS=48)
+name: RPi kernels (rpi4 VA_BITS=48, rpi5 2712)
 
-# Builds a custom linux-image-rpi-v8 package with CONFIG_ARM64_VA_BITS=48
-# whenever RPi publishes a new linux source version in their trixie archive
-# or the build itself changes.
+# Builds custom Raspberry Pi kernel packages from the official RPi Debian
+# source whenever RPi publishes a new linux source version or the build itself
+# changes. One matrix entry per node (see tools/rpi-kernel-va48/build.sh):
+#
+# - rpi4: trixie source, v8 flavour, VA_BITS=48 + Cilium options
+# - rpi5: bookworm source, 2712 flavour, Cilium options only
 #
 # - daily schedule: checks the archive for a new source version
 # - the release tag combines the RPi source version with the build revision
 #   from tools/rpi-kernel-va48/revision.sh, which grows with every commit
 #   touching the build inputs (Dockerfile, build.sh)
-# - if a GitHub release for that tag already exists, the workflow exits
+# - if a GitHub release for that tag already exists, that target is skipped
 #   without spending build minutes
 # - otherwise it builds and publishes a release with the resulting .deb
 #   files attached as assets
@@ -39,14 +42,35 @@ permissions:
   contents: write
 
 jobs:
-  check:
-    name: Check for new RPi source version
-    runs-on: ubuntu-latest
-    outputs:
-      should_build: ${{ steps.check.outputs.should_build }}
-      latest_version: ${{ steps.check.outputs.latest_version }}
-      release_tag: ${{ steps.check.outputs.release_tag }}
-      build_revision: ${{ steps.check.outputs.build_revision }}
+  build:
+    name: ${{ matrix.target }} (${{ matrix.suite }}/${{ matrix.flavour }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: rpi4
+            suite: trixie
+            flavour: v8
+            other_flavour: '2712'
+            suffix: isacva48
+            tag_prefix: rpi-kernel-va48
+            kernel_img: kernel8.img
+            initramfs: initramfs8
+            title: RPi v8 kernel (VA_BITS=48)
+          - target: rpi5
+            suite: bookworm
+            flavour: '2712'
+            other_flavour: v8
+            suffix: isacbtf
+            tag_prefix: rpi-kernel-2712
+            kernel_img: kernel_2712.img
+            initramfs: initramfs_2712
+            title: RPi 2712 kernel (BTF)
+    env:
+      BUILD_DIR: ${{ github.workspace }}/build-work
+      TARGET: ${{ matrix.target }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,17 +85,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ github.event.inputs.force }}
+          SUITE: ${{ matrix.suite }}
+          SUFFIX: ${{ matrix.suffix }}
+          TAG_PREFIX: ${{ matrix.tag_prefix }}
         # language=Bash
         run: |
           set -euo pipefail
 
           curl -sfL -m 30 \
-            https://archive.raspberrypi.com/debian/dists/trixie/main/source/Sources.gz \
+            "https://archive.raspberrypi.com/debian/dists/$SUITE/main/source/Sources.gz" \
             -o /tmp/Sources.gz
           gunzip -c /tmp/Sources.gz > /tmp/Sources.txt
           LATEST=$(awk '/^Package: linux$/{found=1; next} found && /^Version:/{print $2; exit} /^$/{found=0}' /tmp/Sources.txt)
           [ -n "$LATEST" ] || { echo "FAIL: archive does not expose src:linux"; exit 1; }
-          echo "Latest RPi source version: $LATEST"
+          echo "Latest RPi $SUITE source version: $LATEST"
 
           # Sanitize for use as a git tag: replace ':' and '+' (both legal in
           # Debian versions, illegal/unsafe in tag refs / release asset URLs).
@@ -79,7 +106,7 @@ jobs:
           TAG_VER="${TAG_VER//+/-}"
           REV=$(tools/rpi-kernel-va48/revision.sh)
           echo "Build revision: $REV"
-          TAG="rpi-kernel-va48-${TAG_VER}-isacva48.${REV}"
+          TAG="${TAG_PREFIX}-${TAG_VER}-${SUFFIX}.${REV}"
           {
             echo "build_revision=$REV"
             echo "release_tag=$TAG"
@@ -101,48 +128,42 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
-    name: Native arm64 build & publish release
-    needs: check
-    if: needs.check.outputs.should_build == 'true'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    env:
-      BUILD_DIR: ${{ github.workspace }}/build-work
-      VA48_REV: ${{ needs.check.outputs.build_revision }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Build kernel packages
-        # build.sh runs everything inside a `debian:trixie` container and
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          BUILD_REV: ${{ steps.check.outputs.build_revision }}
+        # build.sh runs everything inside a `debian:<suite>` container and
         # picks cross vs native automatically from the container's own arch.
         # language=Bash
         run: |
           set -ex
           bash tools/rpi-kernel-va48/build.sh
-
-      - name: List artifacts
-        # language=Bash
-        run: |
-          set -ex
           ls -la "$BUILD_DIR/out/"
 
-      - name: Sanity check - VA_BITS=48 baked into the kernel config
+      - name: Sanity check - kernel config
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          FLAVOUR: ${{ matrix.flavour }}
+          SUFFIX: ${{ matrix.suffix }}
         # language=Bash
         run: |
           set -ex
           shopt -s nullglob
-          IMAGE_DEBS=("$BUILD_DIR"/out/linux-image-6.*+rpt-rpi-v8_*+isacva48.*_arm64.deb)
+          IMAGE_DEBS=("$BUILD_DIR"/out/linux-image-6.*+rpt-rpi-"$FLAVOUR"_*+"$SUFFIX".*_arm64.deb)
           IMAGE_DEB=${IMAGE_DEBS[0]:-}
           tmp=$(mktemp -d)
           dpkg-deb -x "$IMAGE_DEB" "$tmp"
           CONFIGS=("$tmp"/boot/config-*)
           CFG=${CONFIGS[0]:-}
-          grep -E '^CONFIG_ARM64_VA_BITS|^CONFIG_PGTABLE_LEVELS|^CONFIG_ARM64_4K_PAGES' "$CFG"
-          grep -q '^CONFIG_ARM64_VA_BITS=48$' "$CFG"
-          grep -q '^CONFIG_PGTABLE_LEVELS=4$' "$CFG"
-          grep -q '^CONFIG_ARM64_4K_PAGES=y$' "$CFG"
+          grep -E '^CONFIG_ARM64_VA_BITS|^CONFIG_PGTABLE_LEVELS|^CONFIG_ARM64_(4|16)K_PAGES' "$CFG"
+          if [ "$TARGET" = rpi4 ]; then
+            grep -q '^CONFIG_ARM64_VA_BITS=48$' "$CFG"
+            grep -q '^CONFIG_PGTABLE_LEVELS=4$' "$CFG"
+            grep -q '^CONFIG_ARM64_4K_PAGES=y$' "$CFG"
+          else
+            grep -q '^CONFIG_ARM64_VA_BITS=47$' "$CFG"
+            grep -q '^CONFIG_ARM64_16K_PAGES=y$' "$CFG"
+          fi
           grep -E '^CONFIG_(DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|INET_UDP_DIAG|INET_DIAG_DESTROY)=' "$CFG"
           grep -q '^CONFIG_DEBUG_INFO_BTF=y$' "$CFG"
           grep -q '^CONFIG_DEBUG_INFO_BTF_MODULES=y$' "$CFG"
@@ -152,29 +173,48 @@ jobs:
           rm -rf "$tmp"
 
       - name: Publish GitHub release
+        if: steps.check.outputs.should_build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.check.outputs.release_tag }}
-          LATEST: ${{ needs.check.outputs.latest_version }}
+          TAG: ${{ steps.check.outputs.release_tag }}
+          LATEST: ${{ steps.check.outputs.latest_version }}
+          REV: ${{ steps.check.outputs.build_revision }}
+          FLAVOUR: ${{ matrix.flavour }}
+          OTHER_FLAVOUR: ${{ matrix.other_flavour }}
+          SUFFIX: ${{ matrix.suffix }}
+          KERNEL_IMG: ${{ matrix.kernel_img }}
+          INITRAMFS: ${{ matrix.initramfs }}
+          TITLE: ${{ matrix.title }}
         # language=Bash
         run: |
           set -ex
 
+          # Backticks are literal Markdown in the release notes.
+          # shellcheck disable=SC2016
+          if [ "$TARGET" = rpi4 ]; then
+            SUMMARY='Custom RPi v8 kernel for rpi4 with `CONFIG_ARM64_VA_BITS=48`
+          (PGTABLE_LEVELS=4, 4K pages preserved) plus kernel BTF and
+          `INET_UDP_DIAG` / `INET_DIAG_DESTROY` for Cilium.'
+          else
+            SUMMARY='Custom RPi 2712 kernel for rpi5 with kernel BTF and
+          `INET_UDP_DIAG` / `INET_DIAG_DESTROY` for Cilium. VA bits and 16K
+          pages are unchanged.'
+          fi
+
           NOTES_FILE=$(mktemp)
           cat > "$NOTES_FILE" <<'BODY_EOF'
-          Custom RPi v8 kernel for rpi4 with `CONFIG_ARM64_VA_BITS=48`
-          (PGTABLE_LEVELS=4, 4K pages preserved).
+          __SUMMARY__
 
           Based on upstream raspberrypi/linux source version `__LATEST__`.
           Package names are identical to the official RPi packages so
           `dpkg -i` overwrites them in place. Version suffix
-          `+isacva48.__REV__` ranks higher than `+rpt1` and than earlier
-          VA48 builds of the same source version.
+          `+__SUFFIX__.__REV__` ranks higher than `+rpt1` and than earlier
+          builds of the same source version.
 
           See [tools/rpi-kernel-va48/README.md](https://github.com/__REPO__/blob/master/tools/rpi-kernel-va48/README.md)
           for build details and the underlying rationale.
 
-          ## Install on rpi4
+          ## Install on __TARGET__
 
           ### 1) Cache the stock build for offline downgrade
 
@@ -182,16 +222,15 @@ jobs:
 
           ```bash
           # FAT32 backup of the currently-running kernel — accessible from
-          # a rescue host even when rpi4 won't boot.
-          sudo cp -n /boot/firmware/kernel8.img  /boot/firmware/kernel8.img.stable-backup
-          sudo cp -n /boot/firmware/initramfs8   /boot/firmware/initramfs8.stable-backup
+          # a rescue host even when __TARGET__ won't boot.
+          sudo cp -n /boot/firmware/__KERNEL_IMG__  /boot/firmware/__KERNEL_IMG__.stable-backup
+          sudo cp -n /boot/firmware/__INITRAMFS__   /boot/firmware/__INITRAMFS__.stable-backup
 
           # Package-level backup, used to repair the rootfs after a rescue boot.
           sudo mkdir -p /var/backups/rpi-stable
           cd /var/backups/rpi-stable
-          sudo apt-get download \
-            linux-image-rpi-v8 linux-base-rpi-v8 linux-headers-rpi-v8 \
-            "linux-image-$(uname -r)" "linux-headers-$(uname -r)" "linux-base-$(uname -r)"
+          sudo apt-get download __META__ \
+            __VERSIONED__
           ```
 
           ### 2) Install the custom build
@@ -205,81 +244,108 @@ jobs:
           BASE="https://github.com/__REPO__/releases/download/$TAG"
           __DOWNLOAD_CMD__
 
-          # Replace the metapackages.
-          sudo apt-mark unhold linux-image-rpi-v8 linux-base-rpi-v8 linux-headers-rpi-v8 2>/dev/null || true
+          # The rebuilt common headers package replaces the official one, which
+          # the other flavour's official headers pin to an exact version.
+          # Remove those headers; the other flavour's kernel image stays.
+          dpkg-query -W -f='${Package}\n' 'linux-headers-*-rpi-__OTHER_FLAVOUR__' 'linux-headers-rpi-__OTHER_FLAVOUR__' 2>/dev/null \
+            | xargs -r sudo apt-get purge -y
 
-          sudo dpkg -i \
-            linux-kbuild-*+rpt_*_arm64.deb \
-            linux-headers-*+rpt-common-rpi_*_all.deb \
-            linux-base-*+rpt-rpi-v8_*_arm64.deb \
-            linux-headers-*+rpt-rpi-v8_*_arm64.deb \
-            linux-image-*+rpt-rpi-v8_*_arm64.deb \
-            linux-base-rpi-v8_*_arm64.deb \
-            linux-headers-rpi-v8_*_arm64.deb \
-            linux-image-rpi-v8_*_arm64.deb
+          # Replace the metapackages.
+          sudo apt-mark unhold __META__ 2>/dev/null || true
+
+          __INSTALL_CMD__
 
           # Re-hold so apt cannot silently roll back to +rpt1 when RPi cuts
-          # a new stable — the workflow publishes a fresh VA48 release on
-          # its next daily run instead.
-          sudo apt-mark hold linux-image-rpi-v8 linux-base-rpi-v8 linux-headers-rpi-v8
+          # a new stable — the workflow publishes a fresh release on its next
+          # daily run instead.
+          sudo apt-mark hold __META__
 
-          # Verify VA_BITS=48 baked in + firmware copy matches /boot/vmlinuz-*.
-          KVER=$(ls -1 /boot/config-*+rpt-rpi-v8 | sed 's,/boot/config-,,' | tail -1)
-          grep '^CONFIG_ARM64_VA_BITS=' "/boot/config-$KVER"   # → 48
-          md5sum /boot/firmware/kernel8.img "/boot/vmlinuz-$KVER"
+          # Verify BTF baked in + firmware copy matches /boot/vmlinuz-*.
+          KVER=$(ls -1 /boot/config-*+rpt-rpi-__FLAVOUR__ | sed 's,/boot/config-,,' | tail -1)
+          grep -E '^CONFIG_(ARM64_VA_BITS|DEBUG_INFO_BTF)=' "/boot/config-$KVER"
+          md5sum /boot/firmware/__KERNEL_IMG__ "/boot/vmlinuz-$KVER"
 
           sudo reboot
           ```
 
-          After reboot `uname -r` is unchanged (`+rpt-rpi-v8`); only
-          `CONFIG_ARM64_VA_BITS=48` differs from the stock build.
+          After reboot `uname -r` is unchanged (`+rpt-rpi-__FLAVOUR__`) and
+          `/sys/kernel/btf/vmlinux` exists.
 
           ## Recovery from a boot failure
 
           If the new kernel panics, RPi firmware has no automatic fallback.
-          Power off, pull the microSD, and mount it externally on a rescue
+          Power off, pull the boot medium, and mount it externally on a rescue
           host.
 
           ### 1) Restore the stock kernel on the FAT32 boot partition
 
           ```bash
-          cp kernel8.img.stable-backup  kernel8.img
-          cp initramfs8.stable-backup   initramfs8
+          cp __KERNEL_IMG__.stable-backup  __KERNEL_IMG__
+          cp __INITRAMFS__.stable-backup   __INITRAMFS__
           sync
           ```
 
-          ### 2) Boot rpi4 and reinstall the stock packages
+          ### 2) Boot __TARGET__ and reinstall the stock packages
 
           ```bash
-          sudo apt-mark unhold linux-image-rpi-v8 linux-base-rpi-v8 linux-headers-rpi-v8
+          sudo apt-mark unhold __META__
           sudo dpkg -i /var/backups/rpi-stable/*.deb
           ```
           BODY_EOF
 
-          # Explicit asset list for the wget step; the -dbg/-dbgsym/libc-dev
-          # packages are not installed on rpi4, so they are not downloaded.
+          # Explicit asset lists from what this build produced (the bookworm
+          # packaging has no linux-base-* packages, the trixie one does).
+          # -dbg/-dbgsym/libc-dev are not installed on the node, so they are
+          # not downloaded; linux-support is downloaded but not installed.
           mapfile -t DEBS < <(find "$BUILD_DIR/out" -maxdepth 1 -name '*.deb' -printf '%f\n' \
             | grep -Ev -- '-dbg_|-dbgsym_|^linux-libc-dev_' | sort)
           (( ${#DEBS[@]} > 0 ))
+          mapfile -t INSTALL < <(printf '%s\n' "${DEBS[@]}" | grep -v '^linux-support-')
+          # Metapackages (linux-{image,base,headers}-rpi-<flavour>) get held.
+          META=$(printf '%s\n' "${DEBS[@]}" | sed -n "s/^\(linux-[a-z]*-rpi-${FLAVOUR}\)_.*/\1/p" | paste -sd' ')
+          [ -n "$META" ]
+          # Versioned packages for the running kernel, for the stock backup.
+          # shellcheck disable=SC2016
+          VERSIONED=$(printf '%s\n' "${DEBS[@]}" \
+            | sed -n "s/^linux-\([a-z]*\)-[0-9][^_]*-rpi-${FLAVOUR}_.*/\"linux-\1-\$(uname -r)\"/p" \
+            | sort -u | paste -sd' ')
           DOWNLOAD_FILE=$(mktemp)
           {
             printf 'wget --no-verbose'
-            # $BASE is expanded on rpi4 by the reader's shell, not here.
+            # $BASE is expanded on the node by the reader's shell, not here.
             # shellcheck disable=SC2016
             printf ' \\\n  "$BASE/%s"' "${DEBS[@]}"
             printf '\n'
           } > "$DOWNLOAD_FILE"
+          INSTALL_FILE=$(mktemp)
+          {
+            printf 'sudo dpkg -i'
+            printf ' \\\n  %s' "${INSTALL[@]}"
+            printf '\n'
+          } > "$INSTALL_FILE"
+          SUMMARY_FILE=$(mktemp)
+          printf '%s\n' "$SUMMARY" > "$SUMMARY_FILE"
 
           sed -i \
+            -e "/^__SUMMARY__\$/{r $SUMMARY_FILE" -e 'd}' \
             -e "s|__LATEST__|${LATEST}|g" \
-            -e "s|__REV__|${VA48_REV}|g" \
+            -e "s|__SUFFIX__|${SUFFIX}|g" \
+            -e "s|__REV__|${REV}|g" \
             -e "s|__TAG__|${TAG}|g" \
             -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+            -e "s|__TARGET__|${TARGET}|g" \
+            -e "s|__OTHER_FLAVOUR__|${OTHER_FLAVOUR}|g" \
+            -e "s|__FLAVOUR__|${FLAVOUR}|g" \
+            -e "s|__KERNEL_IMG__|${KERNEL_IMG}|g" \
+            -e "s|__INITRAMFS__|${INITRAMFS}|g" \
+            -e "s|__META__|${META}|g" \
+            -e "s|__VERSIONED__|${VERSIONED}|g" \
             -e "/^__DOWNLOAD_CMD__\$/{r $DOWNLOAD_FILE" -e 'd}' \
+            -e "/^__INSTALL_CMD__\$/{r $INSTALL_FILE" -e 'd}' \
             "$NOTES_FILE"
 
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "RPi v8 kernel (VA_BITS=48) — ${LATEST}+isacva48.${VA48_REV}" \
+            --title "${TITLE} — ${LATEST}+${SUFFIX}.${REV}" \
             --notes-file "$NOTES_FILE" \
             "$BUILD_DIR"/out/*.deb
