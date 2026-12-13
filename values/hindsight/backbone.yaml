@@ -30,7 +30,10 @@ api:
     # Unset, gpt-6-luna spent ~3.1k reasoning tokens and a median 27 s per consolidation
     # call. Upstream's performance guide recommends low effort for consolidation.
     HINDSIGHT_API_CONSOLIDATION_LLM_REASONING_EFFORT: "low"
-    # LLM: OpenAI with the key shared with embeddings (HINDSIGHT_API_LLM_API_KEY from hindsight-secrets).
+    # LLM: the shared OpenAI-compatible model API (key, base URL and Cloudflare Access
+    # headers come from hindsight-secrets). On 2026-12-13, replaying 46 production calls,
+    # it returned valid JSON for 44 (api.openai.com: 46) at ~2x the median latency; every
+    # LLM caller here is asynchronous except reflect.
     # gpt-6-luna ranks #2 on Hindsight 1.2.0's retain and all-operations leaderboards at the lowest cost.
     HINDSIGHT_API_LLM_PROVIDER: "openai"
     HINDSIGHT_API_LLM_MODEL: "gpt-6-luna"
