@@ -30,7 +30,9 @@
 #   enable what Cilium uses but the stock config leaves out: kernel/module BTF
 #   (BPF masquerade's verifier and CO-RE helper checks) and INET_UDP_DIAG +
 #   INET_DIAG_DESTROY (so socket LB can close sockets still connected to
-#   deleted service backends).
+#   deleted service backends). Both also build the NVMe/TCP initiator
+#   (nvme-tcp, nvme-fabrics) the stock config leaves out, which pillar-csi
+#   volumes need.
 #
 # Usage:
 #   bash tools/rpi-kernel-va48/build.sh              # rpi4
@@ -128,8 +130,11 @@ CONFIG_DEBUG_INFO_BTF=y
 CONFIG_DEBUG_INFO_BTF_MODULES=y
 CONFIG_INET_UDP_DIAG=m
 CONFIG_INET_DIAG_DESTROY=y
+
+## homelab: NVMe/TCP initiator for pillar-csi volumes (selects NVME_FABRICS)
+CONFIG_NVME_TCP=m
 KCONFIG
-echo "   appended Cilium BTF + socket-diag options"
+echo "   appended Cilium BTF + socket-diag + NVMe/TCP options"
 
 echo "[6/7] defines.toml: $FLAVOUR flavour만 남기고 나머지 rpi flavour 제거 + changelog 패치..."
 python3 <<PY
@@ -157,7 +162,7 @@ else
 fi
 CHANGE="$CHANGE
   * Enable DEBUG_INFO_BTF(_MODULES), INET_UDP_DIAG and INET_DIAG_DESTROY
-    for Cilium.
+    for Cilium, and NVME_TCP.
     Other flavours NOT built here.
   * Based on raspberrypi/linux $LATEST_VER (source verified by sha256)." python3 <<PY
 import os

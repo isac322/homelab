@@ -1,18 +1,18 @@
 # Per-node NVMe/TCP DKMS declarations.
-# Every node that needs supplemental NVMe/TCP modules gets its own DKMS
+# Nodes whose kernel we build ourselves (rpi4, rpi5, rock5bp, n2p1, n2p2)
+# compile NVMe/TCP in their kernel tree. Every other node that needs
+# supplemental NVMe/TCP modules gets its own DKMS
 # package, which builds for any kernel of the declared stable series whose
 # NVMe ABI matches the shipped headers. The package keeps the shared NVMe
 # headers from the node's upstream release (`baseline`) and replaces only the
 # transport sources with the newest release of the same stable series that
 # compiles and links against the node's real kernel (`transport`).
 #
-# `role`, `modules` and `patches` are human decisions. `kernelRelease`,
+# `role` and `modules` are human decisions. `kernelRelease`,
 # `headersPackage`, `baseline` and `transport` are written by `nix run
 # .#nvme-tcp-dkms -- select <host>`, which test-builds the candidates on the
 # node itself; `kernelRelease` records the kernel `select` validated against
-# and does not pin the build. `patches` (optional, default none) names local
-# backports in nix/pkgs/nvme-tcp-dkms-patches/<name>.patch, applied in order
-# over the transport sources when the package is built.
+# and does not pin the build.
 { lib, topology }:
 let
   declared = builtins.fromJSON (builtins.readFile ./nvme-tcp-dkms.json);
@@ -28,19 +28,10 @@ let
         "nvme-tcp"
       ];
     };
-    target = {
-      packageName = "nvmet-tcp-target-dkms";
-      dkmsName = "nvmet-tcp-target";
-      subdir = "target";
-      allowedModules = [ "nvmet-tcp" ];
-      # Kernels without the NVMe target core cannot load nvmet-tcp at all.
-      coreConfig = "CONFIG_NVME_TARGET";
-    };
   };
   moduleSources = {
     nvme-fabrics = "fabrics.c";
     nvme-tcp = "tcp.c";
-    nvmet-tcp = "tcp.c";
   };
   sriSha256 = hash: builtins.match "sha256-[A-Za-z0-9+/]{43}=" hash != null;
   release = builtins.match "([0-9]+)\\.([0-9]+)(\\.([0-9]+))?";
@@ -62,22 +53,10 @@ let
     let
       role = roles.${decl.role};
       node = topology.nodes.${name};
-      patches = decl.patches or [ ];
-      patchFile = patch: ../pkgs/nvme-tcp-dkms-patches + "/${patch}.patch";
-      patchFiles = map patchFile patches;
       # Debian and pacman both accept this, and it changes whenever the
       # baseline or the transport release changes. The kernel release is no
-      # longer part of it: one package build covers the whole series. Local
-      # patches add a "+p<hash>" marker over their contents, so a changed
-      # patch set also changes the DKMS source tree's version.
-      patchMarker =
-        lib.optionalString (patches != [ ])
-          "+p${
-            builtins.substring 0 8 (
-              builtins.hashString "sha256" (lib.concatMapStrings builtins.readFile patchFiles)
-            )
-          }";
-      version = "${decl.transport.version}+${decl.baseline.version}${patchMarker}";
+      # longer part of it: one package build covers the whole series.
+      version = "${decl.transport.version}+${decl.baseline.version}";
       # Distro package release; bump it when the packaging itself (dkms.conf,
       # the ABI check) changes for the same sources so nodes pick it up.
       packageVersion = "${version}-2";
@@ -110,10 +89,6 @@ let
     assert lib.assertMsg (
       sriSha256 decl.baseline.hash && sriSha256 decl.transport.hash
     ) "nvme-tcp-dkms: ${name} source hashes must be SRI sha256";
-    assert lib.assertMsg (lib.all
-      (patch: builtins.match "[A-Za-z0-9._-]+" patch != null && builtins.pathExists (patchFile patch))
-      patches
-    ) "nvme-tcp-dkms: ${name} patches must name files in nix/pkgs/nvme-tcp-dkms-patches/<name>.patch";
     decl
     // {
       inherit
@@ -122,8 +97,6 @@ let
         packageVersion
         series
         packageFormat
-        patches
-        patchFiles
         ;
       inherit (role)
         packageName

@@ -1,4 +1,4 @@
-# Custom RPi kernels: rpi4 (`VA_BITS=48` + BTF) and rpi5 (BTF)
+# Custom RPi kernels: rpi4 (`VA_BITS=48` + BTF) and rpi5 (BTF), both with NVMe/TCP
 
 One build script, two targets selected by `TARGET`:
 
@@ -11,8 +11,8 @@ The suite must match the node's Debian release: `linux-kbuild` host tools
 (used by DKMS) link against the builder's glibc. When rpi5 moves to trixie,
 switch its suite in `build.sh` and the workflow matrix.
 
-**rpi5** only appends the Cilium block below to `config.2712`; VA bits
-(47) and 16K pages stay as shipped. RPi does not ship BTF on any flavour
+**rpi5** only appends the Cilium and NVMe/TCP blocks below to
+`config.2712`; VA bits (47) and 16K pages stay as shipped. RPi does not ship BTF on any flavour
 ([raspberrypi/linux#6622](https://github.com/raspberrypi/linux/issues/6622)),
 and an external BTF file does not satisfy the kernel verifier for Cilium's BPF
 masquerade, so the kernel has to be rebuilt.
@@ -36,12 +36,19 @@ The build changes these Kconfig options in the upstream RPi source
 +CONFIG_DEBUG_INFO_BTF_MODULES=y
 +CONFIG_INET_UDP_DIAG=m
 +CONFIG_INET_DIAG_DESTROY=y
++# NVMe/TCP initiator for pillar-csi volumes (selects NVME_FABRICS)
++CONFIG_NVME_TCP=m
 ```
 
 Everything else (page size, RPi downstream patches, device trees, overlays)
 is the unmodified upstream RPi v8 build. VA_BITS=48 implies
 `CONFIG_PGTABLE_LEVELS=4`. The debug info only feeds BTF generation; the
 `-dbg` packages it produces are not published.
+
+The stock RPi config leaves the NVMe/TCP initiator out, so both nodes used
+to get `nvme-tcp`/`nvme-fabrics` from the `nvme-tcp-host-dkms` package. The
+kernel now builds them from its own tree; the install steps purge that
+package, whose copy in `updates/` would otherwise take precedence.
 
 ## Automation
 
@@ -175,8 +182,14 @@ sudo dpkg -i \
 # its next daily run instead.
 sudo apt-mark hold linux-image-rpi-v8 linux-base-rpi-v8 linux-headers-rpi-v8
 
-# Verify VA_BITS=48 and BTF baked in + firmware copy matches /boot/vmlinuz-*.
+# The kernel ships nvme-tcp/nvme-fabrics; remove the former DKMS package.
+dpkg-query -W -f='${Package}\n' nvme-tcp-host-dkms 2>/dev/null \
+  | xargs -r sudo apt-get purge -y
+
+# Verify VA_BITS=48 and BTF baked in, the in-tree nvme-tcp, and that the
+# firmware copy matches /boot/vmlinuz-*.
 KVER=$(ls -1 /boot/config-*+rpt-rpi-v8 | sed 's,/boot/config-,,' | tail -1)
+sudo /usr/sbin/modinfo -k "$KVER" -n nvme-tcp       # → …/kernel/drivers/nvme/host/
 grep '^CONFIG_ARM64_VA_BITS=' "/boot/config-$KVER"   # → 48
 grep '^CONFIG_DEBUG_INFO_BTF=' "/boot/config-$KVER"  # → y
 md5sum /boot/firmware/kernel8.img "/boot/vmlinuz-$KVER"

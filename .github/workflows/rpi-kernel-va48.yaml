@@ -4,8 +4,8 @@ name: RPi kernels (rpi4 VA_BITS=48, rpi5 2712)
 # source whenever RPi publishes a new linux source version or the build itself
 # changes. One matrix entry per node (see tools/rpi-kernel-va48/build.sh):
 #
-# - rpi4: trixie source, v8 flavour, VA_BITS=48 + Cilium options
-# - rpi5: bookworm source, 2712 flavour, Cilium options only
+# - rpi4: trixie source, v8 flavour, VA_BITS=48 + Cilium and NVMe/TCP options
+# - rpi5: bookworm source, 2712 flavour, Cilium and NVMe/TCP options only
 #
 # - daily schedule: checks the archive for a new source version
 # - the release tag combines the RPi source version with the build revision
@@ -169,6 +169,10 @@ jobs:
           grep -q '^CONFIG_DEBUG_INFO_BTF_MODULES=y$' "$CFG"
           grep -q '^CONFIG_INET_UDP_DIAG=[ym]$' "$CFG"
           grep -q '^CONFIG_INET_DIAG_DESTROY=y$' "$CFG"
+          grep -E '^CONFIG_NVME_(FABRICS|TCP)=' "$CFG"
+          grep -q '^CONFIG_NVME_TCP=m$' "$CFG"
+          find "$tmp/lib/modules" -name 'nvme-tcp.ko*' | grep -q .
+          find "$tmp/lib/modules" -name 'nvme-fabrics.ko*' | grep -q .
           ls -l "$IMAGE_DEB"
           rm -rf "$tmp"
 
@@ -194,10 +198,12 @@ jobs:
           if [ "$TARGET" = rpi4 ]; then
             SUMMARY='Custom RPi v8 kernel for rpi4 with `CONFIG_ARM64_VA_BITS=48`
           (PGTABLE_LEVELS=4, 4K pages preserved) plus kernel BTF and
-          `INET_UDP_DIAG` / `INET_DIAG_DESTROY` for Cilium.'
+          `INET_UDP_DIAG` / `INET_DIAG_DESTROY` for Cilium, and the in-tree
+          NVMe/TCP initiator (`nvme-tcp`, `nvme-fabrics`).'
           else
             SUMMARY='Custom RPi 2712 kernel for rpi5 with kernel BTF and
-          `INET_UDP_DIAG` / `INET_DIAG_DESTROY` for Cilium. VA bits and 16K
+          `INET_UDP_DIAG` / `INET_DIAG_DESTROY` for Cilium, and the in-tree
+          NVMe/TCP initiator (`nvme-tcp`, `nvme-fabrics`). VA bits and 16K
           pages are unchanged.'
           fi
 
@@ -260,8 +266,15 @@ jobs:
           # daily run instead.
           sudo apt-mark hold __META__
 
-          # Verify BTF baked in + firmware copy matches /boot/vmlinuz-*.
+          # The kernel ships nvme-tcp/nvme-fabrics. A DKMS copy would sit in
+          # updates/ and take precedence, so remove the former package.
+          dpkg-query -W -f='${Package}\n' nvme-tcp-host-dkms 2>/dev/null \
+            | xargs -r sudo apt-get purge -y
+
+          # Verify BTF baked in, the in-tree nvme-tcp, and that the firmware
+          # copy matches /boot/vmlinuz-*.
           KVER=$(ls -1 /boot/config-*+rpt-rpi-__FLAVOUR__ | sed 's,/boot/config-,,' | tail -1)
+          sudo /usr/sbin/modinfo -k "$KVER" -n nvme-tcp   # → …/kernel/drivers/nvme/host/nvme-tcp.ko*
           grep -E '^CONFIG_(ARM64_VA_BITS|DEBUG_INFO_BTF)=' "/boot/config-$KVER"
           md5sum /boot/firmware/__KERNEL_IMG__ "/boot/vmlinuz-$KVER"
 
