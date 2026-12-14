@@ -1,0 +1,10 @@
+PACKAGE_NAME="r8125"
+PACKAGE_VERSION="@VERSION@"
+PROCS_NUM=`nproc`
+[ $PROCS_NUM -gt 16 ] && PROCS_NUM=16
+MAKE="'make' -j$PROCS_NUM KVER=${kernelver} BSRC=/lib/modules/${kernelver} modules"
+CLEAN="'make' KVER=${kernelver} BSRC=/lib/modules/${kernelver} clean"
+BUILT_MODULE_NAME[0]="r8125"
+BUILT_MODULE_LOCATION[0]="src"
+DEST_MODULE_LOCATION[0]="/updates"
+AUTOINSTALL="yes"

@@ -1,0 +1,19 @@
+Source: r8125-dkms
+Section: contrib/kernel
+Priority: optional
+Maintainer: Isac Byeon <isac@runbear.io>
+Build-Depends: debhelper (>= 11~)
+Standards-Version: 4.6.2.1
+Homepage: https://github.com/ewaldc/realtek-r8125-dkms
+
+Package: r8125-dkms
+Architecture: any
+Multi-Arch: foreign
+Depends: dkms (>= 1.95), ${misc:Depends}
+Conflicts: realtek-r8125-dkms
+Replaces: realtek-r8125-dkms
+Description: Realtek RTL8125 driver in DKMS format (ewaldc rewrite)
+  This package provides the source code for the RTL8125 Linux driver,
+  based on ewaldc's rewrite that fixes silent RX data corruption on
+  RK3588/arm64 platforms observed with the vendor driver.
+  Kernel sources or headers are required to compile this module.

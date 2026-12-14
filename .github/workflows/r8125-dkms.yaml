@@ -1,12 +1,14 @@
 name: r8125 DKMS (rock5bp)
 
-# Builds the Realtek r8125 DKMS package from the newest
-# awesometic/realtek-r8125-dkms release for rock5bp (Debian bookworm arm64;
-# see tools/r8125-dkms/build.sh), checks that its module builds for the newest
-# rock5bp kernel, and publishes the .deb as a GitHub release.
+# Builds the Realtek r8125 DKMS package (r8125-dkms) for rock5bp (Debian
+# bookworm arm64) from the head of ewaldc/realtek-r8125-dkms plus the patches
+# in tools/r8125-dkms/patches (see tools/r8125-dkms/build.sh), checks that its
+# module builds for the newest rock5bp kernel, and publishes the .deb as a
+# GitHub release.
 #
-# - daily schedule: resolves the newest upstream release
-# - the release tag combines the upstream release with the build revision
+# - daily schedule: resolves the upstream head commit
+# - the release tag combines the driver version and upstream commit with the
+#   build revision
 #   from tools/r8125-dkms/revision.sh, which grows with every commit touching
 #   the build inputs
 # - if a GitHub release for that tag already exists, the workflow exits
@@ -45,7 +47,7 @@ jobs:
       should_build: ${{ steps.check.outputs.should_build }}
       release_tag: ${{ steps.check.outputs.release_tag }}
       build_revision: ${{ steps.check.outputs.build_revision }}
-      r8125_tag: ${{ steps.check.outputs.r8125_tag }}
+      r8125_commit: ${{ steps.check.outputs.r8125_commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,13 +67,13 @@ jobs:
           set -euo pipefail
           eval "$(tools/r8125-dkms/resolve.sh)"
           REV=$(tools/r8125-dkms/revision.sh)
-          TAG="r8125-dkms-${R8125_TAG}-isac.${REV}"
+          TAG="r8125-dkms-${R8125_VERSION}-${R8125_COMMIT:0:8}-isac.${REV}"
           {
             echo "build_revision=$REV"
             echo "release_tag=$TAG"
-            echo "r8125_tag=$R8125_TAG"
+            echo "r8125_commit=$R8125_COMMIT"
           } >> "$GITHUB_OUTPUT"
-          echo "$R8125_REPO $R8125_TAG, rev $REV → $TAG"
+          echo "$R8125_REPO@$R8125_COMMIT ($R8125_VERSION), rev $REV → $TAG"
 
           if [ "${FORCE:-false}" = "true" ]; then
             echo "Force rebuild requested via workflow_dispatch"
@@ -96,7 +98,7 @@ jobs:
     env:
       BUILD_DIR: ${{ github.workspace }}/build-work
       BUILD_REV: ${{ needs.check.outputs.build_revision }}
-      R8125_TAG: ${{ needs.check.outputs.r8125_tag }}
+      R8125_COMMIT: ${{ needs.check.outputs.r8125_commit }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
@@ -113,8 +115,8 @@ jobs:
         run: |
           set -euo pipefail
           . "$BUILD_DIR/.build-info"
-          bash tools/radxa-kernel-rk2410/dkms-check.sh realtek-r8125 "${R8125_TAG%%-*}" \
-            "$BUILD_DIR/out/realtek-r8125-dkms_${PKG_VERSION}_arm64.deb"
+          bash tools/radxa-kernel-rk2410/dkms-check.sh r8125 "$R8125_VERSION" \
+            "$BUILD_DIR/out/r8125-dkms_${PKG_VERSION}_arm64.deb"
 
       - name: Publish GitHub release
         env:
@@ -123,14 +125,16 @@ jobs:
         run: |
           set -euo pipefail
           . "$BUILD_DIR/.build-info"
-          DEB="realtek-r8125-dkms_${PKG_VERSION}_arm64.deb"
+          DEB="r8125-dkms_${PKG_VERSION}_arm64.deb"
 
           NOTES_FILE=$(mktemp)
           cat > "$NOTES_FILE" <<'BODY_EOF'
-          Realtek r8125 vendor driver in DKMS format for rock5bp (Debian bookworm arm64),
-          built from [`awesometic/realtek-r8125-dkms` `__UPSTREAM__`](https://github.com/awesometic/realtek-r8125-dkms/releases/tag/__UPSTREAM__)
-          with its own Debian packaging. The package also provides, conflicts with and
-          replaces Radxa's `r8125-dkms`, so `radxa-system-config-r8125-dkms` stays installed.
+          ewaldc's rewrite of the Realtek r8125 driver in DKMS format for rock5bp
+          (Debian bookworm arm64), built from
+          [`ewaldc/realtek-r8125-dkms@__SHORT__`](https://github.com/ewaldc/realtek-r8125-dkms/tree/__COMMIT__)
+          (driver __DKMSVER__) plus the fixes in
+          [`tools/r8125-dkms/patches`](https://github.com/__REPO__/tree/master/tools/r8125-dkms/patches).
+          The package is `r8125-dkms`, so `radxa-system-config-r8125-dkms` stays installed.
           Package version `__PKGVER__`; its module built for the newest rock5bp kernel in CI.
 
           See [tools/r8125-dkms/build.sh](https://github.com/__REPO__/blob/master/tools/r8125-dkms/build.sh)
@@ -144,9 +148,9 @@ jobs:
           # rock5bp has curl, not wget.
           curl -fsSLO "https://github.com/__REPO__/releases/download/$TAG/__DEB__"
 
-          # Removes r8125-dkms; DKMS builds realtek-r8125 for the installed kernels.
+          # Upgrades r8125-dkms; DKMS builds r8125 for the installed kernels.
           sudo apt-get install ./__DEB__
-          sudo dkms status -m realtek-r8125
+          sudo dkms status -m r8125
 
           # eth0 runs on r8125: reloading the module drops the connection.
           sudo reboot
@@ -157,9 +161,10 @@ jobs:
           sed -i \
             -e "s|__TAG__|${TAG}|g" \
             -e "s|__DEB__|${DEB}|g" \
-            -e "s|__UPSTREAM__|${R8125_TAG}|g" \
+            -e "s|__COMMIT__|${R8125_COMMIT}|g" \
+            -e "s|__SHORT__|${R8125_COMMIT:0:8}|g" \
             -e "s|__PKGVER__|${PKG_VERSION}|g" \
-            -e "s|__DKMSVER__|${R8125_TAG%%-*}|g" \
+            -e "s|__DKMSVER__|${R8125_VERSION}|g" \
             -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
             "$NOTES_FILE"
 

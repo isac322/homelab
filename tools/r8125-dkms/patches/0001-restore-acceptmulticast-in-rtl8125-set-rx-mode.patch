@@ -1,0 +1,28 @@
+From f80ab1dd4ad6b27a46e646842974338c1783c92d Mon Sep 17 00:00:00 2001
+From: Isac Byeon <isac@runbear.io>
+Date: Sat, 4 Jul 2026 20:37:39 +0900
+Subject: [PATCH] r8125: restore AcceptMulticast in rtl8125_set_rx_mode()
+
+The rewrite dropped the `rx_mode |= AcceptMulticast` present in the
+vendor driver's netdev_for_each_mc_addr() loop, so the multicast hash
+filter was programmed but multicast acceptance was never enabled in
+RxConfig. All multicast (mDNS, IGMP, ...) was filtered by the NIC
+unless ALLMULTI or PROMISC was set.
+
+Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
+---
+ src/r8125_n.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 98bf6ac..5a8b598 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -11822,6 +11822,7 @@ rtl8125_set_rx_mode(struct net_device *dev)
+                 netdev_for_each_mc_addr(ha, dev) {
+                         u32 bit_nr = eth_hw_addr_crc(ha) >> 26;
+                         mc_filter[bit_nr >> 5] |= 1 << (bit_nr & 31);
++                        rx_mode |= AcceptMulticast;
+                 }
+         }
+ 

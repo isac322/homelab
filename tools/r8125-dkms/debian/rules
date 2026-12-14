@@ -1,0 +1,28 @@
+#!/usr/bin/make -f
+
+# DKMS module version: the package version up to its first hyphen
+# (9.014.01-isac3+git20260511.527bcbe5 → 9.014.01). postinst and prerm
+# derive it the same way.
+VERSION := $(shell dpkg-parsechangelog -S Version | sed 's/-.*//')
+
+%:
+	dh $@
+
+override_dh_install:
+	dh_install dkms.conf REALTEK_README.txt Makefile usr/src/r8125-$(VERSION)
+	dh_install src/* usr/src/r8125-$(VERSION)/src
+
+override_dh_fixperms:
+	dh_fixperms
+	find debian/r8125-dkms/usr/src -type f -exec chmod -x {} \;
+
+override_dh_builddeb:
+	dh_builddeb -- -Zxz
+
+# Nothing to configure, build or install here: DKMS builds the module on
+# the target (postinst).
+override_dh_auto_configure:
+override_dh_auto_build:
+override_dh_auto_test:
+override_dh_auto_install:
+override_dh_auto_clean:

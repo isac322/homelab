@@ -1,0 +1,26 @@
+From 9d7bba287f76fae2b4e0c1c4af9e5defd774071e Mon Sep 17 00:00:00 2001
+From: Isac Byeon <isac@runbear.io>
+Date: Sat, 12 Dec 2026 15:18:39 +0900
+Subject: [PATCH] r8125: drop unused nsec in _rtl8125_phc_settime()
+
+Kernels built with CONFIG_WERROR=y but without the Rockchip BSP's
+-Wno-unused-variable (radxa-pkg/linux-rk2410) failed the DKMS build:
+  r8125_ptp.c:80:13: error: unused variable 'nsec' [-Werror=unused-variable]
+
+Packaged as r8125-dkms 9.014.01-3.
+---
+ src/r8125_ptp.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/src/r8125_ptp.c b/src/r8125_ptp.c
+index a55d276..703b1f9 100644
+--- a/src/r8125_ptp.c
++++ b/src/r8125_ptp.c
+@@ -77,7 +77,6 @@ static void _rtl8125_phc_gettime(struct rtl8125_private *tp, struct timespec64 *
+ static void _rtl8125_phc_settime(struct rtl8125_private *tp, const struct timespec64 *ts64)
+ {
+         s64 sec = ts64->tv_sec & 0x0000FFFFFFFFFFFF; // 48 bits
+-        u32 nsec = (ts64->tv_nsec >> 2); // & 0x3FFFFFFF; / 30 bits
+ 
+         netif_info(tp, drv, tp->dev, "PTP: _phc set time start %lld:%ld\n", sec, ts64->tv_nsec);
+         //udelay(50);
