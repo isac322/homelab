@@ -5,8 +5,9 @@
 #   - rpi5    (192.168.219.5, wg0 10.222.0.3, kernel 6.12, macb NIC, 7.9G RAM)
 #   - rock5bp (192.168.219.6, wg0 10.222.0.4, kernel 6.1,  r8125 NIC, 31G RAM)
 #   - rpi4    (192.168.219.7, wg0 10.222.0.5, kernel 6.18, bcmgenet NIC, 3.7G RAM)
-#   - n2p1    (192.168.219.3, wg0 10.222.0.1, kernel 6.12, st_gmac NIC, 3.5G RAM)
-#   - n2p2    (192.168.219.4, wg0 10.222.0.2, kernel 6.12, st_gmac NIC, 3.5G RAM)
+#   - n2p1    (192.168.219.3, wg0 10.222.0.1, kernel 6.18, st_gmac NIC, 3.5G RAM)
+#   - n2p2    (192.168.219.4, wg0 10.222.0.2, kernel 6.18, st_gmac NIC, 3.5G RAM)
+#   - macmini (192.168.219.8, wg0 10.222.0.6, kernel 7.3,  tg3 NIC, 15G RAM)
 # Network: same L2 (192.168.219.0/24), Pod CIDR 10.42.0.0/16, Svc CIDR 10.43.0.0/16
 # kubelet: --node-external-ip = {{ wireguard_ip }} (10.222.0.x) — Node IPAM LB가 이를 사용
 
@@ -77,20 +78,17 @@ secretsNamespaceLabels:
 bpf:
   # netkit은 커널 6.8+ 필요. rock5bp(6.1)만 미지원하므로 일관된 datapath를 위해 전체 veth 사용
   datapathMode: veth
-  # Cilium 1.20 global SNAT BPF subprograms require vmlinux BTF; all backbone
-  # nodes currently lack /sys/kernel/btf/vmlinux and fail reserved:host regeneration.
-  # Cilium 1.19 inlined this helper and worked without vmlinux BTF. PR #46504
-  # made it a global BPF subprogram, whose context validation needs kernel BTF.
-  # Recovery is deliberately manual: set this back to true only when every node
-  # exposes readable vmlinux BTF (CONFIG_DEBUG_INFO_BTF=y), or a released Cilium
-  # version ships a verified no-BTF fallback. Canary every kernel family first.
-  # Issue: https://github.com/cilium/cilium/issues/47718
-  # Triggering change: https://github.com/cilium/cilium/pull/46504
-  # Closed fallback attempt (not shipped): https://github.com/cilium/cilium/pull/45626
-  # Until then, use the supported iptables masquerade path.
-  masquerade: false
-  # This also leaves host routing in legacy mode. KPR, socket LB, and the
-  # veth endpoint datapath remain eBPF-backed.
+  # Cilium 1.20 global SNAT BPF subprograms require vmlinux BTF
+  # (/sys/kernel/btf/vmlinux): PR #46504 made the SNAT helper a global BPF
+  # subprogram whose context validation needs kernel BTF, and nodes without it
+  # fail reserved:host regeneration (https://github.com/cilium/cilium/issues/47718).
+  # Every node kernel is built with CONFIG_DEBUG_INFO_BTF=y (tools/*-kernel,
+  # macmini's linux-asahi). A kernel without BTF must not join the cluster
+  # while this is true.
+  # BPF masquerade also switches host routing from legacy to BPF.
+  # Canaried per kernel family on 2026-12-14 (DNS, egress, ClusterIP, gateway,
+  # pod -> node source IP kept).
+  masquerade: true
   # CT/NAT 테이블 축소 (70 Pod / 56 Service 규모에 기본 524288은 과잉)
   # 메모리 제약 있는 n2p1/n2p2/rpi4에 유의미
   ctTcpMax: 65536
@@ -110,9 +108,7 @@ bpfClockProbe: true
 installNoConntrackIptablesRules: false
 
 # ─── Bandwidth Manager + BBR ───
-# EDT remains active, but BBR requires eBPF host routing for reliable pacing.
-# Current no-BTF masquerade fallback leaves Host Routing in Legacy mode; keep
-# this enabled so BBR becomes effective again when BPF host routing is restored.
+# BBR pacing for Pods needs eBPF host routing (bpf.masquerade above).
 bandwidthManager:
   enabled: true
   bbr: true
