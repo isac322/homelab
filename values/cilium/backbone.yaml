@@ -76,8 +76,14 @@ secretsNamespaceLabels:
 
 # ─── eBPF 최적화 ───
 bpf:
-  # netkit은 커널 6.8+ 필요. rock5bp(6.1)만 미지원하므로 일관된 datapath를 위해 전체 veth 사용
+  # netkit은 커널 6.8+ 필요. rock5bp(6.1)는 커널이 낮고 macmini(linux-asahi)는
+  # CONFIG_NETKIT이 꺼져 있으므로 일관된 datapath를 위해 전체 veth 사용
   datapathMode: veth
+  # bpf.tproxy stays off: enabled cluster-wide on 2026-12-14 (Cilium 1.20.5),
+  # it broke every Gateway VIP (connection refused on 10.222.0.x over wg0 and
+  # external traffic via rpi5) while DNS-proxy FQDN policies kept working.
+  # Upstream: cilium/cilium#47896 (L7 LB fails with enable-bpf-tproxy),
+  # cilium/cilium#44982 (bpf proxy with external access over WireGuard).
   # Cilium 1.20 global SNAT BPF subprograms require vmlinux BTF
   # (/sys/kernel/btf/vmlinux): PR #46504 made the SNAT helper a global BPF
   # subprogram whose context validation needs kernel BTF, and nodes without it
