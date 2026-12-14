@@ -13,6 +13,12 @@ import {
   id = "/homelab/cluster/backbone/token/telegram/isacmes-jay"
 }
 
+# Written by hand while HCP Terraform was suspended (HCSEC-2026-64); adopt it.
+import {
+  to = module.dns_secrets.aws_ssm_parameter.liquid_api_key[0]
+  id = "/homelab/cluster/backbone/token/liquid/api-key"
+}
+
 # The repository and environment predate Terraform. Remove these import blocks
 # only when bootstrapping a new repository that does not exist yet.
 import {
