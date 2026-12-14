@@ -32,6 +32,13 @@
 - `zpool status -v`: 모든 pool이 `ONLINE`, READ/WRITE/CKSUM 0. HDD pool의 12월 scrub은 82.21%에서 멈췄고 `0B repaired`였다. 완료된 scrub이 아니다.
 - 다음 검증(승인 필요): 별도 target과 scratch zvol에서 같은 쓰기를 target 재부팅 전후에 비교한다. 쓰기 완료 응답과 FLUSH/FUA를 기록하고, 이미 `fsync`한 쓰기와 재연결 뒤 `fsync`한 쓰기를 나눠 본다. Loopback 또는 직접 zvol, `sync=always`를 대조군으로 쓴다.
 
+**2026-12-14 갱신:** target 변경과 재부팅이 있었다. 재부팅 구간을 포함한 canary 결과는 아직 정상이다.
+
+- Target 변경: 커널 `6.1.84-10+isac.4` → `isac.7`(BTF·`INET_DIAG_DESTROY`만 추가, nvmet-tcp 소스 동일), OpenZFS 2.4.1 → 2.4.5. 옛 `-999` 커널용 `nvmet-tcp-target-dkms`를 제거했다.
+- 재부팅: 12:42 KST(정상 종료), 13:25 KST(`zpool export temporal`이 D 상태로 멈춰 shutdown timeout을 거쳐 종료). 첫 부팅 뒤 TerraMaster USB 인클로저 bay가 하나도 enumerate되지 않아 `nas`가 약 12:42–13:05 동안 import되지 않았다. 이 사이 `nas` 위 volume(`immich-data`, `versitygw-hdd-data`)을 쓰던 initiator에 I/O 오류가 났다. 두 번째 부팅에서는 네 bay가 모두 바로 보였다.
+- Canary: 2026-12-14 05:00–13:40 KST(8시간) `mismatch` 0, 검증 32.5 GiB. 12월 3일처럼 재부팅을 걸쳐 쓴 데이터에서 나는 사건을 계속 본다.
+- r8125 driver 감사: 운영 driver는 패치한 `9.014.01-3`(ewaldc 기반)을 유지한다. awesometic 9.018.00은 `PAGE_REUSE`의 DMA sync 순서 버그를 고쳤지만(c34f239) arm64 skb headroom이 0이다. 어느 driver도 tail splice를 고친다는 근거가 없다. 다음 비교 대상은 다른 RTL8125 driver보다 다른 NIC나 PCIe 경로다.
+
 **10월 조사(2026-10-11):** 작은 손상의 원인은 rock5bp의 NIC(RTL8125B, RK3588 PCIe) 수신 경로로 좁혀졌다. 2026-10-08..11 factorial 실험(driver 교체 r8125/r8169, Relaxed Ordering, rx checksum, 손실 유도, 수신자 교체)으로 확인했다.
 
 - 손상 모양: full-size(1514바이트) frame의 마지막 10바이트(payload 1448바이트의 마지막 부분)가 같은 stream의 다른 데이터로 채워지고 TCP checksum이 달라진다("tail splice"). AF_PACKET 포착에서 이 모양이 우세했고(r8169 86개 중 14, r8125 12개 중 8) 세 sender 모두에서 나왔다.
