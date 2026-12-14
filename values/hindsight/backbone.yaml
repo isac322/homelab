@@ -29,7 +29,8 @@ api:
     HINDSIGHT_API_WORKER_RETAIN_RESERVED_SLOTS: "1"
     # Prune finished (completed, failed, cancelled) operations after 30 days. Unset, they
     # were kept forever: on 2026-12-14 async_operations held 629MB, and 33.6k of its
-    # 41.9k finished rows were older than 30 days.
+    # 41.9k finished rows were older than 30 days. The same sweep deletes export archives
+    # and per-document change history older than 30 days.
     HINDSIGHT_API_OPERATION_RETENTION_DAYS: "30"
     # Unset, gpt-6-luna spent ~3.1k reasoning tokens and a median 27 s per consolidation
     # call. Upstream's performance guide recommends low effort for consolidation.
