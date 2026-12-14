@@ -63,6 +63,10 @@ api:
     # Embeddings — OpenAI
     HINDSIGHT_API_EMBEDDINGS_PROVIDER: "openai"
     HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: "text-embedding-3-large"
+    # 1024 of the model's 3072 Matryoshka dimensions. A 2026-12-14 A/B over 32
+    # Korean-heavy recall queries showed no loss against 3072, and the vectors and their
+    # vchord indexes shrink to a third. Changing this needs `hindsight-admin reembed`.
+    HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS: "1024"
     # Reranker — RRF ordering of the semantic, keyword, graph and temporal candidate lists
     HINDSIGHT_API_RERANKER_PROVIDER: "rrf"
     # Recall dates come from text2date (hs-date-1), the 1.3 default. It ignores the
