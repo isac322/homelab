@@ -5,6 +5,8 @@
 # behind the ppa.linuxfactory.or.kr kernels) with the newest 6.18 stable
 # release merged in, the way Hardkernel merges stable tags into that branch.
 # A merge conflict fails the build.
+# Device tree: homelab-n2plus-opp.dtsi adds back the CPU operating points the
+# 6.18 N2+ device tree dropped.
 # Config: the PPA kernel's own config, with homelab.config merged over it.
 # Packaging: the kernel's `make bindeb-pkg`, with the PPA's kernel release
 # name (6.18.0-odroid-arm64), so flash-kernel (`Kernel-Flavors: arm64`) and
@@ -70,6 +72,10 @@ git -C "$tree" checkout -q -B build "$ODROID_SHA"
 git -C "$tree" -c user.name=homelab -c user.email=homelab@localhost \
   merge -q --no-edit "v$STABLE_VERSION"
 grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' "$tree/Makefile"
+n2plus_dts=$tree/arch/arm64/boot/dts/amlogic/meson64_odroidn2_plus.dts
+[ -f "$n2plus_dts" ] || { echo "build.sh: ${n2plus_dts#"$tree"/} missing" >&2; exit 1; }
+cp "$SCRIPT_DIR/homelab-n2plus-opp.dtsi" "${n2plus_dts%/*}/"
+printf '\n#include "homelab-n2plus-opp.dtsi"\n' >> "$n2plus_dts"
 
 echo "[3/4] PPA config + homelab.config..."
 cp "$SCRIPT_DIR/homelab.config" "$SRC_DIR/homelab.config"

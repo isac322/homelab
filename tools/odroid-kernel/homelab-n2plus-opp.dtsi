@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * ODROID-N2+ CPU operating points that Hardkernel's 6.12 device tree had and
+ * the mainline-based 6.18 one dropped: 1.908/2.016 GHz on the A53 cluster and
+ * 2.304/2.4 GHz on the A73 cluster, with the 6.12 voltages. Both stay within
+ * the N2+ vddcpu_a/vddcpu_b range (0.68-1.04 V).
+ *
+ * build.sh includes this at the end of meson64_odroidn2_plus.dts.
+ */
+
+&cpu_opp_table_0 {
+	opp-1908000000 {
+		opp-hz = /bits/ 64 <1908000000>;
+		opp-microvolt = <1030000>;
+	};
+
+	opp-2016000000 {
+		opp-hz = /bits/ 64 <2016000000>;
+		opp-microvolt = <1040000>;
+	};
+};
+
+&cpub_opp_table_1 {
+	opp-2304000000 {
+		opp-hz = /bits/ 64 <2304000000>;
+		opp-microvolt = <1030000>;
+	};
+
+	opp-2400000000 {
+		opp-hz = /bits/ 64 <2400000000>;
+		opp-microvolt = <1040000>;
+	};
+};

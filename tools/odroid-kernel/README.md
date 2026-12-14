@@ -9,6 +9,7 @@ inputs the PPA kernel uses and changes only the config:
 |---|---|
 | Kernel tree | [`tobetter/linux`](https://github.com/tobetter/linux) `odroid-6.18.y` (Hardkernel's tree behind the PPA), with the newest 6.18 stable release merged in the way Hardkernel merges stable tags into that branch |
 | Config | the PPA kernel's own `/boot/config-6.18.0-odroid-arm64`, with [`homelab.config`](homelab.config) merged over it |
+| Device tree | Hardkernel's `meson64_odroidn2_plus.dts`, with [`homelab-n2plus-opp.dtsi`](homelab-n2plus-opp.dtsi) included at its end |
 | Packaging | the kernel's `make bindeb-pkg`, kernel release `6.18.0-odroid-arm64` |
 
 6.18 is a longterm series (EOL Dec 2028) and Hardkernel keeps merging its
@@ -36,6 +37,11 @@ the 6.12 PPA kernel its CPU operating points stop at 1.8 GHz on the A53
 cluster (6.12: 2.016 GHz) and 2.208 GHz on the A73 cluster (6.12: 2.4 GHz),
 at the same regulator range (0.68–1.04 V), and it has no `pwm-fan` node; the
 `gpio-fan` node, which n2p1's fan uses, is still there.
+`homelab-n2plus-opp.dtsi` adds the four missing operating points back with
+the 6.12 voltages, so the packaged device tree needs no overlay or
+`config.ini` change. The A73 cluster still runs at 2.208 GHz at most while
+`/etc/default/cpufrequtils` sets `MAX_SPEED="2208MHZ"`, as it does on both
+nodes.
 
 ## Automation
 
