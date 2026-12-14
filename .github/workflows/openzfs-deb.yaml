@@ -144,7 +144,8 @@ jobs:
           TAG="__TAG__"
           WORK=$(mktemp -d) && cd "$WORK"
           BASE="https://github.com/__REPO__/releases/download/$TAG"
-          for f in __INSTALL__; do wget --no-verbose "$BASE/$f"; done
+          # rock5bp has curl, not wget.
+          for f in __INSTALL__; do curl -fsSLO "$BASE/$f"; done
 
           # DKMS builds zfs __VERSION__ for the installed kernels.
           sudo apt-get install __INSTALL_PATHS__

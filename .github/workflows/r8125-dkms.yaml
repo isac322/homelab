@@ -141,7 +141,8 @@ jobs:
           ```bash
           TAG="__TAG__"
           WORK=$(mktemp -d) && cd "$WORK"
-          wget --no-verbose "https://github.com/__REPO__/releases/download/$TAG/__DEB__"
+          # rock5bp has curl, not wget.
+          curl -fsSLO "https://github.com/__REPO__/releases/download/$TAG/__DEB__"
 
           # Removes r8125-dkms; DKMS builds realtek-r8125 for the installed kernels.
           sudo apt-get install ./__DEB__
