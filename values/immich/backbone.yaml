@@ -140,6 +140,11 @@ server:
                   key: password
                   name: cnpg-immich-app
             DB_DATABASE_NAME: app
+            # v3.4.2 regression (immich-app/immich#33466): with IMMICH_HOST unset
+            # (default `::`) the metrics exporter on 8081/8082 answers 400 to every
+            # request. Pods are IPv4 single-stack. Drop after the fix (#33480)
+            # ships in a release.
+            IMMICH_HOST: 0.0.0.0
             # Mali OpenCL shim (libMaliOpenCL.so.1) lives in /usr/lib/aarch64-linux-gnu/mali/
             # on Debian's libmali-valhall-* package layout. The container image has no
             # ldconfig and the host's /etc/ld.so.conf.d/00-aarch64-mali.conf is not mounted,
