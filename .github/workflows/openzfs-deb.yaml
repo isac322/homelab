@@ -1,0 +1,172 @@
+name: OpenZFS packages (rock5bp)
+
+# Builds the OpenZFS packages (userland, libraries, zfs DKMS source) from the
+# highest OpenZFS release for rock5bp (Debian bookworm arm64; see
+# tools/openzfs-deb/build.sh), checks that the zfs module builds for the
+# newest rock5bp kernel, and publishes the .deb files as a GitHub release.
+#
+# - daily schedule: resolves the highest OpenZFS release
+# - the release tag combines the OpenZFS release with the build revision from
+#   tools/openzfs-deb/revision.sh, which grows with every commit touching the
+#   build inputs
+# - if a GitHub release for that tag already exists, the workflow exits
+#   without spending build minutes
+#
+# Manual trigger via workflow_dispatch can force a rebuild (force=true input).
+
+on:
+  schedule:
+    # 01:00 UTC daily (≈ 10:00 KST)
+    - cron: '0 1 * * *'
+
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if a release for the current OpenZFS release already exists'
+        type: boolean
+        default: false
+
+  push:
+    branches:
+      - master
+    paths:
+      - tools/openzfs-deb/**
+      - tools/radxa-kernel-rk2410/dkms-check.sh
+      - .github/workflows/openzfs-deb.yaml
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check for a new OpenZFS release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      zfs_version: ${{ steps.check.outputs.zfs_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # revision.sh counts build-input commits, so it needs full history;
+          # blob:none keeps the clone small since only trees are inspected.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Resolve upstream and compare with existing releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ github.event.inputs.force }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+          eval "$(tools/openzfs-deb/resolve.sh)"
+          REV=$(tools/openzfs-deb/revision.sh)
+          TAG="openzfs-${ZFS_VERSION}-bookworm-r${REV}"
+          {
+            echo "release_tag=$TAG"
+            echo "zfs_version=$ZFS_VERSION"
+          } >> "$GITHUB_OUTPUT"
+          echo "OpenZFS $ZFS_VERSION, rev $REV → $TAG"
+
+          if [ "${FORCE:-false}" = "true" ]; then
+            echo "Force rebuild requested via workflow_dispatch"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - skipping build"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG does not exist - will build"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Native arm64 build & publish release
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      BUILD_DIR: ${{ github.workspace }}/build-work
+      ZFS_VERSION: ${{ needs.check.outputs.zfs_version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build packages
+        # language=Bash
+        run: |
+          set -ex
+          bash tools/openzfs-deb/build.sh
+
+      - name: DKMS build for the newest rock5bp kernel
+        # language=Bash
+        run: |
+          set -euo pipefail
+          bash tools/radxa-kernel-rk2410/dkms-check.sh zfs "$ZFS_VERSION" \
+            "$BUILD_DIR/out/openzfs-zfs-dkms_${ZFS_VERSION}-1_all.deb"
+
+      - name: Publish GitHub release
+        env:
+          TAG: ${{ needs.check.outputs.release_tag }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+          mapfile -t DEBS < <(find "$BUILD_DIR/out" -maxdepth 1 -name 'openzfs-*.deb' | sort)
+          # What rock5bp installs: everything but the development, PAM,
+          # Python, dracut and test packages.
+          mapfile -t INSTALL < <(printf '%s\n' "${DEBS[@]##*/}" \
+            | grep -vE '^openzfs-(libzfs-dev|libpam-zfs|python3-pyzfs|pyzfs-doc|zfs-dracut|zfs-test)_')
+          for pkg in zfs-dkms zfsutils zfs-zed zfs-initramfs; do
+            grep -q "^openzfs-${pkg}_" < <(printf '%s\n' "${INSTALL[@]}") \
+              || { echo "openzfs-$pkg not built"; exit 1; }
+          done
+
+          NOTES_FILE=$(mktemp)
+          cat > "$NOTES_FILE" <<'BODY_EOF'
+          OpenZFS __VERSION__ for rock5bp (Debian bookworm arm64), built from the
+          [release tarball](https://github.com/openzfs/zfs/releases/tag/zfs-__VERSION__)
+          with OpenZFS's own `make native-deb-utils`, unmodified. The zfs module built
+          for the newest rock5bp kernel in CI.
+
+          See [tools/openzfs-deb/build.sh](https://github.com/__REPO__/blob/master/tools/openzfs-deb/build.sh)
+          for build details.
+
+          ## Install
+
+          ```bash
+          TAG="__TAG__"
+          WORK=$(mktemp -d) && cd "$WORK"
+          BASE="https://github.com/__REPO__/releases/download/$TAG"
+          for f in __INSTALL__; do wget --no-verbose "$BASE/$f"; done
+
+          # DKMS builds zfs __VERSION__ for the installed kernels.
+          sudo apt-get install __INSTALL_PATHS__
+          sudo dkms status -m zfs
+
+          # The running zfs module stays loaded until reboot.
+          sudo reboot
+          ```
+
+          After reboot `zfs version` reports `zfs-__VERSION__-1` and `zfs-kmod-__VERSION__-1`.
+          Pools keep their enabled features; `zpool upgrade` is a separate decision.
+          BODY_EOF
+          sed -i \
+            -e "s|__TAG__|${TAG}|g" \
+            -e "s|__VERSION__|${ZFS_VERSION}|g" \
+            -e "s|__INSTALL__|${INSTALL[*]}|g" \
+            -e "s|__INSTALL_PATHS__|$(printf './%s ' "${INSTALL[@]}")|g" \
+            -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+            "$NOTES_FILE"
+
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "rock5bp OpenZFS ${ZFS_VERSION} (r${TAG##*-r})" \
+            --notes-file "$NOTES_FILE" \
+            "${DEBS[@]}"

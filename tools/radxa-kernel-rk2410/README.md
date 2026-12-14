@@ -105,3 +105,19 @@ sudo apt-mark hold linux-image-rock-5b-plus linux-headers-rock-5b-plus
 # After reboot: the in-kernel transport is loaded.
 modinfo -n nvmet-tcp    # → /lib/modules/<release>/kernel/drivers/nvme/target/nvmet-tcp.ko.xz
 ```
+
+## Out-of-tree modules
+
+rock5bp builds two modules with DKMS, for every installed kernel. Both are
+built in this repository from their upstream releases, because Radxa's
+repository and Debian bookworm ship older versions:
+
+| Module | Package | Workflow |
+|---|---|---|
+| `zfs` | OpenZFS userland, libraries and `openzfs-zfs-dkms`, from the highest OpenZFS release with OpenZFS's `make native-deb-utils` ([`tools/openzfs-deb`](../openzfs-deb/build.sh)) | [`openzfs-deb`](../../.github/workflows/openzfs-deb.yaml) |
+| `r8125` (eth0) | `realtek-r8125-dkms`, from the newest [`awesometic/realtek-r8125-dkms`](https://github.com/awesometic/realtek-r8125-dkms) release; it provides, conflicts with and replaces Radxa's `r8125-dkms` ([`tools/r8125-dkms`](../r8125-dkms/build.sh)) | [`r8125-dkms`](../../.github/workflows/r8125-dkms.yaml) |
+
+Each workflow runs daily, builds only for a new upstream release or a change
+to its build, and before publishing builds the module for the newest
+`radxa-kernel-rk2410` release with [`dkms-check.sh`](dkms-check.sh). The
+release notes carry the install commands.

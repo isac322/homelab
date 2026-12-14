@@ -1,0 +1,169 @@
+name: r8125 DKMS (rock5bp)
+
+# Builds the Realtek r8125 DKMS package from the newest
+# awesometic/realtek-r8125-dkms release for rock5bp (Debian bookworm arm64;
+# see tools/r8125-dkms/build.sh), checks that its module builds for the newest
+# rock5bp kernel, and publishes the .deb as a GitHub release.
+#
+# - daily schedule: resolves the newest upstream release
+# - the release tag combines the upstream release with the build revision
+#   from tools/r8125-dkms/revision.sh, which grows with every commit touching
+#   the build inputs
+# - if a GitHub release for that tag already exists, the workflow exits
+#   without spending build minutes
+#
+# Manual trigger via workflow_dispatch can force a rebuild (force=true input).
+
+on:
+  schedule:
+    # 00:30 UTC daily (≈ 09:30 KST)
+    - cron: '30 0 * * *'
+
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if a release for the current upstream release already exists'
+        type: boolean
+        default: false
+
+  push:
+    branches:
+      - master
+    paths:
+      - tools/r8125-dkms/**
+      - tools/radxa-kernel-rk2410/dkms-check.sh
+      - .github/workflows/r8125-dkms.yaml
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check for a new upstream release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      build_revision: ${{ steps.check.outputs.build_revision }}
+      r8125_tag: ${{ steps.check.outputs.r8125_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # revision.sh counts build-input commits, so it needs full history;
+          # blob:none keeps the clone small since only trees are inspected.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Resolve upstream and compare with existing releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ github.event.inputs.force }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+          eval "$(tools/r8125-dkms/resolve.sh)"
+          REV=$(tools/r8125-dkms/revision.sh)
+          TAG="r8125-dkms-${R8125_TAG}-isac.${REV}"
+          {
+            echo "build_revision=$REV"
+            echo "release_tag=$TAG"
+            echo "r8125_tag=$R8125_TAG"
+          } >> "$GITHUB_OUTPUT"
+          echo "$R8125_REPO $R8125_TAG, rev $REV → $TAG"
+
+          if [ "${FORCE:-false}" = "true" ]; then
+            echo "Force rebuild requested via workflow_dispatch"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - skipping build"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG does not exist - will build"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Native arm64 build & publish release
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      BUILD_DIR: ${{ github.workspace }}/build-work
+      BUILD_REV: ${{ needs.check.outputs.build_revision }}
+      R8125_TAG: ${{ needs.check.outputs.r8125_tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build package
+        # language=Bash
+        run: |
+          set -ex
+          bash tools/r8125-dkms/build.sh
+
+      - name: DKMS build for the newest rock5bp kernel
+        # language=Bash
+        run: |
+          set -euo pipefail
+          . "$BUILD_DIR/.build-info"
+          bash tools/radxa-kernel-rk2410/dkms-check.sh realtek-r8125 "${R8125_TAG%%-*}" \
+            "$BUILD_DIR/out/realtek-r8125-dkms_${PKG_VERSION}_arm64.deb"
+
+      - name: Publish GitHub release
+        env:
+          TAG: ${{ needs.check.outputs.release_tag }}
+        # language=Bash
+        run: |
+          set -euo pipefail
+          . "$BUILD_DIR/.build-info"
+          DEB="realtek-r8125-dkms_${PKG_VERSION}_arm64.deb"
+
+          NOTES_FILE=$(mktemp)
+          cat > "$NOTES_FILE" <<'BODY_EOF'
+          Realtek r8125 vendor driver in DKMS format for rock5bp (Debian bookworm arm64),
+          built from [`awesometic/realtek-r8125-dkms` `__UPSTREAM__`](https://github.com/awesometic/realtek-r8125-dkms/releases/tag/__UPSTREAM__)
+          with its own Debian packaging. The package also provides, conflicts with and
+          replaces Radxa's `r8125-dkms`, so `radxa-system-config-r8125-dkms` stays installed.
+          Package version `__PKGVER__`; its module built for the newest rock5bp kernel in CI.
+
+          See [tools/r8125-dkms/build.sh](https://github.com/__REPO__/blob/master/tools/r8125-dkms/build.sh)
+          for build details.
+
+          ## Install
+
+          ```bash
+          TAG="__TAG__"
+          WORK=$(mktemp -d) && cd "$WORK"
+          wget --no-verbose "https://github.com/__REPO__/releases/download/$TAG/__DEB__"
+
+          # Removes r8125-dkms; DKMS builds realtek-r8125 for the installed kernels.
+          sudo apt-get install ./__DEB__
+          sudo dkms status -m realtek-r8125
+
+          # eth0 runs on r8125: reloading the module drops the connection.
+          sudo reboot
+          ```
+
+          After reboot `ethtool -i eth0` reports driver `r8125`, version `__DKMSVER__`.
+          BODY_EOF
+          sed -i \
+            -e "s|__TAG__|${TAG}|g" \
+            -e "s|__DEB__|${DEB}|g" \
+            -e "s|__UPSTREAM__|${R8125_TAG}|g" \
+            -e "s|__PKGVER__|${PKG_VERSION}|g" \
+            -e "s|__DKMSVER__|${R8125_TAG%%-*}|g" \
+            -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+            "$NOTES_FILE"
+
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "rock5bp r8125 DKMS ${PKG_VERSION}" \
+            --notes-file "$NOTES_FILE" \
+            "$BUILD_DIR/out/$DEB"
