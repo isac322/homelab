@@ -10,6 +10,9 @@ name: rock5bp kernel (Radxa rk2410)
 #   touching the build inputs (Dockerfile, build.sh, homelab.config)
 # - if a GitHub release for that tag already exists, the workflow exits
 #   without spending build minutes
+# - after the build (or its skip), the newest released DKMS packages rock5bp
+#   runs (OpenZFS, r8125) are built for that kernel release, so a kernel that
+#   breaks them fails here instead of on rock5bp
 #
 # Manual trigger via workflow_dispatch can force a rebuild of the current
 # Radxa release (force=true input).
@@ -192,3 +195,47 @@ jobs:
             --title "rock5bp kernel ${RADXA_VERSION}+isac.${RADXA_REV}" \
             --notes-file "$NOTES_FILE" \
             "${DEBS[@]}"
+
+  dkms-compat:
+    name: DKMS ${{ matrix.module }} for the kernel release
+    needs: [check, build]
+    # Also when the build was skipped: the check is cheap and the release exists.
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: zfs
+            release_prefix: openzfs-
+            deb: openzfs-zfs-dkms_*_all.deb
+          - module: r8125
+            release_prefix: r8125-dkms-
+            deb: r8125-dkms_*_arm64.deb
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RADXA_KERNEL_TAG: ${{ needs.check.outputs.release_tag }}
+      MODULE: ${{ matrix.module }}
+      RELEASE_PREFIX: ${{ matrix.release_prefix }}
+      DEB_PATTERN: ${{ matrix.deb }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the newest released package for the kernel release
+        # language=Bash
+        run: |
+          set -euo pipefail
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --exclude-pre-releases \
+            --json tagName,publishedAt \
+            --jq "[.[] | select(.tagName | startswith(\"$RELEASE_PREFIX\"))] | sort_by(.publishedAt) | last | .tagName // empty")
+          [ -n "$tag" ] || { echo "no $RELEASE_PREFIX release"; exit 1; }
+          pkg=$(mktemp -d)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$pkg" --pattern "$DEB_PATTERN"
+          debs=("$pkg"/*.deb)
+          (( ${#debs[@]} == 1 )) || { echo "expected one $DEB_PATTERN in $tag"; exit 1; }
+          # DKMS module version: the package version up to its first hyphen.
+          version=$(dpkg-deb -f "${debs[0]}" Version)
+          echo "$tag: ${debs[0]##*/} → $MODULE ${version%%-*} on $RADXA_KERNEL_TAG"
+          bash tools/radxa-kernel-rk2410/dkms-check.sh "$MODULE" "${version%%-*}" "${debs[0]}"

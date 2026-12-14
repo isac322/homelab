@@ -109,15 +109,18 @@ modinfo -n nvmet-tcp    # → /lib/modules/<release>/kernel/drivers/nvme/target/
 ## Out-of-tree modules
 
 rock5bp builds two modules with DKMS, for every installed kernel. Both are
-built in this repository from their upstream releases, because Radxa's
-repository and Debian bookworm ship older versions:
+built in this repository from upstream, because Radxa's repository and
+Debian bookworm ship older or different versions:
 
 | Module | Package | Workflow |
 |---|---|---|
 | `zfs` | OpenZFS userland, libraries and `openzfs-zfs-dkms`, from the highest OpenZFS release with OpenZFS's `make native-deb-utils` ([`tools/openzfs-deb`](../openzfs-deb/build.sh)) | [`openzfs-deb`](../../.github/workflows/openzfs-deb.yaml) |
-| `r8125` (eth0) | `realtek-r8125-dkms`, from the newest [`awesometic/realtek-r8125-dkms`](https://github.com/awesometic/realtek-r8125-dkms) release; it provides, conflicts with and replaces Radxa's `r8125-dkms` ([`tools/r8125-dkms`](../r8125-dkms/build.sh)) | [`r8125-dkms`](../../.github/workflows/r8125-dkms.yaml) |
+| `r8125` (eth0) | `r8125-dkms` (Radxa's package name), from the head commit of [`ewaldc/realtek-r8125-dkms`](https://github.com/ewaldc/realtek-r8125-dkms), ewaldc's rewrite of the Realtek driver, plus the fixes in [`patches/`](../r8125-dkms/patches) ([`tools/r8125-dkms`](../r8125-dkms/build.sh)) | [`r8125-dkms`](../../.github/workflows/r8125-dkms.yaml) |
 
-Each workflow runs daily, builds only for a new upstream release or a change
-to its build, and before publishing builds the module for the newest
-`radxa-kernel-rk2410` release with [`dkms-check.sh`](dkms-check.sh). The
-release notes carry the install commands.
+Each workflow runs daily, builds only for a new upstream release or commit
+or a change to its build, and before publishing builds the module for the
+newest `radxa-kernel-rk2410` release with [`dkms-check.sh`](dkms-check.sh).
+In the other direction, every run of the kernel workflow builds the newest
+released package of both modules for its kernel release (job
+`dkms-compat`), so a new kernel that breaks one fails in CI. The release
+notes carry the install commands.

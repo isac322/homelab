@@ -2,13 +2,13 @@
 # Build a DKMS package's module for the newest rock5bp kernel, the way DKMS
 # on rock5bp does when the package is installed.
 #
-# The kernel is the newest radxa-kernel-rk2410 release of this repository:
-# its headers package is installed in a Debian bookworm container (the
-# rock5bp OS), then the DKMS package, then `dkms install` runs for that
-# kernel release.
+# The kernel is the radxa-kernel-rk2410 release $RADXA_KERNEL_TAG, by default
+# the newest one of this repository: its headers package is installed in a
+# Debian bookworm container (the rock5bp OS), then the DKMS package, then
+# `dkms install` runs for that kernel release.
 #
 # Usage (arm64 host with docker and gh; GH_TOKEN for gh):
-#   dkms-check.sh <dkms module name> <dkms module version> <package .deb>
+#   [RADXA_KERNEL_TAG=<release tag>] dkms-check.sh <dkms module name> <dkms module version> <package .deb>
 
 set -euo pipefail
 
@@ -18,9 +18,9 @@ REPO=${GITHUB_REPOSITORY:-isac322/homelab}
 
 [ "$(uname -m)" = aarch64 ] || { echo "dkms-check.sh: needs an arm64 host" >&2; exit 1; }
 
-tag=$(gh release list --repo "$REPO" --limit 100 --exclude-drafts --exclude-pre-releases \
+tag=${RADXA_KERNEL_TAG:-$(gh release list --repo "$REPO" --limit 100 --exclude-drafts --exclude-pre-releases \
   --json tagName,publishedAt \
-  --jq '[.[] | select(.tagName | startswith("radxa-kernel-rk2410-"))] | sort_by(.publishedAt) | last | .tagName // empty')
+  --jq '[.[] | select(.tagName | startswith("radxa-kernel-rk2410-"))] | sort_by(.publishedAt) | last | .tagName // empty')}
 [ -n "$tag" ] || { echo "dkms-check.sh: no radxa-kernel-rk2410 release in $REPO" >&2; exit 1; }
 
 work=$(mktemp -d)
