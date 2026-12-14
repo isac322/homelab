@@ -130,7 +130,16 @@ jobs:
           [ -f "$tmp/boot/vmlinuz-$KREL" ] || { echo "vmlinuz-$KREL missing"; missing=1; }
           # boot.scr loads this name (fdtfile = meson64_odroid${variant}.dtb).
           DTB="$tmp/usr/lib/linux-image-$KREL/amlogic/meson64_odroidn2_plus.dtb"
-          [ -f "$DTB" ] || { echo "N2+ device tree missing: ${DTB#"$tmp"}"; missing=1; }
+          if [ -f "$DTB" ]; then
+            # homelab-n2plus-opp.dtsi: 1908/2016 MHz exist in both clusters
+            # once added to the A53 table; 2304/2400 MHz only in the A73 one.
+            for opp in 1908000000:2 2016000000:2 2304000000:1 2400000000:1; do
+              n=$(grep -a -o "opp-${opp%:*}" "$DTB" | wc -l)
+              [ "$n" = "${opp#*:}" ] || { echo "N2+ device tree: opp-${opp%:*} x$n, expected x${opp#*:}"; missing=1; }
+            done
+          else
+            echo "N2+ device tree missing: ${DTB#"$tmp"}"; missing=1
+          fi
           # Module BTF made it into the packaged (stripped) modules.
           KO=$(find "$tmp/lib/modules/$KREL" -name 'nvme-tcp.ko*' | head -n1)
           if [ -z "$KO" ]; then
