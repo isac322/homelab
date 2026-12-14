@@ -11,9 +11,11 @@
 # The `+ 1` keeps the version non-zero, which the provider treats as unset.
 locals {
   hermes_model_api_json = var.hermes_model_api == null ? null : jsonencode({
-    apiKey        = var.hermes_model_api.api_key
-    baseUrl       = var.hermes_model_api.base_url
-    geminiBaseUrl = var.hermes_model_api.gemini_base_url
+    apiKey               = var.hermes_model_api.api_key
+    baseUrl              = var.hermes_model_api.base_url
+    geminiBaseUrl        = var.hermes_model_api.gemini_base_url
+    cfAccessClientId     = var.hermes_model_api.cf_access_client_id
+    cfAccessClientSecret = var.hermes_model_api.cf_access_client_secret
   })
 
   secure_parameter_descriptions = {
