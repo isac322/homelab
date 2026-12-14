@@ -106,6 +106,8 @@ controlPlane:
       cpu: 10m
       memory: 64Mi
     limits:
+      # The chart defaults limits.cpu to 1000m; null drops it (Tier 3: no CPU limit).
+      cpu: null
       memory: 256Mi
 
 worker:
