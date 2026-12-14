@@ -4,15 +4,15 @@ api:
   replicaCount: 1
   image:
     tag: "1.3.2-slim@sha256:751b0d2a75648dce4ea8911c4352c791fcf20728490bdee956c19149a1c2e862"
-  # Tier 3. 14-day working set (2026-12-01): P50 1171Mi, P99 1268Mi, max scrape 1319Mi,
-  # and 4 OOMKills at the 1536Mi limit while draining a retain backlog, so the real peak
-  # is above 1536Mi. Request 1.2 x P50; limit 1.25 x 1536Mi rounded up. Temporary until
-  # the retain-batch memory peak is understood. Bank-transfer imports of documents with
-  # 4k+ facts peak near 2.8Gi and need a temporary raise.
+  # Tier 3. 14-day working set (2026-12-14): P50 943Mi, P99 1426Mi. Daily peaks stayed
+  # at or below 1169Mi after the 2026-12-03 bank transfers (2.8Gi, run under a temporary
+  # raise). Request 1.2 x P50 rounded up. The limit stays 1.25 x 1536Mi: retain backlogs
+  # OOMKilled the API at 1536Mi before 2026-12-01, so the real backlog peak is above it.
+  # Bank-transfer imports of documents with 4k+ facts still need a temporary raise.
   resources:
     requests:
       cpu: 25m
-      memory: 1408Mi
+      memory: 1152Mi
     limits:
       cpu: null
       memory: 2Gi
@@ -27,6 +27,11 @@ api:
     # keeps one reserved slot for user writes.
     HINDSIGHT_API_WORKER_MAX_SLOTS: "9"
     HINDSIGHT_API_WORKER_RETAIN_RESERVED_SLOTS: "1"
+    # Prune finished (completed, failed, cancelled) operations after 30 days. Unset, they
+    # were kept forever: on 2026-12-14 async_operations held 629MB, and 33.6k of its
+    # 41.9k finished rows were older than 30 days. The same sweep deletes export archives
+    # and per-document change history older than 30 days.
+    HINDSIGHT_API_OPERATION_RETENTION_DAYS: "30"
     # Unset, gpt-6-luna spent ~3.1k reasoning tokens and a median 27 s per consolidation
     # call. Upstream's performance guide recommends low effort for consolidation.
     HINDSIGHT_API_CONSOLIDATION_LLM_REASONING_EFFORT: "low"
