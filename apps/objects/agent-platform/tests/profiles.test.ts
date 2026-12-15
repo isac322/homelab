@@ -21,6 +21,7 @@ describe('Repository Profiles', () => {
       'isac322/kwin-mcp',
       'isac322/pillar-csi',
       'isac322/rkmon',
+      'isac322/versitygw-cosi-driver',
     ]);
 
     for (const profile of all.values()) {
