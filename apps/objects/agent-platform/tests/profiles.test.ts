@@ -13,6 +13,7 @@ describe('Repository Profiles', () => {
     const all = await loadAllRepoProfiles(PROFILES_DIR);
     expect([...all.keys()].sort()).toEqual([
       'isac322/cc-lb',
+      'isac322/cc-lb-plugin-subscription-launderer',
       'isac322/flareway',
       'isac322/herdr-keep',
       'isac322/herdr-veil',
