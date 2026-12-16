@@ -43,10 +43,9 @@ api:
     HINDSIGHT_API_LLM_PROVIDER: "openai"
     HINDSIGHT_API_LLM_MODEL: "gpt-6-luna"
     # Decision model: Liquid d1 through the System One API (`typesafe` provider speaks it;
-    # Liquid serves it at <base_url>/v1/systemone). Consolidation, reflect, mental-model
-    # refresh and recall all use d1.3 (half the input price of d1.3-ultra, saving ~52%
-    # on decision-model input cost; on 2026-12-13 both answered a 20-question Korean pool
-    # in ~0.4 s).
+    # Liquid serves it at <base_url>/v1/systemone). Reflect, mental-model refresh and recall
+    # all use d1.3 (half the input price of d1.3-ultra; on 2026-12-13 both answered a
+    # 20-question Korean pool in ~0.4 s).
     # cl100k_base counts Korean conservatively against the 26k-token request cap
     # (d1.3 window: 65,536). A failed recall ranking falls back to the RRF reranker
     # instead of failing the recall.
@@ -58,8 +57,13 @@ api:
     HINDSIGHT_API_RECALL_DECISION_MODEL_FALLBACK: "true"
     # Vector extension
     HINDSIGHT_API_VECTOR_EXTENSION: "vchord"
-    # Retain
-    HINDSIGHT_API_RETAIN_EXTRACTION_MODE: "verbose"
+    # Retain (concise reduces extracted fact volume and downstream embedding/refresh load)
+    HINDSIGHT_API_RETAIN_EXTRACTION_MODE: "concise"
+    # Consolidation / Observations — auto-recall queries world/experience only, so skip observation synthesis
+    HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION: "false"
+    HINDSIGHT_API_ENABLE_OBSERVATIONS: "false"
+    # Mental models — cap automatic refreshes to at most once per 24h per model
+    HINDSIGHT_API_MENTAL_MODEL_MIN_REFRESH_INTERVAL_SECONDS: "86400"
     # Embeddings — OpenAI
     HINDSIGHT_API_EMBEDDINGS_PROVIDER: "openai"
     HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: "text-embedding-3-large"
