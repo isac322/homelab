@@ -43,16 +43,16 @@ api:
     HINDSIGHT_API_LLM_PROVIDER: "openai"
     HINDSIGHT_API_LLM_MODEL: "gpt-6-luna"
     # Decision model: Liquid d1 through the System One API (`typesafe` provider speaks it;
-    # Liquid serves it at <base_url>/v1/systemone). Consolidation, reflect and mental-model
-    # refresh use the most capable d1.3-ultra; recall uses d1.3, Liquid's default model,
-    # at half the input price. On 2026-12-13 both answered a 20-question Korean pool in
-    # ~0.4 s, so latency does not separate them.
+    # Liquid serves it at <base_url>/v1/systemone). Consolidation, reflect, mental-model
+    # refresh and recall all use d1.3 (half the input price of d1.3-ultra, saving ~52%
+    # on decision-model input cost; on 2026-12-13 both answered a 20-question Korean pool
+    # in ~0.4 s).
     # cl100k_base counts Korean conservatively against the 26k-token request cap
     # (d1.3 window: 65,536). A failed recall ranking falls back to the RRF reranker
     # instead of failing the recall.
     HINDSIGHT_API_DECISION_MODEL_PROVIDER: "typesafe"
     HINDSIGHT_API_DECISION_MODEL_BASE_URL: "https://api.liquid.ai/decisions"
-    HINDSIGHT_API_DECISION_MODEL_MODEL: "d1.3-ultra"
+    HINDSIGHT_API_DECISION_MODEL_MODEL: "d1.3"
     HINDSIGHT_API_DECISION_MODEL_TOKENIZER: "cl100k_base"
     HINDSIGHT_API_RECALL_DECISION_MODEL_MODEL: "d1.3"
     HINDSIGHT_API_RECALL_DECISION_MODEL_FALLBACK: "true"
