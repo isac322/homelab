@@ -1,0 +1,152 @@
+# Tier 4 Batch maintenance job: hourly normalization of newly auto-seeded Hindsight mental models
+# until upstream omp (can1357/oh-my-pi#23138) allows configuring or omitting trigger settings.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: hindsight-mental-model-normalizer
+  labels:
+    app.kubernetes.io/name: hindsight
+    app.kubernetes.io/component: mental-model-normalizer
+spec:
+  schedule: "15 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 300
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: hindsight
+            app.kubernetes.io/component: mental-model-normalizer
+        spec:
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: normalizer
+              image: python:3.14-alpine@sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3
+              env:
+                - name: HINDSIGHT_API_URL
+                  value: "http://hindsight-api.hindsight.svc:8888"
+                - name: HINDSIGHT_API_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: hindsight-secrets
+                      key: HINDSIGHT_API_TENANT_API_KEY
+                - name: TARGET_REFRESH_CRON
+                  value: "0 19 * * *"
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+              command:
+                - python3
+                - -c
+                - |
+                  import json
+                  import os
+                  import sys
+                  import urllib.parse
+                  import urllib.request
+
+                  base = os.environ["HINDSIGHT_API_URL"].rstrip("/")
+                  token = os.environ["HINDSIGHT_API_TOKEN"].strip()
+                  target_cron = os.environ["TARGET_REFRESH_CRON"]
+                  headers = {
+                      "Authorization": f"Bearer {token}",
+                      "Content-Type": "application/json",
+                  }
+
+                  def req_json(method, path, body=None):
+                      data = json.dumps(body).encode() if body is not None else None
+                      req = urllib.request.Request(f"{base}{path}", data=data, method=method, headers=headers)
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          return json.loads(resp.read().decode())
+
+                  def list_all(path, list_key):
+                      items = []
+                      offset = 0
+                      limit = 100
+                      sep = "&" if "?" in path else "?"
+                      while True:
+                          page = req_json("GET", f"{path}{sep}limit={limit}&offset={offset}")
+                          batch = page.get(list_key) or []
+                          items.extend(batch)
+                          total = page.get("total")
+                          if not batch or len(batch) < limit or (total is not None and len(items) >= total):
+                              break
+                          offset += len(batch)
+                      return items
+
+                  banks = list_all("/v1/default/banks", "banks")
+                  models_checked = 0
+                  patched = 0
+                  errors = 0
+
+                  for bank in banks:
+                      bank_id = bank.get("bank_id")
+                      if not bank_id:
+                          continue
+                      q_bank = urllib.parse.quote(bank_id, safe="")
+                      try:
+                          models = list_all(f"/v1/default/banks/{q_bank}/mental-models?detail=content", "items")
+                      except Exception as exc:
+                          print(f"ERROR list {bank_id}: {exc}", file=sys.stderr)
+                          errors += 1
+                          continue
+
+                      for item in models:
+                          models_checked += 1
+                          mm_id = item.get("id")
+                          if not mm_id:
+                              continue
+                          want_max = 600 if mm_id == "user-preferences" else 800
+                          trig = item.get("trigger") or {}
+                          needs_patch = (
+                              item.get("max_tokens") != want_max
+                              or trig.get("mode") != "full"
+                              or trig.get("refresh_after_consolidation") is not False
+                              or trig.get("refresh_cron") != target_cron
+                          )
+                          if not needs_patch:
+                              continue
+                          q_mm = urllib.parse.quote(mm_id, safe="")
+                          payload = {
+                              "max_tokens": want_max,
+                              "trigger": {
+                                  "mode": "full",
+                                  "refresh_after_consolidation": False,
+                                  "refresh_cron": target_cron,
+                              },
+                          }
+                          try:
+                              req_json("PATCH", f"/v1/default/banks/{q_bank}/mental-models/{q_mm}", payload)
+                              patched += 1
+                              print(f"PATCHED {bank_id}/{mm_id} -> max_tokens={want_max}, mode=full, cron={target_cron}")
+                          except Exception as exc:
+                              print(f"ERROR patch {bank_id}/{mm_id}: {exc}", file=sys.stderr)
+                              errors += 1
+
+                  print(f"checked banks={len(banks)} models={models_checked} patched={patched} errors={errors}")
+                  if errors > 0:
+                      sys.exit(1)
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]

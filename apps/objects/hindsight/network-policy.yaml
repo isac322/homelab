@@ -22,6 +22,10 @@ spec:
             app.kubernetes.io/name: hindsight
             app.kubernetes.io/component: control-plane
         - matchLabels:
+            k8s:io.kubernetes.pod.namespace: hindsight
+            app.kubernetes.io/name: hindsight
+            app.kubernetes.io/component: mental-model-normalizer
+        - matchLabels:
             k8s:io.kubernetes.pod.namespace: hermes
             app.kubernetes.io/name: hermes-agent
           matchExpressions:
