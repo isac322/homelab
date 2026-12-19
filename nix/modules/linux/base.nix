@@ -44,6 +44,21 @@ let
       "/etc/ssh/authorized_keys.d/%u"
     else
       ".ssh/authorized_keys /etc/ssh/authorized_keys.d/%u";
+  renderTcpForwardingMatch =
+    match:
+    let
+      criteria = lib.concatStringsSep " " (
+        lib.optional (match.localAddress != null) "LocalAddress ${match.localAddress}"
+        ++ [ "Address ${match.address}" ]
+      );
+    in
+    ''
+      Match ${criteria}
+          AllowTcpForwarding local
+    '';
+  tcpForwardingMatchBlocks =
+    lib.concatMapStringsSep "\n" renderTcpForwardingMatch
+      cfg.ssh.localTcpForwardingMatches;
 in
 {
   options.homelab = {
@@ -72,6 +87,27 @@ in
       type = lib.types.nullOr lib.types.str;
       default = "256M";
       description = "Size of the /tmp tmpfs on K3s members (e.g. \"256M\", \"2G\"); null keeps /tmp on the root filesystem.";
+    };
+    ssh = {
+      localTcpForwardingMatches = lib.mkOption {
+        type = lib.types.listOf (
+          lib.types.submodule {
+            options = {
+              localAddress = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "Optional OpenSSH Match LocalAddress pattern (e.g. \"10.222.0.4\").";
+              };
+              address = lib.mkOption {
+                type = lib.types.str;
+                description = "OpenSSH Match Address CIDR or pattern (e.g. \"10.222.0.0/24\").";
+              };
+            };
+          }
+        );
+        default = [ ];
+        description = "Optional Match blocks enabling AllowTcpForwarding local for specific source/local addresses.";
+      };
     };
   };
 
@@ -245,7 +281,8 @@ in
           Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
           MACs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,umac-128-etm@openssh.com
           Subsystem sftp internal-sftp -l INFO -f LOCAL6 -u 0027
-        '';
+        ''
+        + lib.optionalString (tcpForwardingMatchBlocks != "") "\n${tcpForwardingMatchBlocks}";
         replaceExisting = true;
       };
       "ssh/authorized_keys.d/root" = {

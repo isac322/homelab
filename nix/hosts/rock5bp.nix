@@ -1,4 +1,5 @@
-{ ... }: {
+{ lib, topology, ... }:
+{
   homelab.zram = true;
   homelab.emmcIoScheduler = true;
   homelab.usbDisableAutosuspend = true;
@@ -36,6 +37,12 @@
   homelab.disabledServices = [
     "bluetooth.service"
     "wpa_supplicant.service"
+  ];
+  homelab.ssh.localTcpForwardingMatches = [
+    {
+      localAddress = builtins.head (lib.splitString "/" topology.wg0.nodes.rock5bp.address);
+      address = topology.wg0.network;
+    }
   ];
   # The legacy WLAN profile can stay disconnected; eth0 is the required uplink.
   environment.etc."systemd/network/wlan0.network.d/50-homelab-online.conf" = {

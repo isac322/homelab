@@ -337,23 +337,25 @@
                 )
                 && (
                   linuxHosts.${hostName}.k3sRole == null
-                  || lib.hasInfix "KeepConfiguration=static"
-                    cfg.environment.etc."systemd/network/10-homelab-lan.network".text
+                  ||
+                    lib.hasInfix "KeepConfiguration=static"
+                      cfg.environment.etc."systemd/network/10-homelab-lan.network".text
                 )
-                && (if server then
-                  audit != null
-                  && lib.hasInfix "- level: Metadata" audit.text
-                  && !(lib.hasInfix "RequestResponse" audit.text)
-                  && lib.all (
-                    flag: lib.hasInfix flag cfg.environment.etc."rancher/k3s/config.yaml".text
-                  ) [
-                    "audit-policy-file=/etc/homelab/k3s-audit-policy.yaml"
-                    "audit-log-path=/var/log/k3s/audit.log"
-                    "audit-log-maxage=7"
-                    "audit-log-maxbackup=3"
-                    "audit-log-maxsize=20"
-                  ]
-                else audit == null)
+                && (
+                  if server then
+                    audit != null
+                    && lib.hasInfix "- level: Metadata" audit.text
+                    && !(lib.hasInfix "RequestResponse" audit.text)
+                    && lib.all (flag: lib.hasInfix flag cfg.environment.etc."rancher/k3s/config.yaml".text) [
+                      "audit-policy-file=/etc/homelab/k3s-audit-policy.yaml"
+                      "audit-log-path=/var/log/k3s/audit.log"
+                      "audit-log-maxage=7"
+                      "audit-log-maxbackup=3"
+                      "audit-log-maxsize=20"
+                    ]
+                  else
+                    audit == null
+                )
               ) (builtins.attrNames linuxHosts);
               optionalWifiConfigured = lib.all (
                 hostName:
@@ -369,6 +371,25 @@
                 else
                   !(builtins.hasAttr path etc)
               ) (builtins.attrNames self.systemConfigs);
+              sshTcpForwardingConfigured = lib.all (
+                hostName:
+                let
+                  host = lib.removeSuffix "-commit" hostName;
+                  text = self.systemConfigs.${hostName}.config.environment.etc."ssh/sshd_config".text;
+                  expectedMatch = ''
+                    Match LocalAddress 10.222.0.4 Address 10.222.0.0/24
+                        AllowTcpForwarding local
+                  '';
+                in
+                lib.hasInfix "\nAllowTcpForwarding no\n" text
+                && (
+                  if host == "rock5bp" then
+                    lib.hasSuffix "\n${expectedMatch}" text
+                    && lib.hasInfix "Subsystem sftp internal-sftp -l INFO -f LOCAL6 -u 0027\n\n${expectedMatch}" text
+                  else
+                    !(lib.hasInfix "AllowTcpForwarding local" text) && !(lib.hasInfix "\nMatch " text)
+                )
+              ) (builtins.attrNames self.systemConfigs);
             in
             assert projectServiceOwnershipIsMinimal;
             assert projectEtcOwnershipIsExplicit;
@@ -378,13 +399,18 @@
             assert etcdMetricsRestricted;
             assert hostHardeningConfigured;
             assert optionalWifiConfigured;
-            assert self.systemConfigs.v1.config.homelab.firewall.sshSources == [
-              topology.vpn0.network "125.186.132.27/32"
-            ];
+            assert sshTcpForwardingConfigured;
+            assert
+              self.systemConfigs.v1.config.homelab.firewall.sshSources == [
+                topology.vpn0.network
+                "125.186.132.27/32"
+              ];
             assert lib.hasInfix "-A HOMELAB_TCP -s 10.111.0.0/24 -p tcp --dport 22 -j ACCEPT"
               self.systemConfigs.v1.config.environment.etc."iptables/rules.v4".text;
-            assert !(lib.hasInfix "-s 0.0.0.0/0 -p tcp --dport 22"
-              self.systemConfigs.v1.config.environment.etc."iptables/rules.v4".text);
+            assert
+              !(lib.hasInfix "-s 0.0.0.0/0 -p tcp --dport 22"
+                self.systemConfigs.v1.config.environment.etc."iptables/rules.v4".text
+              );
             assert builtins.elem "fail2ban" self.systemConfigs.v1.config.homelab.distroPackages.present;
             assert lib.hasInfix "enabled = true"
               self.systemConfigs.v1.config.environment.etc."fail2ban/jail.d/sshd.local".text;
