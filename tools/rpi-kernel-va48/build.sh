@@ -31,8 +31,9 @@
 #   (BPF masquerade's verifier and CO-RE helper checks) and INET_UDP_DIAG +
 #   INET_DIAG_DESTROY (so socket LB can close sockets still connected to
 #   deleted service backends). Both also build the NVMe/TCP initiator
-#   (nvme-tcp, nvme-fabrics) the stock config leaves out, which pillar-csi
-#   volumes need.
+#   (nvme-tcp, nvme-fabrics) the stock config leaves out, and enable native
+#   NVMe multipath (CONFIG_NVME_MULTIPATH=y) so transient reconnects requeue
+#   I/O across ctrl_loss_tmo instead of shutting down XFS (#635).
 #
 # Usage:
 #   bash tools/rpi-kernel-va48/build.sh              # rpi4
@@ -131,7 +132,9 @@ CONFIG_DEBUG_INFO_BTF_MODULES=y
 CONFIG_INET_UDP_DIAG=m
 CONFIG_INET_DIAG_DESTROY=y
 
-## homelab: NVMe/TCP initiator for pillar-csi volumes (selects NVME_FABRICS)
+## homelab: NVMe/TCP initiator + native multipath for pillar-csi volumes
+## (NVME_TCP selects NVME_FABRICS; NVME_MULTIPATH requeues I/O across ctrl_loss_tmo)
+CONFIG_NVME_MULTIPATH=y
 CONFIG_NVME_TCP=m
 KCONFIG
 echo "   appended Cilium BTF + socket-diag + NVMe/TCP options"
@@ -162,7 +165,7 @@ else
 fi
 CHANGE="$CHANGE
   * Enable DEBUG_INFO_BTF(_MODULES), INET_UDP_DIAG and INET_DIAG_DESTROY
-    for Cilium, and NVME_TCP.
+    for Cilium, plus NVME_MULTIPATH and NVME_TCP for pillar-csi (#635).
     Other flavours NOT built here.
   * Based on raspberrypi/linux $LATEST_VER (source verified by sha256)." python3 <<PY
 import os

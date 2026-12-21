@@ -126,7 +126,8 @@ jobs:
           while IFS= read -r line; do
             grep -qxF -- "$line" "$CFG" || { echo "missing in $CFG: $line"; missing=1; }
           done < <(grep -E '^(CONFIG_[A-Z0-9_]+=|# CONFIG_[A-Z0-9_]+ is not set)' tools/odroid-kernel/homelab.config)
-          grep -E '^CONFIG_(NVME_TCP|NVME_TARGET_TCP|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|INET_DIAG_DESTROY)=' "$CFG"
+          grep -q '^CONFIG_NVME_MULTIPATH=y$' "$CFG" || { echo "missing in $CFG: CONFIG_NVME_MULTIPATH=y"; missing=1; }
+          grep -E '^CONFIG_(NVME_TCP|NVME_TARGET_TCP|NVME_MULTIPATH|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|INET_DIAG_DESTROY)=' "$CFG"
           [ -f "$tmp/boot/vmlinuz-$KREL" ] || { echo "vmlinuz-$KREL missing"; missing=1; }
           # boot.scr loads this name (fdtfile = meson64_odroid${variant}.dtb).
           DTB="$tmp/usr/lib/linux-image-$KREL/amlogic/meson64_odroidn2_plus.dtb"
