@@ -1,9 +1,10 @@
-# Capacity alerts for the ZFS pools pillar-csi provisions zvols from.
+# Alerts for pillar-csi ZFS pools and mounted volumes.
 #
-# pillar_csi_store_capacity_* are kube-state-metrics customResourceState
-# gauges over PillarStore.status.capacity, which the controller refreshes
-# from the storage agent every ~30s. The available figure is the
-# allocatable-space bound at the provisioning root (<pool>/k8s), not
+# Group pillar-csi.pools: capacity alerts for the ZFS pools pillar-csi
+# provisions zvols from. pillar_csi_store_capacity_* are kube-state-metrics
+# customResourceState gauges over PillarStore.status.capacity, which the
+# controller refreshes from the storage agent every ~30s. The available figure
+# is the allocatable-space bound at the provisioning root (<pool>/k8s), not
 # zpool-wide free space: it already accounts for raidz parity, ancestor
 # quotas/reservations and slop space. The `name` label is the PillarStore
 # (rock5bp-hot ↔ hot-data, rock5bp-nas ↔ nas, rock5bp-fast ↔ fast).
@@ -14,9 +15,15 @@
 # backend and makes XFS/EXT4 inside the volumes shut down with ENOSPC
 # (the 2026-10-04 hot-data incident).
 #
+# Group pillar-csi.volumes: detects repeated kubelet NodeGetVolumeStats RPC
+# errors, which catch silent XFS shutdowns (EIO -> gRPC Internal) even when
+# pod readiness probes keep passing (#635).
+#
 # PrometheusRule alerts have no Alertmanager in this cluster (Grafana alerts
 # to Telegram instead); values/kube-prometheus-stack/backbone.yaml forwards
-# the firing ALERTS{alertname=~"Pillar.*"} series to Grafana.
+# PillarStore.* via infra-pillar-pool-alerts and PillarVolume.* via
+# infra-pillar-volume-alerts. metadata.name stays pillar-csi-pool-capacity
+# to preserve the existing ArgoCD-managed resource identity.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -81,3 +88,29 @@ spec:
               capacity. Check the kube-state-metrics scrape (job
               shared-kube-state-metrics), its customResourceState config,
               and whether PillarStore.status.capacity is populated.
+    - name: pillar-csi.volumes
+      rules:
+        - alert: PillarVolumeStatsErrors
+          expr: |
+            sum by (node, grpc_status_code) (
+              increase(
+                csi_operations_seconds_count{
+                  driver_name="pillar-csi.bhyoo.com",
+                  method_name="/csi.v1.Node/NodeGetVolumeStats",
+                  grpc_status_code!~"OK|NotFound"
+                }[10m]
+              )
+            ) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'pillar-csi NodeGetVolumeStats failing on node {{ $labels.node }} ({{ $labels.grpc_status_code }})'
+            description: >-
+              Kubelet NodeGetVolumeStats RPCs to pillar-csi on {{ $labels.node }}
+              are failing with {{ $labels.grpc_status_code }} (typically EIO
+              when a mounted XFS volume has shut down silently while the pod
+              keeps passing readiness probes). Check pillar-csi-node logs on
+              {{ $labels.node }} and kernel dmesg for XFS shutdown messages,
+              verify rock5bp target health, then recreate affected pods to
+              unmount and remount cleanly.

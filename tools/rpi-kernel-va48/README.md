@@ -36,7 +36,9 @@ The build changes these Kconfig options in the upstream RPi source
 +CONFIG_DEBUG_INFO_BTF_MODULES=y
 +CONFIG_INET_UDP_DIAG=m
 +CONFIG_INET_DIAG_DESTROY=y
-+# NVMe/TCP initiator for pillar-csi volumes (selects NVME_FABRICS)
++# NVMe/TCP initiator + native multipath for pillar-csi volumes
++# (NVME_TCP selects NVME_FABRICS; NVME_MULTIPATH requeues I/O across ctrl_loss_tmo)
++CONFIG_NVME_MULTIPATH=y
 +CONFIG_NVME_TCP=m
 ```
 
@@ -190,8 +192,9 @@ dpkg-query -W -f='${Package}\n' nvme-tcp-host-dkms 2>/dev/null \
 # firmware copy matches /boot/vmlinuz-*.
 KVER=$(ls -1 /boot/config-*+rpt-rpi-v8 | sed 's,/boot/config-,,' | tail -1)
 sudo /usr/sbin/modinfo -k "$KVER" -n nvme-tcp       # → …/kernel/drivers/nvme/host/
-grep '^CONFIG_ARM64_VA_BITS=' "/boot/config-$KVER"   # → 48
-grep '^CONFIG_DEBUG_INFO_BTF=' "/boot/config-$KVER"  # → y
+grep '^CONFIG_ARM64_VA_BITS=' "/boot/config-$KVER"      # → 48
+grep '^CONFIG_DEBUG_INFO_BTF=' "/boot/config-$KVER"     # → y
+grep '^CONFIG_NVME_MULTIPATH=' "/boot/config-$KVER"     # → y
 md5sum /boot/firmware/kernel8.img "/boot/vmlinuz-$KVER"
 
 sudo reboot

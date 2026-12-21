@@ -1,8 +1,11 @@
 # rock5bp kernel (Radxa rk2410 + homelab config)
 
 rock5bp (ROCK 5B+) runs Radxa's vendor kernel, which does not build the
-NVMe over Fabrics target or the LIO target modules rock5bp needs, nor the
-kernel/module BTF and socket destruction (`INET_DIAG_DESTROY`) Cilium uses.
+NVMe over Fabrics target, native NVMe multipath (`CONFIG_NVME_MULTIPATH=y`),
+or the LIO target modules rock5bp needs, nor the kernel/module BTF and socket
+destruction (`INET_DIAG_DESTROY`) Cilium uses. Native NVMe multipath lets
+`ctrl_loss_tmo` requeue I/O across transient NVMe/TCP reconnects instead of
+failing XFS with `-EIO` (#635).
 This build produces the same packages Radxa OS ships, with two changes:
 
 * [`homelab.config`](homelab.config) is merged after Radxa's config
