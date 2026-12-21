@@ -588,10 +588,11 @@ grafana:
                 managed_by: gitops
               isPaused: false
 
-            # Forwards alerts evaluated by the pillar-csi PrometheusRule
-            # (apps/objects/pillar-csi/prometheusrule.yaml) to Telegram; there
-            # is no Alertmanager, so Prometheus alerts would otherwise be
-            # silent. Severity labels come from the forwarded ALERTS series.
+            # Forwards pool capacity alerts evaluated by the pillar-csi
+            # PrometheusRule (apps/objects/pillar-csi/prometheusrule.yaml) to
+            # Telegram; there is no Alertmanager, so Prometheus alerts would
+            # otherwise be silent. Severity labels come from the forwarded
+            # ALERTS series.
             - uid: infra-pillar-pool-alerts
               title: pillar-csi storage pool alert (Prometheus-forwarded)
               condition: B
@@ -612,7 +613,7 @@ grafana:
                     # Prometheus is up, so an empty result means Prometheus is
                     # unreachable, not "no alerts" (see noDataState).
                     expr: >-
-                      label_replace(ALERTS{cluster="backbone", alertname=~"Pillar.*",
+                      label_replace(ALERTS{cluster="backbone", alertname=~"PillarStore.*",
                       alertstate="firing"}, "source_alertname", "$1", "alertname", "(.+)")
                       or on() (0 * max(up{job="shared-prometheus"}))
                     instant: true
@@ -660,9 +661,81 @@ grafana:
                 display_name: pillar-csi 스토리지 풀 알림
                 target: '{{`{{ $labels.source_alertname }}{{ with $labels.name }} · {{ . }}{{ end }}`}}'
                 current_value: '{{`severity={{ $labels.severity }}, firing`}}'
-                threshold: Prometheus Pillar* 규칙이 firing 상태임
+                threshold: Prometheus PillarStore* 규칙이 firing 상태임
                 description: pillar-csi PrometheusRule이 발행한 알림을 전달합니다. 스토리지 노드에서 `zfs list -o name,used,avail -r <pool>/k8s`로 가용 공간을 확인하고, 사용하지 않는 볼륨(PVC)을 삭제하거나 thick 예약을 줄이세요.
                 summary: ZFS 스토리지 풀 용량 관련 알림이 발생했습니다.
+              labels:
+                managed_by: gitops
+              isPaused: false
+
+            # Forwards volume I/O alerts evaluated by the pillar-csi
+            # PrometheusRule (apps/objects/pillar-csi/prometheusrule.yaml,
+            # isac322/homelab#635) to Telegram. Severity labels come from the
+            # forwarded ALERTS series.
+            - uid: infra-pillar-volume-alerts
+              title: pillar-csi volume I/O alert (Prometheus-forwarded)
+              condition: B
+              data:
+                - refId: A
+                  relativeTimeRange:
+                    from: 300
+                    to: 0
+                  datasourceUid: prometheus
+                  model:
+                    datasource:
+                      type: prometheus
+                      uid: prometheus
+                    editorMode: code
+                    expr: >-
+                      label_replace(ALERTS{cluster="backbone", alertname=~"PillarVolume.*",
+                      alertstate="firing"}, "source_alertname", "$1", "alertname", "(.+)")
+                      or on() (0 * max(up{job="shared-prometheus"}))
+                    instant: true
+                    intervalMs: 60000
+                    legendFormat: __auto
+                    maxDataPoints: 43200
+                    range: false
+                    refId: A
+                - refId: B
+                  relativeTimeRange:
+                    from: 0
+                    to: 0
+                  datasourceUid: __expr__
+                  model:
+                    conditions:
+                      - evaluator:
+                          params:
+                            - 0
+                          type: gt
+                        operator:
+                          type: and
+                        query:
+                          params:
+                            - B
+                        reducer:
+                          params: []
+                          type: last
+                        type:
+                          type: query
+                    datasource:
+                      type: __expr__
+                      uid: __expr__
+                    expression: A
+                    intervalMs: 60000
+                    maxDataPoints: 43200
+                    refId: B
+                    type: threshold
+              # KeepLast: see infra-pillar-pool-alerts.
+              noDataState: KeepLast
+              execErrState: KeepLast
+              for: 1m
+              annotations:
+                display_name: pillar-csi 볼륨 I/O 알림
+                target: '{{`{{ $labels.source_alertname }}{{ with $labels.node }} · {{ . }}{{ end }}{{ with $labels.grpc_status_code }} ({{ . }}){{ end }}`}}'
+                current_value: '{{`severity={{ $labels.severity }}, firing`}}'
+                threshold: Prometheus PillarVolume* 규칙이 firing 상태임
+                description: pillar-csi NodeGetVolumeStats RPC가 반복 실패 중입니다(마운트된 XFS 볼륨의 무증상 shutdown 가능성, isac322/homelab#635). 해당 노드의 pillar-csi-node 로그와 커널 dmesg(XFS shutdown)를 확인하고, 스토리지 타깃이 정상이라면 영향받은 Pod를 재생성해 재마운트하세요.
+                summary: 마운트된 pillar-csi 볼륨에서 I/O 오류가 반복 발생하고 있습니다.
               labels:
                 managed_by: gitops
               isPaused: false
