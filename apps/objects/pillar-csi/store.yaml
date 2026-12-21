@@ -51,6 +51,15 @@ spec:
       volumeType: zvol
       pool: nas
       parentDataset: k8s
+      # OpenZFS shares global zvol_tq threads across all pools (2x16=32 on
+      # 8 CPUs). A slow nas HDD spa_sync can exhaust those threads and cascade
+      # timeouts into hot-data and fast (#635). volthreading is ZFS_TYPE_VOLUME
+      # only (non-inheritable), so new nas zvols inherit it from this store;
+      # existing nas zvols need `zfs set volthreading=off` on rock5bp.
+      # rock5bp-hot (hot-data) and rock5bp-fast (fast) keep volthreading=on
+      # for SSD concurrency, so hot-data <-> fast isolation is out of scope.
+      properties:
+        volthreading: "off"
 ---
 apiVersion: pillar-csi.bhyoo.com/v1alpha1
 kind: PillarProtocol
