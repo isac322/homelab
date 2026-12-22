@@ -1,7 +1,7 @@
 type: postgresql
 mode: standalone
 version:
-  postgresql: "18"
+  postgresql: "19"
 
 nameOverride: immich
 
@@ -9,7 +9,7 @@ cluster:
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
   instances: 1
-  imageName: ghcr.io/tensorchord/cloudnative-vectorchord:18.6-1.1.1@sha256:c7672bc011351a587cc292a94aac7eeebb593ed2e120077bd9c9944c9467db93
+  imageName: ghcr.io/cloudnative-pg/postgresql:19.0-standard-bookworm@sha256:cb228b03202081cdc71a10865e6a70c2ea7ef2e6fab9fe238c88b7f0d3c98828
   resources:
     requests:
       cpu: 100m
@@ -91,7 +91,7 @@ backups:
     name: immich-s3-creds
   s3:
     bucket: cnpg-immich-backup-hdd
-    path: "/pg18"
+    path: "/pg19"
     region: ap-northeast-2
   scheduledBackups:
     - name: daily-backup # Weekly on Sunday at midnight

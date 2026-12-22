@@ -1,0 +1,35 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Temporary wrapper until ghcr.io/cloudnative-pg/charts/cluster > 0.9.0 ships
+# native cluster.postgresql.extensions support (cloudnative-pg/charts#851).
+helmCharts:
+  - name: cluster
+    repo: oci://ghcr.io/cloudnative-pg/charts
+    version: 0.9.0
+    releaseName: cnpg
+    namespace: immich
+    valuesFile: values.yaml
+patches:
+  - target:
+      group: batch
+      version: v1
+      kind: Job
+      name: cnpg-immich-ping-test
+    patch: |
+      $patch: delete
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: cnpg-immich-ping-test
+  - target:
+      group: postgresql.cnpg.io
+      version: v1
+      kind: Cluster
+      name: cnpg-immich
+    patch: |
+      - op: add
+        path: /spec/postgresql/extensions
+        value:
+          - name: vchord
+            image:
+              reference: ghcr.io/pgsty/cnpg/vchord:1.5.0-19@sha256:b153163e0c6d131f946849c9fb18b4e40bd5da375d83585a0bcc45af84c0893f
