@@ -33,10 +33,20 @@ cluster:
       - vchord.so
     parameters:
       wal_compression: zstd
-      shared_buffers: 512MB
+      shared_buffers: 768MB
+      effective_cache_size: 1536MB
       work_mem: 16MB
-      maintenance_work_mem: 128MB
+      maintenance_work_mem: 256MB
       max_connections: "50"
+      random_page_cost: "1.1"
+      effective_io_concurrency: "200"
+      io_workers: "4"
+      max_wal_size: 4GB
+      min_wal_size: 512MB
+      autovacuum_vacuum_scale_factor: "0.1"
+      autovacuum_analyze_scale_factor: "0.05"
+      autovacuum_vacuum_cost_limit: "1000"
+      jit: "off"
   postgresUID: 26
   postgresGID: 999
   monitoring:
