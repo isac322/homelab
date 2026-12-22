@@ -28,3 +28,21 @@ spec:
   resources:
     requests:
       storage: 40Gi
+---
+# Immich server ephemeral cache (/cache, recommended since v4.0.0 for reverse
+# geocoding and future cache data). Stored on a single-replica SSD volume with
+# refreservation=none to avoid filling rock5bp's root disk on emptyDir.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: immich-server-cache
+  annotations:
+    pillar-csi.bhyoo.com/backend: |
+      zfs: {properties: {refreservation: none}}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ssd-single
+  resources:
+    requests:
+      storage: 2Gi

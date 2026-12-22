@@ -1,4 +1,4 @@
-# Immich chart 0.13.4 uses the bjw-s common library chart 5.2.1.
+# Immich chart 0.14.0 uses the bjw-s common library chart 5.4.0.
 
 # These entries are shared between all the Immich components
 defaultPodOptions:
@@ -9,7 +9,7 @@ controllers:
     containers:
       main:
         image:
-          tag: v3.4.2@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd
+          tag: v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907
         env:
           TZ: Asia/Seoul
 
@@ -46,7 +46,7 @@ valkey:
         main:
           image:
             repository: docker.io/valkey/valkey
-            tag: 9.2-alpine@sha256:cdcb7b1c7b6f1c9cb9442c71ac6275e78184657448407b2c1fdde7ee8024f4fb
+            tag: 9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
             pullPolicy: IfNotPresent
           args:
             - /etc/valkey-auth/valkey.conf
@@ -140,11 +140,6 @@ server:
                   key: password
                   name: cnpg-immich-app
             DB_DATABASE_NAME: app
-            # v3.4.2 regression (immich-app/immich#33466): with IMMICH_HOST unset
-            # (default `::`) the metrics exporter on 8081/8082 answers 400 to every
-            # request. Pods are IPv4 single-stack. Drop after the fix (#33480)
-            # ships in a release.
-            IMMICH_HOST: 0.0.0.0
             # Mali OpenCL shim (libMaliOpenCL.so.1) lives in /usr/lib/aarch64-linux-gnu/mali/
             # on Debian's libmali-valhall-* package layout. The container image has no
             # ldconfig and the host's /etc/ld.so.conf.d/00-aarch64-mali.conf is not mounted,
@@ -198,6 +193,10 @@ server:
             - identifier: main
               port: http
   persistence:
+    cache:
+      enabled: true
+      type: persistentVolumeClaim
+      existingClaim: immich-server-cache
     rk-drivers:
       enabled: true
       type: hostPath
@@ -250,10 +249,10 @@ server:
       enabled: true
       type: hostPath
       hostPath: /usr/lib/aarch64-linux-gnu/libwayland-server.so.0
-    # These files are verbatim copies of immich v3.4.2 server dist JS with only the
+    # These files are verbatim copies of immich v4.0.1 server dist JS with only the
     # local RKMPP/OpenCL tonemap and frame-cropping deltas applied (see the
     # media-patch-configmap.yaml commit history and the PR #30022 port). They are
-    # valid ONLY for the server image tag pinned in this values file (v3.4.2).
+    # valid ONLY for the server image tag pinned in this values file (v4.0.1).
     # To regenerate: extract the six dist files from
     # ghcr.io/immich-app/immich-server:<tag> (docker create --platform linux/arm64
     # + docker cp), apply the local delta via git merge-file (base = old upstream
@@ -291,12 +290,12 @@ machine-learning:
         main:
           image:
             repository: ghcr.io/immich-app/immich-machine-learning
-            tag: v3.4.2-rknn@sha256:b8883c316ebd5c480d6b99ce94d0498b6e3c6d8653d225e00e365ce50914eb65
+            tag: v4.0.1-rknn@sha256:c83fd054427e1a3afd1f49e3b56a8951c188c94488b929d8f9f9ab08b4cab1c1
           env:
             MACHINE_LEARNING_RKNN_THREADS: 3
-            # Upstream v2 models fold the XLM-R position-id CumSum away at export
-            # time, so nllb-clip textual loads on librknnrt without locally
-            # patched models.
+            # Upstream v2 models (default since v4.0.0) fold the XLM-R position-id
+            # CumSum away at export time, so nllb-clip textual loads on librknnrt
+            # without locally patched models.
             MACHINE_LEARNING_MODEL_REVISION: v2
           securityContext:
             appArmorProfile:

@@ -5,8 +5,8 @@ metadata:
   namespace: immich
 data:
   media.js: |
-    import { AUDIO_ENCODER, AV1_LEVELS, H264_LEVELS, HEVC_LEVELS, SUPPORTED_HWA_CODECS, } from "../constants.js";
-    import { CQMode, ColorMatrix, ColorPrimaries, ColorTransfer, ToneMapping, TranscodeHardwareAcceleration, TranscodeTarget, VideoCodec, } from "../enum.js";
+    import { AUDIO_ENCODER, AV1_LEVELS, H264_LEVELS, HEVC_LEVELS, SOFTWARE_VIDEO_ENCODER, SUPPORTED_HWA_CODECS, } from "../constants.js";
+    import { CQMode, ColorMatrix, ColorPrimaries, ColorTransfer, DvSignalCompatibility, ToneMapping, TranscodeHardwareAcceleration, TranscodeTarget, VideoCodec, } from "../enum.js";
     export const isVideoRotated = (videoStream) => Math.abs(videoStream.rotation) === 90;
     export const isVideoVertical = (videoStream) => videoStream.height > videoStream.width !== isVideoRotated(videoStream);
     export const getOutputSize = (videoStream, targetRes) => {
@@ -118,6 +118,8 @@ data:
                     'faststart',
                     '-fps_mode',
                     'passthrough',
+                    '-enc_time_base:v',
+                    'filter',
                     '-v',
                     'verbose',
                 ],
@@ -137,7 +139,7 @@ data:
             if (options.seekSeconds) {
                 args.push('-ss', String(options.seekSeconds));
             }
-            args.push('-nostdin', '-nostats', '-i', options.inputPath, ...this.getBaseOutputOptions(options.target, video, audio), ...this.getPresetOptions(), ...this.getBitrateOptions(), ...this.getEncoderOptions(), '-copyts', '-r', `${options.packetCount * options.timeBase}/${options.totalDuration}`, '-avoid_negative_ts', 'disabled', '-f', 'hls', '-hls_time', String(options.segmentDuration), '-hls_list_size', '0', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', options.initFilename, '-hls_segment_options', 'movflags=+frag_discont', '-hls_flags', 'temp_file', '-hls_segment_filename', options.segmentFilename, '-start_number', String(options.startSegment));
+            args.push('-nostdin', '-nostats', '-i', options.inputPath, ...this.getBaseOutputOptions(options.target, video, audio), ...this.getPresetOptions(), ...this.getBitrateOptions(), ...this.getEncoderOptions(), '-copyts', '-r', `${options.packetCount * options.timeBase}/${options.totalDuration * options.timeBaseNum}`, '-avoid_negative_ts', 'disabled', '-f', 'hls', '-hls_time', String(options.segmentDuration), '-hls_list_size', '0', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', options.initFilename, '-hls_segment_options', 'movflags=+frag_discont', '-hls_flags', 'temp_file', '-hls_segment_filename', options.segmentFilename, '-start_number', String(options.startSegment));
             if ([TranscodeTarget.All, TranscodeTarget.Video].includes(options.target)) {
                 const filters = this.getFilterOptions(video);
                 if (filters.length > 0) {
@@ -291,19 +293,19 @@ data:
                 matrix: 'bt709',
             };
         }
-        getToneMapping(videoStream) {
+        getToneMapping(videoStream, format = 'yuv420p') {
             if (!this.shouldToneMap(videoStream)) {
                 return [];
             }
             const { primaries, transfer, matrix } = this.getColors();
-            const options = `tonemapx=tonemap=${this.config.tonemap}:desat=0:p=${primaries}:t=${transfer}:m=${matrix}:r=tv:format=yuv420p`;
+            const options = `tonemapx=tonemap=${this.config.tonemap}:desat=0:p=${primaries}:t=${transfer}:m=${matrix}:r=tv:format=${format}`;
             return [options];
         }
         getAudioEncoder() {
             return AUDIO_ENCODER[this.config.targetAudioCodec];
         }
         getVideoCodec() {
-            return this.config.targetVideoCodec;
+            return SOFTWARE_VIDEO_ENCODER[this.config.targetVideoCodec];
         }
         getBFrames() {
             return this.config.bframes;
@@ -382,17 +384,15 @@ data:
             return options;
         }
         getBaseOutputOptions() {
-            return ['-fps_mode', 'vfr', '-frames:v', '1', '-update', '1'];
+            return ['-frames:v', '1', '-c:v', 'png', '-compression_level', '0', '-f', 'image2pipe'];
         }
         getFilterOptions(videoStream) {
-            return [
-                'fps=12:start_time=0:eof_action=pass:round=down',
-                'thumbnail=12',
-                String.raw `select=gt(scene\,0.1)-eq(prev_selected_n\,n)+isnan(prev_selected_n)+gt(n\,20)`,
-                'trim=end_frame=2',
-                'reverse',
-                ...super.getFilterOptions(videoStream),
-            ];
+            const filters = [];
+            if (videoStream.dvBlSignalCompatibilityId === DvSignalCompatibility.None) {
+                filters.push('tonemapx=tonemap=none:p=bt2020:t=smpte2084:m=bt2020:r=pc:format=yuv420p10le');
+            }
+            filters.push('scale=flags=accurate_rnd+full_chroma_int:out_range=pc', 'format=rgb48be');
+            return filters;
         }
         getPresetOptions() {
             return [];
@@ -402,9 +402,6 @@ data:
         }
         eligibleForTwoPass() {
             return false;
-        }
-        getScaling(videoStream) {
-            return super.getScaling(videoStream) + ':flags=lanczos+accurate_rnd+full_chroma_int:out_range=pc';
         }
     }
     export class H264Config extends BaseConfig {
@@ -465,9 +462,6 @@ data:
         }
     }
     export class AV1Config extends BaseConfig {
-        getVideoCodec() {
-            return 'libsvtav1';
-        }
         getPresetOptions() {
             const speed = this.getPresetIndex() + 4;
             if (speed >= 0) {
@@ -641,6 +635,13 @@ data:
             }
             return options;
         }
+        getToneMapping(videoStream) {
+            const options = super.getToneMapping(videoStream, 'nv12');
+            if (options.length === 0 && videoStream.pixelFormat !== 'nv12') {
+                options.push('format=nv12');
+            }
+            return options;
+        }
         getPresetOptions() {
             let presetIndex = this.getPresetIndex();
             if (presetIndex < 0) {
@@ -751,6 +752,13 @@ data:
             options.push('hwupload=extra_hw_frames=64');
             if (this.shouldScale(videoStream)) {
                 options.push(`scale_vaapi=${this.getScaling(videoStream)}:mode=hq:format=nv12`);
+            }
+            return options;
+        }
+        getToneMapping(videoStream) {
+            const options = super.getToneMapping(videoStream, 'nv12');
+            if (options.length === 0 && videoStream.pixelFormat !== 'nv12') {
+                options.push('format=nv12');
             }
             return options;
         }
@@ -936,13 +944,13 @@ data:
     //# sourceMappingURL=media.js.map
   database.js: |
     import { createPostgres } from '@immich/sql-tools';
-    import { DeduplicateJoinsPlugin, expressionBuilder, sql, } from 'kysely';
+    import { DeduplicateJoinsPlugin, SafeNullComparisonPlugin, expressionBuilder, sql, } from 'kysely';
     import { PostgresJSDialect } from 'kysely-postgres-js';
     import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
     import { columns, lockableProperties } from "../database.js";
     import { DummyValue } from "../decorators.js";
-    import { DEFAULT_SEARCH_ORDER, isAlbumConfined, } from "../dtos/search.dto.js";
-    import { AssetFileType, AssetOrder, AssetOrderBy, AssetVisibility, DatabaseExtension, ExifOrientation, SearchOrderField, } from "../enum.js";
+    import { isAlbumConfined, } from "../dtos/search.dto.js";
+    import { AssetFileType, AssetOrder, AssetOrderBy, AssetVisibility, DatabaseExtension, ExifOrientation, SearchOrderField, VectorIndex, } from "../enum.js";
     import { fromChecksum } from "./request.js";
     export const getKyselyConfig = (connection) => {
         return {
@@ -956,6 +964,7 @@ data:
                     },
                 }),
             }),
+            plugins: [new SafeNullComparisonPlugin()],
             log(event) {
                 if (event.level !== 'error') {
                     return;
@@ -975,7 +984,6 @@ data:
     const uniqueIds = (ids) => [...new Set(ids)];
     export const asUuid = (id) => sql `${id}::uuid`;
     export const anyUuid = (ids) => sql `any(${`{${ids}}`}::uuid[])`;
-    export const unnest = (array) => sql `unnest(array[${sql.join(array)}]::text[])`;
     export const removeUndefinedKeys = (update, template) => {
         for (const key in update) {
             if (template[key] === undefined) {
@@ -1028,6 +1036,7 @@ data:
             'asset_video.frameCount',
             'asset_exif.fps as frameRate',
             'asset_video.timeBase',
+            'asset_video.timeBaseNum',
             eb
                 .case()
                 .when('asset_exif.orientation', '=', sql.lit(ExifOrientation.Rotate90CW.toString()))
@@ -1055,7 +1064,13 @@ data:
     export function withVideoFormat(eb) {
         return jsonObjectFrom(eb
             .selectFrom(dummy)
-            .select(['asset_video.formatName', 'asset_video.formatLongName', 'asset.duration', 'asset_video.bitrate'])
+            .select([
+            'asset_video.formatName',
+            'asset_video.formatLongName',
+            'asset.duration',
+            'asset_video.bitrate',
+            'asset_video.isFragmented',
+        ])
             .where('asset_video.assetId', 'is not', sql.lit(null))).$castTo();
     }
     export function withVideoPackets(eb) {
@@ -1177,6 +1192,14 @@ data:
             .whereRef('tag_asset.assetId', '=', 'asset.id')
             .where('tag_closure.id_ancestor', '=', tagId)));
     }
+    export function withCoordinatesFilter(qb, hasCoordinates) {
+        return qb.where((eb) => eb.exists(eb
+            .selectFrom('asset_exif')
+            .whereRef('asset_exif.assetId', '=', 'asset.id')
+            .where((eb) => hasCoordinates
+            ? eb.and([eb('asset_exif.latitude', 'is not', null), eb('asset_exif.longitude', 'is not', null)])
+            : eb.or([eb('asset_exif.latitude', 'is', null), eb('asset_exif.longitude', 'is', null)]))));
+    }
     const isCJK = (c) => (c >= 0x4e_00 && c <= 0x9f_ff) ||
         (c >= 0xac_00 && c <= 0xd7_af) ||
         (c >= 0x30_40 && c <= 0x30_9f) ||
@@ -1218,7 +1241,8 @@ data:
         return jsonArrayFrom(eb
             .selectFrom('asset_edit')
             .select(['asset_edit.action', 'asset_edit.parameters'])
-            .whereRef('asset_edit.assetId', '=', 'asset.id')).as('edits');
+            .whereRef('asset_edit.assetId', '=', 'asset.id')
+            .orderBy('asset_edit.sequence', 'asc')).as('edits');
     }
     const joinDeduplicationPlugin = new DeduplicateJoinsPlugin();
     export function searchAssetBuilderLegacy(kysely, options) {
@@ -1273,7 +1297,7 @@ data:
             .on('asset_file.type', '=', AssetFileType.EncodedVideo)
             .on('asset_file.isEdited', '=', false))
             .where('asset_file.path', '=', options.encodedVideoPath))
-            .$if(!!options.originalPath, (qb) => qb.where(sql `f_unaccent(asset."originalPath")`, 'ilike', sql `'%' || f_unaccent(${options.originalPath}) || '%'`))
+            .$if(!!options.originalPath, (qb) => qb.where(sql `f_unaccent(asset."originalPath") collate "default"`, 'ilike', sql `'%' || f_unaccent(${options.originalPath}) || '%'`))
             .$if(!!options.originalFileName, (qb) => qb.where(sql `f_unaccent(asset."originalFileName")`, 'ilike', sql `'%' || f_unaccent(${options.originalFileName}) || '%'`))
             .$if(!!options.description, (qb) => qb
             .innerJoin('asset_exif', 'asset.id', 'asset_exif.assetId')
@@ -1429,13 +1453,6 @@ data:
             ...existsPredicates(eb, branch.hasAlbums, () => albumAssets(eb)),
             ...existsPredicates(eb, branch.hasPeople, () => visibleFaces(eb)),
             ...existsPredicates(eb, branch.hasTags, () => tagAssets(eb)),
-            ...comparisonPredicates(eb, 'asset_exif.city', branch.city),
-            ...comparisonPredicates(eb, 'asset_exif.state', branch.state),
-            ...comparisonPredicates(eb, 'asset_exif.country', branch.country),
-            ...comparisonPredicates(eb, 'asset_exif.make', branch.make),
-            ...comparisonPredicates(eb, 'asset_exif.model', branch.model),
-            ...comparisonPredicates(eb, 'asset_exif.lensModel', branch.lensModel),
-            ...stringPatternPredicates(eb, 'asset_exif.description', branch.description),
             ...stringPatternPredicates(eb, 'asset.originalFileName', branch.originalFileName),
             ...stringPatternPredicates(eb, 'asset.originalPath', branch.originalPath),
             ...(branch.ocr
@@ -1446,8 +1463,6 @@ data:
                         .where(sql `f_unaccent(ocr_search.text) %>> f_unaccent(${tokenizeForSearch(branch.ocr.matches).join(' ')})`)),
                 ]
                 : []),
-            ...comparisonPredicates(eb, 'asset_exif.rating', branch.rating),
-            ...comparisonPredicates(eb, 'asset_exif.fileSizeInByte', branch.fileSizeInBytes),
             ...comparisonPredicates(eb, 'asset.fileCreatedAt', branch.takenAt),
             ...comparisonPredicates(eb, 'asset.createdAt', branch.createdAt),
             ...comparisonPredicates(eb, 'asset.updatedAt', branch.updatedAt),
@@ -1465,49 +1480,47 @@ data:
                 : []),
         ];
     }
+    function exifPredicates(eb, branch) {
+        return [
+            ...comparisonPredicates(eb, 'asset_exif.city', branch.city),
+            ...comparisonPredicates(eb, 'asset_exif.state', branch.state),
+            ...comparisonPredicates(eb, 'asset_exif.country', branch.country),
+            ...comparisonPredicates(eb, 'asset_exif.make', branch.make),
+            ...comparisonPredicates(eb, 'asset_exif.model', branch.model),
+            ...comparisonPredicates(eb, 'asset_exif.lensModel', branch.lensModel),
+            ...stringPatternPredicates(eb, 'asset_exif.description', branch.description),
+            ...comparisonPredicates(eb, 'asset_exif.rating', branch.rating),
+            ...comparisonPredicates(eb, 'asset_exif.fileSizeInByte', branch.fileSizeInBytes),
+        ];
+    }
     export function searchAssetBuilder(kysely, options, scope) {
         const filter = options.filter ?? {};
         const branches = filter.or ?? [];
-        const ownershipPredicate = (eb) => eb('asset.ownerId', '=', anyUuid(scope.userIds));
+        const eb = expressionBuilder();
+        const ownership = eb('asset.ownerId', '=', anyUuid(scope.userIds));
         const topConfined = isAlbumConfined(filter);
         const anyBranchConfined = branches.some((branch) => isAlbumConfined(branch));
         const scopePerBranch = !topConfined && anyBranchConfined;
         const scopeGlobally = !topConfined && !anyBranchConfined;
-        return (kysely
+        const [topExif, ...branchExif] = [filter, ...branches].map((branch) => exifPredicates(eb, branch));
+        const predicates = [...branchPredicates(eb, filter), ...topExif];
+        if (branches.length > 0) {
+            predicates.push(eb.or(branches.map((branch, i) => eb.and([
+                ...branchPredicates(eb, branch),
+                ...branchExif[i],
+                ...(scopePerBranch && !isAlbumConfined(branch) ? [ownership] : []),
+            ]))));
+        }
+        return kysely
             .withPlugin(joinDeduplicationPlugin)
             .selectFrom('asset')
-            .leftJoin('asset_exif', 'asset.id', 'asset_exif.assetId')
+            .$if([topExif, ...branchExif].some((exif) => exif.length > 0), (qb) => qb.leftJoin('asset_exif', 'asset.id', 'asset_exif.assetId'))
             .$if(!!options.withExif, (qb) => qb.select(selectReturnedExifInfo))
-            .$if(scopeGlobally, (qb) => qb.where(ownershipPredicate))
-            .where((eb) => eb.or([eb('asset.visibility', '!=', AssetVisibility.Locked), eb('asset.ownerId', '=', scope.lockedOwnerId)]))
+            .$if(scopeGlobally, (qb) => qb.where(ownership))
+            .where(eb.or([eb('asset.visibility', '!=', AssetVisibility.Locked), eb('asset.ownerId', '=', scope.lockedOwnerId)]))
             .$if(!!(options.withFaces || options.withPeople), (qb) => qb.select(withFacesAndPeople({ viewingUserId: scope.viewingUserId })))
             .$if(options.withStacked === false, (qb) => qb.where('asset.stackId', 'is', null))
-            .where((eb) => {
-            const predicates = branchPredicates(eb, filter);
-            if (branches.length > 0) {
-                predicates.push(eb.or(branches.map((branch) => eb.and([
-                    ...branchPredicates(eb, branch),
-                    ...(scopePerBranch && !isAlbumConfined(branch) ? [ownershipPredicate(eb)] : []),
-                ]))));
-            }
-            return predicates.length > 0 ? eb.and(predicates) : eb.lit(true);
-        }));
-    }
-    const searchOrderColumns = {
-        [SearchOrderField.FileCreatedAt]: { column: 'asset.fileCreatedAt', nullable: false },
-        [SearchOrderField.LocalDateTime]: { column: 'asset.localDateTime', nullable: false },
-        [SearchOrderField.FileSizeInBytes]: { column: 'asset_exif.fileSizeInByte', nullable: true },
-        [SearchOrderField.Rating]: { column: 'asset_exif.rating', nullable: true },
-    };
-    export function withSearchOrder(qb, order) {
-        const { field, direction } = order ?? DEFAULT_SEARCH_ORDER;
-        const { column, nullable } = searchOrderColumns[field];
-        return (qb
-            .orderBy(column, (ob) => {
-            const ordered = direction === AssetOrder.Asc ? ob.asc() : ob.desc();
-            return nullable ? ordered.nullsLast() : ordered;
-        })
-            .orderBy('asset.id', direction));
+            .$if(predicates.length > 0, (qb) => qb.where(eb.and(predicates)));
     }
     const scopeExample = { userIds: [DummyValue.UUID], lockedOwnerId: DummyValue.UUID };
     export const searchMetadataV3Examples = [
@@ -1682,8 +1695,42 @@ data:
             ],
         },
         {
-            name: 'cursor-offset',
-            params: [{ take: 100, skip: 100 }, { filter: { isFavorite: { eq: true } } }, scopeExample],
+            name: 'cursor',
+            params: [
+                {
+                    take: 100,
+                    cursor: {
+                        field: SearchOrderField.FileCreatedAt,
+                        direction: AssetOrder.Desc,
+                        value: DummyValue.TIME_BUCKET,
+                        id: DummyValue.UUID,
+                    },
+                },
+                { filter: { isFavorite: { eq: true } } },
+                scopeExample,
+            ],
+        },
+        {
+            name: 'cursor-nullable-order',
+            params: [
+                {
+                    take: 100,
+                    cursor: { field: SearchOrderField.Rating, direction: AssetOrder.Desc, value: 3, id: DummyValue.UUID },
+                },
+                { order: { field: SearchOrderField.Rating, direction: AssetOrder.Desc } },
+                scopeExample,
+            ],
+        },
+        {
+            name: 'cursor-null-tail',
+            params: [
+                {
+                    take: 100,
+                    cursor: { field: SearchOrderField.Rating, direction: AssetOrder.Desc, value: null, id: DummyValue.UUID },
+                },
+                { order: { field: SearchOrderField.Rating, direction: AssetOrder.Desc } },
+                scopeExample,
+            ],
         },
     ];
     export const searchRandomV3Examples = [
@@ -1710,8 +1757,8 @@ data:
             ],
         },
         {
-            name: 'cursor-offset',
-            params: [{ take: 100, skip: 100 }, { embedding: DummyValue.VECTOR }, scopeExample],
+            name: 'cursor',
+            params: [{ take: 100, cursor: { distance: 0.5 } }, { embedding: DummyValue.VECTOR }, scopeExample],
         },
     ];
     export const searchStatisticsV3Examples = [
@@ -1744,8 +1791,9 @@ data:
         switch (vectorExtension) {
             case DatabaseExtension.VectorChord: {
                 return `
-            CREATE INDEX IF NOT EXISTS ${indexName} ON ${table} USING vchordrq (embedding vector_cosine_ops) WITH (options = $$
-            residual_quantization = false
+            CREATE INDEX IF NOT EXISTS ${indexName} ON ${table} USING vchordrq (embedding halfvec_cosine_ops) WITH (options = $$
+            rerank_in_table = true
+            residual_quantization = ${indexName === VectorIndex.Clip}
             [build.internal]
             lists = [${lists}]
             spherical_centroids = true
@@ -1756,7 +1804,7 @@ data:
             case DatabaseExtension.Vector: {
                 return `
             CREATE INDEX IF NOT EXISTS ${indexName} ON ${table}
-            USING hnsw (embedding vector_cosine_ops)
+            USING hnsw (embedding halfvec_cosine_ops)
             WITH (ef_construction = 300, m = 16)`;
             }
             default: {
@@ -1780,6 +1828,7 @@ data:
         if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
     };
     var MediaRepository_1;
+    import { decodeImage, imageDimensions } from '@immich/native-core';
     import { Injectable } from '@nestjs/common';
     import { ExifDateTime, exiftool } from 'exiftool-vendored';
     import ffmpeg from 'fluent-ffmpeg';
@@ -1788,39 +1837,31 @@ data:
     import { spawn } from 'node:child_process';
     import fs from 'node:fs/promises';
     import { Writable } from 'node:stream';
-    import sharp from 'sharp';
-    import { ORIENTATION_TO_SHARP_ROTATION } from "../constants.js";
-    import { AacProfile, Av1Profile, ColorMatrix, ColorPrimaries, ColorTransfer, Colorspace, H264Profile, HevcProfile, LogLevel, RawExtractedFormat, } from "../enum.js";
+    import { AacProfile, Av1Profile, ColorMatrix, ColorPrimaries, ColorTransfer, H264Profile, HevcProfile, LogLevel, } from "../enum.js";
     import { LoggingRepository } from "./logging.repository.js";
     import { handlePromiseError } from "../utils/misc.js";
-    import { createAffineMatrix } from "../utils/transform.js";
     const probe = (input, options) => new Promise((resolve, reject) => ffmpeg.ffprobe(input, options, (error, data) => (error ? reject(error) : resolve(data))));
     const pascalCase = (str) => upperFirst(camelCase(str.toLowerCase()));
+    const ROTATIONS = { 90: 'rotate90', 180: 'rotate180', 270: 'rotate270' };
     let MediaRepository = MediaRepository_1 = class MediaRepository {
         logger;
         constructor(logger) {
             this.logger = logger;
             this.logger.setContext(MediaRepository_1.name);
-            sharp.concurrency(0);
-            sharp.cache({ files: 0 });
         }
-        async extract(input) {
-            for (const { tag, format } of [
-                { tag: 'JpgFromRaw2', format: RawExtractedFormat.Jpeg },
-                { tag: 'JpgFromRaw', format: RawExtractedFormat.Jpeg },
-                { tag: 'PreviewJXL', format: RawExtractedFormat.Jxl },
-                { tag: 'PreviewImage', format: RawExtractedFormat.Jpeg },
-            ]) {
-                try {
-                    const buffer = await exiftool.extractBinaryTagToBuffer(tag, input);
-                    this.logger.debug(`Successfully extracted ${tag} buffer from image`);
-                    return { buffer, format };
+        async getEmbeddedImages(input, tags) {
+            const result = await exiftool.read(input, {
+                readArgs: ['-g1', '-a', '-n', '-b', '-PhotometricInterpretation', ...tags.map((tag) => `-${tag}`)],
+            });
+            const groups = Object.values(result).filter((value) => typeof value === 'object' && value !== null && !Array.isArray(value));
+            return tags.flatMap((tag) => groups.flatMap((group) => {
+                const data = group[tag];
+                if (typeof data !== 'string') {
+                    return [];
                 }
-                catch (error) {
-                    this.logger.debug(`Could not extract ${tag} buffer from image: ${error}`);
-                }
-            }
-            return null;
+                const buffer = Buffer.from(data.replace(/^base64:/, ''), 'base64');
+                return { tag, buffer, photometricInterpretation: group.PhotometricInterpretation };
+            }));
         }
         async writeExif(tags, output) {
             try {
@@ -1842,8 +1883,6 @@ data:
                     FocalLength: tags.focalLength?.toFixed(1),
                     ISO: tags.iso,
                     ExposureTime: tags.exposureTime,
-                    ProfileDescription: tags.profileDescription,
-                    ColorSpace: tags.colorspace,
                     Rating: tags.rating === null ? 0 : tags.rating,
                     'Orientation#': tags.orientation ? Number(tags.orientation) : undefined,
                 };
@@ -1872,83 +1911,33 @@ data:
             }
         }
         async decodeImage(input, options) {
-            const decoded = await this.getImageDecodingPipeline(input, options).raw().toBuffer({ resolveWithObject: true });
-            return await this.transform(decoded, options);
+            const bitmap = await decodeImage(input, options);
+            return Object.assign(bitmap, { [Symbol.dispose]: () => bitmap.close() });
         }
-        edit(pipeline, edits) {
-            const crop = edits.find((edit) => edit.action === 'crop');
-            if (crop) {
-                pipeline = pipeline.extract({
-                    left: Math.round(crop.parameters.x),
-                    top: Math.round(crop.parameters.y),
-                    width: Math.round(crop.parameters.width),
-                    height: Math.round(crop.parameters.height),
-                });
+        transform({ size, fit = 'outside', edits = [] }) {
+            const crop = edits.find((edit) => edit.action === 'crop')?.parameters;
+            const steps = [];
+            for (const edit of edits) {
+                if (edit.action === 'rotate') {
+                    const step = ROTATIONS[edit.parameters.angle];
+                    if (step) {
+                        steps.push(step);
+                    }
+                }
+                else if (edit.action === 'mirror') {
+                    steps.push(edit.parameters.axis === 'horizontal' ? 'mirrorHorizontal' : 'mirrorVertical');
+                }
             }
-            const affineEditOperations = edits.filter((edit) => edit.action !== 'crop');
-            if (affineEditOperations.length > 0) {
-                const { a, b, c, d } = createAffineMatrix(affineEditOperations);
-                pipeline = pipeline.affine([
-                    [a, b],
-                    [c, d],
-                ]);
-            }
-            return pipeline;
+            return { crop: crop && { left: crop.x, top: crop.y, width: crop.width, height: crop.height }, steps, size, fit };
         }
-        async generateThumbnail(image, options, output) {
-            const transformed = await this.transform(image, options);
-            await this.tag(transformed, options.colorspace)
-                .toFormat(options.format, {
-                quality: options.quality,
-                chromaSubsampling: options.quality >= 80 ? '4:4:4' : '4:2:0',
-                progressive: options.progressive,
-                decodingTier: options.decodingTier,
-            })
-                .toFile(output);
-        }
-        getImageDecodingPipeline(input, options) {
-            let pipeline = this.encoded(input, options.processInvalidImages ? 'none' : 'error')
-                .pipelineColorspace(this.getPipelineColorspace(options.colorspace))
-                .withIccProfile(options.colorspace);
-            const { angle, flip, flop } = options.orientation ? ORIENTATION_TO_SHARP_ROTATION[options.orientation] : {};
-            pipeline = pipeline.rotate(angle);
-            if (flip) {
-                pipeline = pipeline.flip();
-            }
-            if (flop) {
-                pipeline = pipeline.flop();
-            }
-            return pipeline;
-        }
-        getPipelineColorspace(colorspace) {
-            return colorspace === Colorspace.Srgb ? 'srgb' : 'rgb16';
-        }
-        transform(image, { size, fit = 'outside', edits = [] }) {
-            if (!size && edits.length === 0) {
-                return Promise.resolve(image);
-            }
-            return this.edit(this.raw(image).pipelineColorspace('scrgb'), edits)
-                .resize(size, size, { fit, withoutEnlargement: true })
-                .raw()
-                .toBuffer({ resolveWithObject: true });
-        }
-        raw({ data, info: raw }) {
-            return sharp(data, { raw, limitInputChannels: false, limitInputPixels: false, unlimited: true });
-        }
-        encoded(image, failOn) {
-            return sharp(image, { failOn, limitInputChannels: false, limitInputPixels: false, unlimited: true });
-        }
-        tag(image, colorspace) {
-            return this.raw(image).pipelineColorspace(this.getPipelineColorspace(colorspace)).withIccProfile(colorspace);
+        generateThumbnail(image, options, output) {
+            const { size, fit, edits, ...encode } = options;
+            return image.save(output, encode, this.transform({ size, fit, edits }));
         }
         async generateThumbhash(image, options) {
             const { rgbaToThumbHash } = await import('thumbhash');
-            const transformed = await this.transform(image, { edits: options.edits, fit: 'inside', size: 100 });
-            const { data, info } = await sharp(transformed.data, { raw: transformed.info })
-                .ensureAlpha()
-                .raw()
-                .toBuffer({ resolveWithObject: true });
-            return Buffer.from(rgbaToThumbHash(info.width, info.height, data));
+            const { data, width, height } = await image.pixels(this.transform({ ...options, fit: 'inside', size: 100 }));
+            return Buffer.from(rgbaToThumbHash(width, height, data));
         }
         async probe(input, options) {
             const results = await probe(input, options?.countFrames ? ['-count_packets'] : []);
@@ -1958,6 +1947,7 @@ data:
                     formatLongName: results.format.format_long_name,
                     duration: this.parseFloat(results.format.duration),
                     bitrate: this.parseInt(results.format.bit_rate),
+                    isFragmented: this.isFragmented(results),
                 },
                 videoStreams: results.streams
                     .filter((stream) => stream.codec_type === 'video' && !stream.disposition?.attached_pic)
@@ -1965,6 +1955,7 @@ data:
                     .map((stream) => {
                     const height = this.parseInt(stream.height);
                     const dar = this.getDar(stream.display_aspect_ratio);
+                    const timeBase = this.parseRational(stream.time_base);
                     return {
                         index: stream.index,
                         height,
@@ -1974,7 +1965,8 @@ data:
                         level: this.parseOptionalInt(stream.level),
                         frameCount: this.parseInt(options?.countFrames ? stream.nb_read_packets : stream.nb_frames),
                         frameRate: this.parseFrameRate(stream.avg_frame_rate ?? stream.r_frame_rate),
-                        timeBase: this.parseRational(stream.time_base)?.den ?? null,
+                        timeBase: timeBase?.den ?? null,
+                        timeBaseNum: timeBase?.num ?? null,
                         rotation: this.parseInt(stream.rotation),
                         bitrate: this.parseInt(stream.bit_rate),
                         pixelFormat: stream.pix_fmt || 'yuv420p',
@@ -2104,9 +2096,19 @@ data:
                     .run();
             });
         }
-        async getImageMetadata(input) {
-            const { width = 0, height = 0, hasAlpha = false } = await sharp(input, { unlimited: true }).metadata();
-            return { width, height, isTransparent: hasAlpha };
+        async getVideoFrame(input, options) {
+            const chunks = [];
+            const output = new Writable({
+                write(chunk, _encoding, callback) {
+                    chunks.push(chunk);
+                    callback();
+                },
+            });
+            await this.transcode(input, output, options);
+            return Buffer.concat(chunks);
+        }
+        getImageMetadata(input) {
+            return imageDimensions(input);
         }
         configureFfmpegCall(input, output, options) {
             const ffmpegCall = ffmpeg(input, { niceness: 10 })
@@ -2132,6 +2134,10 @@ data:
                 });
             }
             return ffmpegCall;
+        }
+        isFragmented({ format, streams }) {
+            const video = streams.find((stream) => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
+            return format.format_long_name === 'QuickTime / MOV' && !!video && this.parseInt(video.nb_frames) === 0;
         }
         parseInt(value) {
             return Number.parseInt(value) || 0;
@@ -2257,7 +2263,7 @@ data:
     import { Chunked, ChunkedArray, DummyValue, GenerateSql } from "../decorators.js";
     import { isMetadataHidden } from "../dtos/auth.dto.js";
     import { AssetFileType, AssetOrderBy, AssetStatus, AssetType, AssetVisibility, CalendarHeatmapType, } from "../enum.js";
-    import { anyUuid, asUuid, hasPeople, inSharedAlbum, removeUndefinedKeys, truncatedDate, unnest, withDefaultVisibility, withEdits, withExif, withFaces, withFacesAndPeople, withFilePath, withFiles, withLibrary, withOwner, withSmartSearch, withTagId, withTags, } from "../utils/database.js";
+    import { anyUuid, asUuid, hasPeople, inSharedAlbum, removeUndefinedKeys, truncatedDate, withCoordinatesFilter, withDefaultVisibility, withEdits, withExif, withFaces, withFacesAndPeople, withFilePath, withFiles, withLibrary, withOwner, withSmartSearch, withTagId, withTags, } from "../utils/database.js";
     const distinctLocked = (eb, columns) => sql `nullif(array(select distinct unnest(${eb.ref('asset_exif.lockedProperties')} || ${columns})), '{}')`;
     const getBoundingCircle = (bbox) => {
         const { west, south, east, north } = bbox;
@@ -2306,6 +2312,7 @@ data:
                     bitrate: ref('excluded.bitrate'),
                     frameCount: ref('excluded.frameCount'),
                     timeBase: ref('excluded.timeBase'),
+                    timeBaseNum: ref('excluded.timeBaseNum'),
                     index: ref('excluded.index'),
                     profile: ref('excluded.profile'),
                     level: ref('excluded.level'),
@@ -2319,6 +2326,7 @@ data:
                     formatName: ref('excluded.formatName'),
                     formatLongName: ref('excluded.formatLongName'),
                     pixelFormat: ref('excluded.pixelFormat'),
+                    isFragmented: ref('excluded.isFragmented'),
                     cropTop: ref('excluded.cropTop'),
                     cropBottom: ref('excluded.cropBottom'),
                     cropLeft: ref('excluded.cropLeft'),
@@ -2497,8 +2505,29 @@ data:
             if (assets.length === 0) {
                 return [];
             }
-            const ids = await this.db.insertInto('asset').values(assets).returning('id').execute();
-            return ids.map(({ id }) => id);
+            const inserted = await this.db
+                .with('inserted', (qb) => qb
+                .insertInto('asset')
+                .values(assets)
+                .onConflict((oc) => oc
+                .columns(['ownerId', 'libraryId', 'checksum'])
+                .where('libraryId', 'is not', null)
+                .doUpdateSet((eb) => ({
+                isOffline: sql.lit(false),
+                deletedAt: eb
+                    .case()
+                    .when('asset.status', '=', sql.lit(AssetStatus.Trashed))
+                    .then(eb.ref('asset.deletedAt'))
+                    .end(),
+            }))
+                .where('asset.isOffline', '=', sql.lit(true))
+                .where('asset.status', '!=', sql.lit(AssetStatus.Deleted)))
+                .returning(['id', sql `xmax = 0`.as('isNew')]))
+                .selectFrom('inserted')
+                .select('id')
+                .where('isNew', '=', sql.lit(true))
+                .execute();
+            return inserted.map(({ id }) => id);
         }
         getByDayOfYear(ownerIds, { year, day, month }) {
             return this.db
@@ -2748,7 +2777,8 @@ data:
                 .$if(options.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', options.isFavorite))
                 .$if(!!options.assetType, (qb) => qb.where('asset.type', '=', options.assetType))
                 .$if(options.isDuplicate !== undefined, (qb) => qb.where('asset.duplicateId', options.isDuplicate ? 'is not' : 'is', null))
-                .$if(!!options.tagId, (qb) => withTagId(qb, options.tagId)))
+                .$if(!!options.tagId, (qb) => withTagId(qb, options.tagId))
+                .$if(options.hasCoordinates !== undefined, (qb) => withCoordinatesFilter(qb, options.hasCoordinates)))
                 .selectFrom('asset')
                 .select(sql `("timeBucket" AT TIME ZONE 'UTC')::date::text`.as('timeBucket'))
                 .select((eb) => eb.fn.countAll().as('count'))
@@ -2812,6 +2842,7 @@ data:
                 return options.personId ? eb.or([isOwner, inSharedAlbum(auth.user.id, 'asset.id')]) : isOwner;
             }))
                 .$if(options.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', options.isFavorite))
+                .$if(options.hasCoordinates !== undefined, (qb) => withCoordinatesFilter(qb, options.hasCoordinates))
                 .$if(!!options.withStacked, (qb) => qb
                 .where((eb) => eb.not(eb.exists(eb
                 .selectFrom('stack')
@@ -2942,59 +2973,46 @@ data:
                 .where('id', '=', anyUuid(files.map((file) => file.id)))
                 .execute();
         }
-        detectOfflineExternalAssets(libraryId, isInLibrary) {
-            return this.db.transaction().execute(async (trx) => {
-                const query = trx
-                    .selectFrom('asset')
-                    .select(['asset.id', 'asset.originalPath'])
-                    .where('asset.libraryId', '=', asUuid(libraryId))
-                    .where('asset.isOffline', '=', false)
-                    .where('asset.isExternal', '=', true);
-                await sql `declare offline_check no scroll cursor for ${query}`.execute(trx);
-                const fetchBatch = async () => {
-                    const { rows } = await sql `
-              fetch ${sql.lit(JOBS_LIBRARY_PAGINATION_SIZE)} from offline_check
-            `.execute(trx);
-                    return rows;
-                };
-                const deletedAt = new Date();
-                let count = 0;
-                for (let rows = await fetchBatch(); rows.length > 0; rows = await fetchBatch()) {
-                    const ids = rows.filter(({ originalPath }) => !isInLibrary(originalPath)).map(({ id }) => id);
-                    if (ids.length === 0) {
-                        continue;
-                    }
-                    const { numUpdatedRows } = await trx
-                        .updateTable('asset')
-                        .set({ isOffline: true, deletedAt })
-                        .where('id', '=', anyUuid(ids))
-                        .where('isOffline', '=', false)
-                        .executeTakeFirst();
-                    count += Number(numUpdatedRows);
-                }
-                return count;
-            });
-        }
-        async filterNewExternalAssetPaths(libraryId, paths) {
-            const result = await this.db
-                .selectFrom(unnest(paths).as('path'))
-                .select('path')
-                .where((eb) => eb.not(eb.exists(this.db
+        getLibraryScanPage(libraryId, after) {
+            return this.db
                 .selectFrom('asset')
-                .select('originalPath')
-                .whereRef('asset.originalPath', '=', eb.ref('path'))
-                .where('libraryId', '=', asUuid(libraryId))
-                .where('isExternal', '=', true))))
+                .select(['id', 'originalPath', 'isOffline', 'status', 'fileModifiedAt'])
+                .where('libraryId', '=', libraryId)
+                .where('isExternal', '=', true)
+                .where('originalPath', '>', after)
+                .orderBy('originalPath')
+                .limit(JOBS_LIBRARY_PAGINATION_SIZE)
                 .execute();
-            return result.map((row) => row.path);
         }
-        async getLibraryAssetCount(libraryId) {
-            const { count } = await this.db
-                .selectFrom('asset')
-                .select((eb) => eb.fn.countAll().as('count'))
-                .where('libraryId', '=', asUuid(libraryId))
-                .executeTakeFirstOrThrow();
-            return count;
+        async *streamLibraryScan(libraryId) {
+            let after = '';
+            while (true) {
+                const page = await this.getLibraryScanPage(libraryId, after);
+                const last = page.at(-1);
+                if (!last) {
+                    return;
+                }
+                yield page;
+                after = last.originalPath;
+            }
+        }
+        setOffline(ids, createdBefore) {
+            return this.db
+                .updateTable('asset')
+                .set((eb) => ({ isOffline: true, deletedAt: eb.fn.coalesce('deletedAt', eb.val(createdBefore)) }))
+                .where('id', '=', anyUuid(ids))
+                .where('createdAt', '<', createdBefore)
+                .execute();
+        }
+        setOnline(ids) {
+            return this.db
+                .updateTable('asset')
+                .set((eb) => ({
+                isOffline: false,
+                deletedAt: eb.case().when('status', '=', sql.lit(AssetStatus.Trashed)).then(eb.ref('deletedAt')).end(),
+            }))
+                .where('id', '=', anyUuid(ids))
+                .execute();
         }
         buildGetForOriginal(ids, isEdited) {
             return this.db
@@ -3264,17 +3282,23 @@ data:
         __metadata("design:returntype", Promise)
     ], AssetRepository.prototype, "getRecentlyCreatedAssetIds", null);
     __decorate([
-        GenerateSql({ params: [DummyValue.UUID, () => true] }),
+        GenerateSql({ params: [DummyValue.UUID, DummyValue.STRING] }),
         __metadata("design:type", Function),
-        __metadata("design:paramtypes", [String, Function]),
-        __metadata("design:returntype", Promise)
-    ], AssetRepository.prototype, "detectOfflineExternalAssets", null);
+        __metadata("design:paramtypes", [String, String]),
+        __metadata("design:returntype", void 0)
+    ], AssetRepository.prototype, "getLibraryScanPage", null);
     __decorate([
-        GenerateSql({ params: [DummyValue.UUID, [DummyValue.STRING]] }),
+        GenerateSql({ params: [[DummyValue.UUID], DummyValue.DATE] }),
         __metadata("design:type", Function),
-        __metadata("design:paramtypes", [String, Array]),
+        __metadata("design:paramtypes", [Array, Date]),
         __metadata("design:returntype", Promise)
-    ], AssetRepository.prototype, "filterNewExternalAssetPaths", null);
+    ], AssetRepository.prototype, "setOffline", null);
+    __decorate([
+        GenerateSql({ params: [[DummyValue.UUID]] }),
+        __metadata("design:type", Function),
+        __metadata("design:paramtypes", [Array]),
+        __metadata("design:returntype", Promise)
+    ], AssetRepository.prototype, "setOnline", null);
     __decorate([
         GenerateSql({ params: [DummyValue.UUID, true] }),
         __metadata("design:type", Function),
@@ -3365,7 +3389,7 @@ data:
     import { Tasks } from "../utils/tasks.js";
     const POSTGRES_INT_MAX = 2_147_483_647;
     const POSTGRES_INT_MIN = -2_147_483_648;
-    const EXIF_DATE_TAGS = [
+    export const EXIF_DATE_TAGS = [
         'SubSecDateTimeOriginal',
         'SubSecCreateDate',
         'DateTimeOriginal',
@@ -3502,14 +3526,16 @@ data:
             if (!asset) {
                 return;
             }
-            const [exifResult, stats] = await Promise.all([
+            const isRaw = asset.type === AssetType.Image && mimeTypes.isRaw(asset.originalPath);
+            const [exifResult, stats, dimensions] = await Promise.all([
                 this.getExifTags(asset),
                 this.storageRepository.stat(asset.originalPath),
+                isRaw ? this.mediaRepository.getImageMetadata(asset.originalPath).catch(() => null) : null,
             ]);
             const { tags: exifTags, audio, video, packets, format } = exifResult;
             this.logger.verbose('Exif Tags', exifTags);
             const dates = this.getDates(asset, exifTags, stats);
-            const { width, height } = this.getImageDimensions(exifTags);
+            const { width, height } = dimensions ?? { width: exifTags.ImageWidth, height: exifTags.ImageHeight };
             let geo = { country: null, state: null, city: null }, latitude = null, longitude = null;
             if (this.hasGeo(exifTags)) {
                 latitude = Number(exifTags.GPSLatitude);
@@ -3569,12 +3595,13 @@ data:
                     codecName: audio.codecName,
                 }
                 : undefined;
-            const videoData = format?.formatName && format.formatLongName && video?.codecName && video?.timeBase
+            const videoData = format?.formatName && format.formatLongName && video?.codecName && video?.timeBase && video.timeBaseNum
                 ? {
                     assetId: asset.id,
                     bitrate: video.bitrate,
                     frameCount: video.frameCount,
                     timeBase: video.timeBase,
+                    timeBaseNum: video.timeBaseNum,
                     index: video.index,
                     profile: video.profile,
                     level: video.level,
@@ -3587,6 +3614,7 @@ data:
                     codecName: video.codecName,
                     formatName: format.formatName,
                     formatLongName: format.formatLongName,
+                    isFragmented: format.isFragmented,
                     pixelFormat: video.pixelFormat,
                         cropTop: video.cropTop,
                         cropBottom: video.cropBottom,
@@ -3732,15 +3760,6 @@ data:
             const assetPath = parse(originalPath);
             candidates.push(`${originalPath}.xmp`, `${join(assetPath.dir, assetPath.name)}.xmp`);
             return candidates;
-        }
-        getImageDimensions(exifTags) {
-            let [width, height] = exifTags.ImageSize?.toString()
-                ?.split('x')
-                ?.map((dim) => Number.parseInt(dim) || undefined) ?? [];
-            if (!width || !height) {
-                [width, height] = [exifTags.ImageWidth, exifTags.ImageHeight];
-            }
-            return { width, height };
         }
         async getExifTags(asset) {
             const { sidecarFile } = getAssetFiles(asset.files);
@@ -4281,12 +4300,64 @@ data:
     var __metadata = (this && this.__metadata) || function (k, v) {
         if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
     };
+    var __addDisposableResource = (this && this.__addDisposableResource) || function (env, value, async) {
+        if (value !== null && value !== void 0) {
+            if (typeof value !== "object" && typeof value !== "function") throw new TypeError("Object expected.");
+            var dispose, inner;
+            if (async) {
+                if (!Symbol.asyncDispose) throw new TypeError("Symbol.asyncDispose is not defined.");
+                dispose = value[Symbol.asyncDispose];
+            }
+            if (dispose === void 0) {
+                if (!Symbol.dispose) throw new TypeError("Symbol.dispose is not defined.");
+                dispose = value[Symbol.dispose];
+                if (async) inner = dispose;
+            }
+            if (typeof dispose !== "function") throw new TypeError("Object not disposable.");
+            if (inner) dispose = function() { try { inner.call(this); } catch (e) { return Promise.reject(e); } };
+            env.stack.push({ value: value, dispose: dispose, async: async });
+        }
+        else if (async) {
+            env.stack.push({ async: true });
+        }
+        return value;
+    };
+    var __disposeResources = (this && this.__disposeResources) || (function (SuppressedError) {
+        return function (env) {
+            function fail(e) {
+                env.error = env.hasError ? new SuppressedError(e, env.error, "An error was suppressed during disposal.") : e;
+                env.hasError = true;
+            }
+            var r, s = 0;
+            function next() {
+                while (r = env.stack.pop()) {
+                    try {
+                        if (!r.async && s === 1) return s = 0, env.stack.push(r), Promise.resolve().then(next);
+                        if (r.dispose) {
+                            var result = r.dispose.call(r.value);
+                            if (r.async) return s |= 2, Promise.resolve(result).then(next, function(e) { fail(e); return next(); });
+                        }
+                        else s |= 1;
+                    }
+                    catch (e) {
+                        fail(e);
+                    }
+                }
+                if (s === 1) return env.hasError ? Promise.reject(env.error) : Promise.resolve();
+                if (env.hasError) throw env.error;
+            }
+            return next();
+        };
+    })(typeof SuppressedError === "function" ? SuppressedError : function (error, suppressed, message) {
+        var e = new Error(message);
+        return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
+    });
     import { Injectable } from '@nestjs/common';
     import { FACE_THUMBNAIL_SIZE, THUMBNAIL_DECODING_TIER } from "../constants.js";
     import { StorageCore } from "../cores/storage.core.js";
     import { OnEvent, OnJob } from "../decorators.js";
     import { AssetEditAction } from "../dtos/editing.dto.js";
-    import { AssetFileType, AssetType, AssetVisibility, Colorspace, ImageFormat, ImmichWorker, JobName, JobStatus, QueueName, RawExtractedFormat, StorageFolder, TranscodeHardwareAcceleration, TranscodePolicy, TranscodeTarget, VideoContainer, } from "../enum.js";
+    import { AssetFileType, AssetType, AssetVisibility, ImageFormat, ImmichWorker, JobName, JobStatus, QueueName, RawExtractedFormat, StorageFolder, TranscodeHardwareAcceleration, TranscodePolicy, TranscodeTarget, VideoContainer, } from "../enum.js";
     import { BaseService } from "./base.service.js";
     import { getAssetFile, getDimensions } from "../utils/asset.util.js";
     import { tokenizeForSearch } from "../utils/database.js";
@@ -4295,6 +4366,13 @@ data:
     import { mimeTypes } from "../utils/mime-types.js";
     import { batched, clamp } from "../utils/misc.js";
     import { getOutputDimensions } from "../utils/transform.js";
+    const EMBEDDED_IMAGE_FORMATS = {
+        JpgFromRaw2: RawExtractedFormat.Jpeg,
+        JpgFromRaw: RawExtractedFormat.Jpeg,
+        PreviewJXL: RawExtractedFormat.Jxl,
+        PreviewImage: RawExtractedFormat.Jpeg,
+    };
+    const RAW_PHOTOMETRIC_INTERPRETATIONS = new Set([32_803, 34_892]);
     let MediaService = class MediaService extends BaseService {
         videoInterfaces = { dri: [], mali: false };
         async onBootstrap() {
@@ -4372,8 +4450,19 @@ data:
             await this.syncFiles(asset.files.filter((file) => file.isEdited), generated?.files ?? []);
             let thumbhash = generated?.thumbhash;
             if (!thumbhash) {
-                const { info, data, colorspace } = await this.extractOriginalImage(asset, config.image);
-                thumbhash = await this.mediaRepository.generateThumbhash({ data, info }, { colorspace, processInvalidImages: false, edits: [] });
+                const env_1 = { stack: [], error: void 0, hasError: false };
+                try {
+                    const original = await this.extractOriginalImage(asset, config.image);
+                    const bitmap = __addDisposableResource(env_1, original.bitmap, false);
+                    thumbhash = await this.mediaRepository.generateThumbhash(bitmap, {});
+                }
+                catch (e_1) {
+                    env_1.error = e_1;
+                    env_1.hasError = true;
+                }
+                finally {
+                    __disposeResources(env_1);
+                }
             }
             if (!asset.thumbhash || Buffer.compare(asset.thumbhash, thumbhash) !== 0) {
                 await this.assetRepository.update({ id: asset.id, thumbhash });
@@ -4418,23 +4507,23 @@ data:
             return JobStatus.Success;
         }
         async extractImage(originalPath, minSize) {
-            let extracted = await this.mediaRepository.extract(originalPath);
-            if (extracted && !(await this.shouldUseExtractedImage(extracted.buffer, minSize))) {
-                extracted = null;
+            let images;
+            try {
+                images = await this.mediaRepository.getEmbeddedImages(originalPath, Object.keys(EMBEDDED_IMAGE_FORMATS));
             }
-            return extracted;
-        }
-        async decodeImage(thumbSource, exifInfo, targetSize) {
-            const { image } = await this.getConfig({ withCache: true });
-            const colorspace = this.isSRGB(exifInfo) ? Colorspace.Srgb : image.colorspace;
-            const decodeOptions = {
-                colorspace,
-                processInvalidImages: process.env.IMMICH_PROCESS_INVALID_IMAGES === 'true',
-                size: targetSize,
-                orientation: exifInfo.orientation ? Number(exifInfo.orientation) : undefined,
-            };
-            const { info, data } = await this.mediaRepository.decodeImage(thumbSource, decodeOptions);
-            return { info, data, colorspace };
+            catch (error) {
+                this.logger.debug(`Could not read embedded images from ${originalPath}: ${error}`);
+                return null;
+            }
+            const candidates = await Promise.all(images
+                .filter(({ photometricInterpretation }) => !RAW_PHOTOMETRIC_INTERPRETATIONS.has(photometricInterpretation))
+                .map(async ({ tag, buffer }) => ({
+                buffer,
+                format: EMBEDDED_IMAGE_FORMATS[tag],
+                size: await this.getImageSize(buffer),
+            })));
+            const best = candidates.filter(({ size }) => size >= minSize).sort((a, b) => b.size - a.size)[0];
+            return best ? { buffer: best.buffer, format: best.format } : null;
         }
         async extractOriginalImage(asset, image, useEdits = false) {
             const isExtractEmbedded = image.extractEmbedded && mimeTypes.isRaw(asset.originalFileName);
@@ -4442,162 +4531,191 @@ data:
             const isGenerateFullsize = ((image.fullsize.enabled || asset.exifInfo.projectionType === 'EQUIRECTANGULAR') &&
                 !mimeTypes.isWebSupportedImage(asset.originalPath)) ||
                 useEdits;
-            const isConvertFullsize = isGenerateFullsize && (!extracted || !mimeTypes.isWebSupportedImage(` .${extracted.format}`));
-            const thumbSource = extracted ? extracted.buffer : asset.originalPath;
-            const { data, info, colorspace } = await this.decodeImage(thumbSource, extracted ? asset.exifInfo : { ...asset.exifInfo, orientation: null }, isConvertFullsize ? undefined : image.preview.size);
-            let isTransparent = false;
-            if (!extracted && mimeTypes.canBeTransparent(asset.originalPath)) {
-                ({ isTransparent } = await this.mediaRepository.getImageMetadata(asset.originalPath));
-            }
+            const isConvertFullsize = isGenerateFullsize && (useEdits || !extracted || !mimeTypes.isWebSupportedImage(` .${extracted.format}`));
+            const bitmap = await this.mediaRepository.decodeImage(extracted ? extracted.buffer : asset.originalPath, {
+                profile: image.colorspace,
+                strict: process.env.IMMICH_PROCESS_INVALID_IMAGES !== 'true',
+                size: isConvertFullsize ? undefined : image.preview.size,
+                orientation: extracted && asset.exifInfo.orientation ? Number(asset.exifInfo.orientation) : undefined,
+            });
             return {
                 extracted,
-                data,
-                info,
-                colorspace,
+                bitmap,
                 convertFullsize: isConvertFullsize,
                 generateFullsize: isGenerateFullsize,
-                isTransparent,
             };
         }
         async generateImageThumbnails(asset, { image }, useEdits = false) {
-            const { info, data, colorspace, generateFullsize, convertFullsize, extracted, isTransparent } = await this.extractOriginalImage(asset, image, useEdits);
-            const previewFormat = image.preview.format;
-            this.warnOnTransparencyLoss(isTransparent, previewFormat, asset.id);
-            const thumbnailFormat = image.thumbnail.format;
-            this.warnOnTransparencyLoss(isTransparent, thumbnailFormat, asset.id);
-            const previewFile = this.getImageFile(asset, {
-                fileType: AssetFileType.Preview,
-                format: previewFormat,
-                isEdited: useEdits,
-                isProgressive: !!image.preview.progressive && previewFormat === ImageFormat.Jpeg,
-                isTransparent,
-            });
-            const thumbnailFile = this.getImageFile(asset, {
-                fileType: AssetFileType.Thumbnail,
-                format: thumbnailFormat,
-                isEdited: useEdits,
-                isProgressive: !!image.thumbnail.progressive && thumbnailFormat === ImageFormat.Jpeg,
-                isTransparent,
-            });
-            this.storageCore.ensureFolders(previewFile.path);
-            const decoded = { data, info };
-            const baseOptions = { colorspace, processInvalidImages: false, edits: useEdits ? asset.edits : [] };
-            const thumbnailOptions = {
-                ...image.thumbnail,
-                ...baseOptions,
-                format: thumbnailFormat,
-                decodingTier: THUMBNAIL_DECODING_TIER,
-            };
-            const previewOptions = { ...image.preview, ...baseOptions, format: previewFormat, decodingTier: 0 };
-            const promises = [
-                this.mediaRepository.generateThumbhash(decoded, baseOptions),
-                this.mediaRepository.generateThumbnail(decoded, thumbnailOptions, thumbnailFile.path),
-                this.mediaRepository.generateThumbnail(decoded, previewOptions, previewFile.path),
-            ];
-            let fullsizeFile;
-            if (convertFullsize) {
-                const fullsizeFormat = image.fullsize.format;
-                this.warnOnTransparencyLoss(isTransparent, fullsizeFormat, asset.id);
-                fullsizeFile = this.getImageFile(asset, {
-                    fileType: AssetFileType.FullSize,
-                    format: fullsizeFormat,
+            const env_2 = { stack: [], error: void 0, hasError: false };
+            try {
+                const original = await this.extractOriginalImage(asset, image, useEdits);
+                const bitmap = __addDisposableResource(env_2, original.bitmap, false);
+                const { generateFullsize, convertFullsize, extracted } = original;
+                const { isTransparent } = bitmap;
+                const previewFormat = image.preview.format;
+                this.warnOnTransparencyLoss(isTransparent, previewFormat, asset.id);
+                const thumbnailFormat = image.thumbnail.format;
+                this.warnOnTransparencyLoss(isTransparent, thumbnailFormat, asset.id);
+                const previewFile = this.getImageFile(asset, {
+                    fileType: AssetFileType.Preview,
+                    format: previewFormat,
                     isEdited: useEdits,
-                    isProgressive: !!image.fullsize.progressive && fullsizeFormat === ImageFormat.Jpeg,
+                    isProgressive: !!image.preview.progressive && previewFormat === ImageFormat.Jpeg,
                     isTransparent,
                 });
-                const fullsizeOptions = {
+                const thumbnailFile = this.getImageFile(asset, {
+                    fileType: AssetFileType.Thumbnail,
+                    format: thumbnailFormat,
+                    isEdited: useEdits,
+                    isProgressive: !!image.thumbnail.progressive && thumbnailFormat === ImageFormat.Jpeg,
+                    isTransparent,
+                });
+                this.storageCore.ensureFolders(previewFile.path);
+                const baseOptions = { edits: useEdits ? asset.edits : [] };
+                const thumbnailOptions = {
+                    ...image.thumbnail,
                     ...baseOptions,
-                    format: fullsizeFormat,
-                    quality: image.fullsize.quality,
-                    progressive: image.fullsize.progressive,
+                    format: thumbnailFormat,
+                    progressive: !!image.thumbnail.progressive,
+                    decodingTier: THUMBNAIL_DECODING_TIER,
+                };
+                const previewOptions = {
+                    ...image.preview,
+                    ...baseOptions,
+                    format: previewFormat,
+                    progressive: !!image.preview.progressive,
                     decodingTier: 0,
                 };
-                promises.push(this.mediaRepository.generateThumbnail(decoded, fullsizeOptions, fullsizeFile.path));
-            }
-            else if (generateFullsize && extracted && extracted.format === RawExtractedFormat.Jpeg) {
-                fullsizeFile = this.getImageFile(asset, {
-                    fileType: AssetFileType.FullSize,
-                    format: extracted.format,
-                    isEdited: false,
-                    isProgressive: !!image.fullsize.progressive && image.fullsize.format === ImageFormat.Jpeg,
-                    isTransparent,
-                });
-                this.storageCore.ensureFolders(fullsizeFile.path);
-                await this.storageRepository.createOrOverwriteFile(fullsizeFile.path, extracted.buffer);
-                await this.mediaRepository.writeExif({
-                    orientation: asset.exifInfo.orientation,
-                    colorspace: asset.exifInfo.colorspace,
-                }, fullsizeFile.path);
-            }
-            const outputs = await Promise.all(promises);
-            if (asset.exifInfo.projectionType === 'EQUIRECTANGULAR') {
                 const promises = [
-                    this.mediaRepository.copyTagGroup('XMP-GPano', asset.originalPath, previewFile.path),
-                    fullsizeFile
-                        ? this.mediaRepository.copyTagGroup('XMP-GPano', asset.originalPath, fullsizeFile.path)
-                        : Promise.resolve(),
+                    this.mediaRepository.generateThumbhash(bitmap, baseOptions),
+                    this.mediaRepository.generateThumbnail(bitmap, thumbnailOptions, thumbnailFile.path),
+                    this.mediaRepository.generateThumbnail(bitmap, previewOptions, previewFile.path),
                 ];
-                await Promise.all(promises);
+                let fullsizeFile;
+                if (convertFullsize) {
+                    const fullsizeFormat = image.fullsize.format;
+                    this.warnOnTransparencyLoss(isTransparent, fullsizeFormat, asset.id);
+                    fullsizeFile = this.getImageFile(asset, {
+                        fileType: AssetFileType.FullSize,
+                        format: fullsizeFormat,
+                        isEdited: useEdits,
+                        isProgressive: !!image.fullsize.progressive && fullsizeFormat === ImageFormat.Jpeg,
+                        isTransparent,
+                    });
+                    const fullsizeOptions = {
+                        ...baseOptions,
+                        format: fullsizeFormat,
+                        quality: image.fullsize.quality,
+                        progressive: !!image.fullsize.progressive,
+                        effort: image.fullsize.effort,
+                        decodingTier: 0,
+                        size: fullsizeFormat === ImageFormat.Webp ? 16_383 : undefined,
+                        fit: 'inside',
+                    };
+                    promises.push(this.mediaRepository.generateThumbnail(bitmap, fullsizeOptions, fullsizeFile.path));
+                }
+                else if (generateFullsize && extracted && extracted.format === RawExtractedFormat.Jpeg) {
+                    fullsizeFile = this.getImageFile(asset, {
+                        fileType: AssetFileType.FullSize,
+                        format: extracted.format,
+                        isEdited: false,
+                        isProgressive: !!image.fullsize.progressive && image.fullsize.format === ImageFormat.Jpeg,
+                        isTransparent,
+                    });
+                    await this.storageRepository.createOrOverwriteFile(fullsizeFile.path, extracted.buffer);
+                    await this.mediaRepository.writeExif({ orientation: asset.exifInfo.orientation }, fullsizeFile.path);
+                }
+                const outputs = await Promise.all(promises);
+                if (asset.exifInfo.projectionType === 'EQUIRECTANGULAR') {
+                    const promises = [
+                        this.mediaRepository.copyTagGroup('XMP-GPano', asset.originalPath, previewFile.path),
+                        fullsizeFile
+                            ? this.mediaRepository.copyTagGroup('XMP-GPano', asset.originalPath, fullsizeFile.path)
+                            : Promise.resolve(),
+                    ];
+                    await Promise.all(promises);
+                }
+                const decodedDimensions = { width: bitmap.width, height: bitmap.height };
+                const fullsizeDimensions = useEdits ? getOutputDimensions(asset.edits, decodedDimensions) : decodedDimensions;
+                return {
+                    files: fullsizeFile ? [previewFile, thumbnailFile, fullsizeFile] : [previewFile, thumbnailFile],
+                    thumbhash: outputs[0],
+                    fullsizeDimensions,
+                };
             }
-            const decodedDimensions = { width: info.width, height: info.height };
-            const fullsizeDimensions = useEdits ? getOutputDimensions(asset.edits, decodedDimensions) : decodedDimensions;
-            return {
-                files: fullsizeFile ? [previewFile, thumbnailFile, fullsizeFile] : [previewFile, thumbnailFile],
-                thumbhash: outputs[0],
-                fullsizeDimensions,
-            };
+            catch (e_2) {
+                env_2.error = e_2;
+                env_2.hasError = true;
+            }
+            finally {
+                __disposeResources(env_2);
+            }
         }
         async handleGeneratePersonThumbnail({ ownerId, personGroupId, }) {
-            const { image } = await this.getConfig({ withCache: true });
-            const data = await this.personRepository.getDataForThumbnailGenerationJob({ ownerId, personGroupId });
-            if (!data) {
-                this.logger.error(`Could not generate person thumbnail for ${personGroupId}: missing data`);
-                return JobStatus.Failed;
-            }
-            const { x1, y1, x2, y2, oldWidth, oldHeight, exifOrientation, previewPath, originalPath } = data;
-            let inputImage;
-            if (data.type === AssetType.Video) {
-                if (!previewPath) {
-                    this.logger.error(`Could not generate person thumbnail for video ${personGroupId}: missing preview path`);
+            const env_3 = { stack: [], error: void 0, hasError: false };
+            try {
+                const { image } = await this.getConfig({ withCache: true });
+                const data = await this.personRepository.getDataForThumbnailGenerationJob({ ownerId, personGroupId });
+                if (!data) {
+                    this.logger.error(`Could not generate person thumbnail for ${personGroupId}: missing data`);
                     return JobStatus.Failed;
                 }
-                inputImage = previewPath;
+                const { x1, y1, x2, y2, oldWidth, oldHeight, exifOrientation, previewPath, originalPath, edits } = data;
+                const orientationEdits = edits.filter((edit) => edit.action !== AssetEditAction.Crop);
+                let inputImage;
+                if (data.type === AssetType.Video) {
+                    if (!previewPath) {
+                        this.logger.error(`Could not generate person thumbnail for video ${personGroupId}: missing preview path`);
+                        return JobStatus.Failed;
+                    }
+                    inputImage = previewPath;
+                }
+                else if (image.extractEmbedded && mimeTypes.isRaw(originalPath)) {
+                    const extracted = await this.extractImage(originalPath, image.preview.size);
+                    inputImage = extracted ? extracted.buffer : originalPath;
+                }
+                else {
+                    inputImage = originalPath;
+                }
+                const decoded = __addDisposableResource(env_3, await this.mediaRepository.decodeImage(inputImage, {
+                    profile: image.colorspace,
+                    strict: process.env.IMMICH_PROCESS_INVALID_IMAGES !== 'true',
+                    orientation: Buffer.isBuffer(inputImage) && exifOrientation ? Number(exifOrientation) : undefined,
+                }), false);
+                const thumbnailPath = StorageCore.getPersonThumbnailPath({ ownerId, personGroupId }, image.thumbnail.format);
+                this.storageCore.ensureFolders(thumbnailPath);
+                const thumbnailOptions = {
+                    format: image.thumbnail.format,
+                    quality: image.thumbnail.quality,
+                    progressive: !!image.thumbnail.progressive,
+                    effort: image.thumbnail.effort,
+                    size: FACE_THUMBNAIL_SIZE,
+                    edits: [
+                        {
+                            action: AssetEditAction.Crop,
+                            parameters: this.getCrop({
+                                old: { width: oldWidth, height: oldHeight },
+                                new: { width: decoded.width, height: decoded.height },
+                            }, { x1, y1, x2, y2 }),
+                        },
+                        ...orientationEdits,
+                    ],
+                    decodingTier: THUMBNAIL_DECODING_TIER,
+                };
+                await this.mediaRepository.generateThumbnail(decoded, thumbnailOptions, thumbnailPath);
+                await this.personRepository.update({ ownerId, personGroupId, thumbnailPath });
+                if (data.thumbnailPath && data.thumbnailPath !== thumbnailPath) {
+                    await this.jobRepository.queue({ name: JobName.FileDelete, data: { files: [data.thumbnailPath] } });
+                }
+                return JobStatus.Success;
             }
-            else if (image.extractEmbedded && mimeTypes.isRaw(originalPath)) {
-                const extracted = await this.extractImage(originalPath, image.preview.size);
-                inputImage = extracted ? extracted.buffer : originalPath;
+            catch (e_3) {
+                env_3.error = e_3;
+                env_3.hasError = true;
             }
-            else {
-                inputImage = originalPath;
+            finally {
+                __disposeResources(env_3);
             }
-            const decoded = await this.mediaRepository.decodeImage(inputImage, {
-                colorspace: image.colorspace,
-                processInvalidImages: process.env.IMMICH_PROCESS_INVALID_IMAGES === 'true',
-                orientation: Buffer.isBuffer(inputImage) && exifOrientation ? Number(exifOrientation) : undefined,
-            });
-            const thumbnailPath = StorageCore.getPersonThumbnailPath({ ownerId, personGroupId });
-            this.storageCore.ensureFolders(thumbnailPath);
-            const thumbnailOptions = {
-                colorspace: image.colorspace,
-                format: ImageFormat.Jpeg,
-                quality: image.thumbnail.quality,
-                progressive: false,
-                processInvalidImages: false,
-                size: FACE_THUMBNAIL_SIZE,
-                edits: [
-                    {
-                        action: AssetEditAction.Crop,
-                        parameters: this.getCrop({
-                            old: { width: oldWidth, height: oldHeight },
-                            new: { width: decoded.info.width, height: decoded.info.height },
-                        }, { x1, y1, x2, y2 }),
-                    },
-                ],
-                decodingTier: THUMBNAIL_DECODING_TIER,
-            };
-            await this.mediaRepository.generateThumbnail(decoded, thumbnailOptions, thumbnailPath);
-            await this.personRepository.update({ ownerId, personGroupId, thumbnailPath });
-            return JobStatus.Success;
         }
         getCrop(dims, { x1, y1, x2, y2 }) {
             const clampedX1 = clamp(x1, 0, dims.old.width);
@@ -4620,45 +4738,59 @@ data:
             };
         }
         async generateVideoThumbnails(asset, { ffmpeg, image }) {
-            const previewFile = this.getImageFile(asset, {
-                fileType: AssetFileType.Preview,
-                format: image.preview.format === ImageFormat.Jxl ? ImageFormat.Webp : image.preview.format,
-                isEdited: false,
-                isProgressive: false,
-                isTransparent: false,
-            });
-            const thumbnailFile = this.getImageFile(asset, {
-                fileType: AssetFileType.Thumbnail,
-                format: image.thumbnail.format === ImageFormat.Jxl ? ImageFormat.Webp : image.thumbnail.format,
-                isEdited: false,
-                isProgressive: false,
-                isTransparent: false,
-            });
-            this.storageCore.ensureFolders(previewFile.path);
-            const { videoStream, format } = asset;
-            if (!videoStream || !format) {
-                throw new Error(`Missing video metadata for asset ${asset.id}`);
+            const env_4 = { stack: [], error: void 0, hasError: false };
+            try {
+                const { videoStream, format } = asset;
+                if (!videoStream || !format) {
+                    throw new Error(`Missing video metadata for asset ${asset.id}`);
+                }
+                const previewFile = this.getImageFile(asset, {
+                    fileType: AssetFileType.Preview,
+                    format: image.preview.format,
+                    isEdited: false,
+                    isProgressive: !!image.preview.progressive && image.preview.format === ImageFormat.Jpeg,
+                    isTransparent: false,
+                });
+                const thumbnailFile = this.getImageFile(asset, {
+                    fileType: AssetFileType.Thumbnail,
+                    format: image.thumbnail.format,
+                    isEdited: false,
+                    isProgressive: !!image.thumbnail.progressive && image.thumbnail.format === ImageFormat.Jpeg,
+                    isTransparent: false,
+                });
+                this.storageCore.ensureFolders(previewFile.path);
+                const command = ThumbnailConfig.create(ffmpeg).getCommand(TranscodeTarget.Video, videoStream, undefined, format);
+                const frame = await this.mediaRepository.getVideoFrame(asset.originalPath, command);
+                const bitmap = __addDisposableResource(env_4, await this.mediaRepository.decodeImage(frame, {
+                    profile: image.colorspace,
+                    strict: process.env.IMMICH_PROCESS_INVALID_IMAGES !== 'true',
+                    size: image.preview.size,
+                }), false);
+                const thumbnailOptions = {
+                    ...image.thumbnail,
+                    edits: [],
+                    progressive: !!image.thumbnail.progressive,
+                    decodingTier: THUMBNAIL_DECODING_TIER,
+                };
+                const previewOptions = { ...image.preview, edits: [], progressive: !!image.preview.progressive, decodingTier: 0 };
+                const [thumbhash] = await Promise.all([
+                    this.mediaRepository.generateThumbhash(bitmap, {}),
+                    this.mediaRepository.generateThumbnail(bitmap, thumbnailOptions, thumbnailFile.path),
+                    this.mediaRepository.generateThumbnail(bitmap, previewOptions, previewFile.path),
+                ]);
+                return {
+                    files: [previewFile, thumbnailFile],
+                    thumbhash,
+                    fullsizeDimensions: { width: videoStream.width, height: videoStream.height },
+                };
             }
-            const previewConfig = ThumbnailConfig.create({ ...ffmpeg, targetResolution: image.preview.size.toString() });
-            const thumbConfig = ThumbnailConfig.create({ ...ffmpeg, targetResolution: image.thumbnail.size.toString() });
-            const previewOptions = previewConfig.getCommand(TranscodeTarget.Video, videoStream, undefined, format ?? undefined);
-            const thumbnailOptions = thumbConfig.getCommand(TranscodeTarget.Video, videoStream, undefined, format ?? undefined);
-            await this.mediaRepository.transcode(asset.originalPath, previewFile.path, previewOptions);
-            await this.mediaRepository.transcode(asset.originalPath, thumbnailFile.path, thumbnailOptions);
-            const processInvalidImages = process.env.IMMICH_PROCESS_INVALID_IMAGES === 'true';
-            const preview = await this.mediaRepository.decodeImage(previewFile.path, {
-                colorspace: image.colorspace,
-                processInvalidImages,
-            });
-            const thumbhash = await this.mediaRepository.generateThumbhash(preview, {
-                colorspace: image.colorspace,
-                processInvalidImages,
-            });
-            return {
-                files: [previewFile, thumbnailFile],
-                thumbhash,
-                fullsizeDimensions: { width: videoStream.width, height: videoStream.height },
-            };
+            catch (e_4) {
+                env_4.error = e_4;
+                env_4.hasError = true;
+            }
+            finally {
+                __disposeResources(env_4);
+            }
         }
         async handleQueueVideoConversion(job) {
             const { force } = job;
@@ -4817,7 +4949,7 @@ data:
                 }
             }
         }
-        isRemuxRequired(ffmpegConfig, { formatName, formatLongName }) {
+        isRemuxRequired(ffmpegConfig, { formatName, formatLongName, isFragmented }) {
             if (ffmpegConfig.transcode === TranscodePolicy.Disabled) {
                 return false;
             }
@@ -4826,16 +4958,7 @@ data:
                 'Matroska / WebM': VideoContainer.Webm,
             };
             const name = (formatLongName ? formatLongNameMapping[formatLongName] : undefined) ?? formatName;
-            return name !== VideoContainer.Mp4 && !ffmpegConfig.acceptedContainers.includes(name);
-        }
-        isSRGB({ colorspace, profileDescription, bitsPerSample, }) {
-            if (colorspace || profileDescription) {
-                return [colorspace, profileDescription].some((s) => s?.toLowerCase().includes('srgb'));
-            }
-            if (bitsPerSample) {
-                return bitsPerSample === 8;
-            }
-            return true;
+            return isFragmented || (name !== VideoContainer.Mp4 && !ffmpegConfig.acceptedContainers.includes(name));
         }
         parseBitrateToBps(bitrateString) {
             const bitrateValue = Number.parseInt(bitrateString);
@@ -4851,10 +4974,15 @@ data:
             }
             return bitrateValue;
         }
-        async shouldUseExtractedImage(extractedPathOrBuffer, targetSize) {
-            const { width, height } = await this.mediaRepository.getImageMetadata(extractedPathOrBuffer);
-            const extractedSize = Math.min(width, height);
-            return extractedSize >= targetSize;
+        async getImageSize(image) {
+            try {
+                const { width, height } = await this.mediaRepository.getImageMetadata(image);
+                return Math.min(width, height);
+            }
+            catch (error) {
+                this.logger.debug(`Could not read embedded image dimensions: ${error}`);
+                return 0;
+            }
         }
         async syncFiles(oldFiles, newFiles) {
             const toUpsert = [];
