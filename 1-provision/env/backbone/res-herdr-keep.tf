@@ -100,6 +100,11 @@ resource "github_repository_ruleset" "herdr_keep_default" {
         context        = "Test (macOS)"
         integration_id = 15368
       }
+      # Always reported: the job is skipped, which counts as passed, when no Android build input changed.
+      required_check {
+        context        = "Lint, Test & Assemble (Android)"
+        integration_id = 15368
+      }
     }
   }
 
