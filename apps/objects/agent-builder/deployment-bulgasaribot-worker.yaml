@@ -45,7 +45,7 @@ spec:
       initContainers:
         - name: dockerd
           restartPolicy: Always
-          image: ghcr.io/isac322/agent-platform-dockerd:sha-d1bcf450622d@sha256:ff6600320b0463251582b4bb12978c400be7a72d8b87eb67d37c33f958d5f1ad
+          image: ghcr.io/isac322/agent-platform-dockerd:sha-6aecb1fe6443@sha256:ad9968097ab21eeec15d0907aefa768c70b438bf16c772d5f134b72df4c3d67b
           command:
             - /opt/issue-agent/bin/dockerd-start
           env:
@@ -103,7 +103,7 @@ spec:
               mountPath: /run/issue-agent-janitor
       containers:
         - name: bulgasaribot-worker
-          image: ghcr.io/isac322/agent-platform-builder:sha-d1bcf450622d@sha256:7ead2008afbfe37ba91b31bdeaeb69e6ff733d5967d27c415369aa4dbafe4891
+          image: ghcr.io/isac322/agent-platform-builder:sha-6aecb1fe6443@sha256:a60a353a77faa386eae5277796a0144602bb5465448833486a1ed30594b80baa
           ports:
             - name: health
               containerPort: 8082
