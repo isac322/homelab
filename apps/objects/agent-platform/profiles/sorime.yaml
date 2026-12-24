@@ -1,0 +1,4 @@
+repo: isac322/sorime
+projectOwner: isac322
+visualPaths:
+  - settings/qml/**
