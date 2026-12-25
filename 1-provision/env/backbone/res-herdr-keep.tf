@@ -1,6 +1,6 @@
 resource "github_repository" "herdr_keep" {
   name        = "herdr-keep"
-  description = "Persistent workspace daemon (herdr-keepd), schema-versioned WebSocket SDK (KeepClient), themes, and mods for Herdr"
+  description = "An inbox for your coding agents in Herdr — triage, snooze, and resume local and remote threads."
   visibility  = "public"
 
   has_issues      = true

@@ -1,8 +1,7 @@
-# Imported default-branch ruleset (id 17108968). Only the required status check
-# contexts track cc-lb's current CI job names; enforcement, conditions, the
-# deletion/non-fast-forward rules, and the absence of bypass actors match the
-# live ruleset. A missing context blocks merges, so rename checks here in the
-# same change that renames the producing job.
+# Imported default-branch ruleset (id 17108968). cc-lb's `CI gate` job
+# aggregates the individual CI jobs, so only the gate is required here. A
+# missing context blocks merges, so rename checks here in the same change that
+# renames the producing job.
 resource "github_repository_ruleset" "cc_lb_default" {
   name        = "default"
   repository  = github_repository.cc_lb.name
@@ -26,43 +25,11 @@ resource "github_repository_ruleset" "cc_lb_default" {
 
       # GitHub Actions (app id 15368).
       required_check {
-        context        = "fmt"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "cargo-deny"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "nextest-cov"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "clippy (sqlite)"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "clippy (postgres)"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "e2e"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "promtool"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "guard crate versions"
+        context        = "CI gate"
         integration_id = 15368
       }
       required_check {
         context        = "positioning metadata parity"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "verify server release artifacts"
         integration_id = 15368
       }
 
