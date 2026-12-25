@@ -240,3 +240,24 @@ import {
   to = github_actions_repository_permissions.herdr_keep
   id = "herdr-keep"
 }
+
+# sorime was created outside Terraform; adopt the existing repository.
+import {
+  to = github_repository.sorime
+  id = "sorime"
+}
+
+import {
+  to = github_repository_vulnerability_alerts.sorime
+  id = "sorime"
+}
+
+import {
+  to = github_repository_dependabot_security_updates.sorime
+  id = "sorime"
+}
+
+import {
+  to = github_actions_repository_permissions.sorime
+  id = "sorime"
+}

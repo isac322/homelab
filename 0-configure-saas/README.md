@@ -19,8 +19,8 @@ github_personal_access_token = "<fine-grained PAT>"
 Create it under the `isac322` resource owner, select only the repositories
 the backbone workspace manages (`isac322/flareway`, `isac322/krema`,
 `isac322/pillar-csi`, `isac322/cc-lb`, `isac322/kwin-mcp`,
-`isac322/herdr-veil`, `isac322/herdr-keep`, `isac322/homelab`), and grant these
-repository permissions:
+`isac322/herdr-veil`, `isac322/herdr-keep`, `isac322/sorime`,
+`isac322/homelab`), and grant these repository permissions:
 
 - `Administration`: Read and write
 - `Environments`: Read and write
