@@ -468,7 +468,7 @@ spec:
                 model: gpt-6.2-sol
                 reasoning_effort: medium
               - provider: gemini
-                model: gemini-3.8-flash-tiered
+                model: gemini-3.8-flash
             aggregator:
               provider: openai-api
               model: gpt-6.2-astra
@@ -535,7 +535,7 @@ spec:
       auxiliary:
         vision:
           provider: gemini
-          model: gemini-3.8-flash-tiered
+          model: gemini-3.8-flash
         compression:
           provider: main
           model: gpt-6.2-sol
@@ -599,7 +599,7 @@ spec:
           model: gemini-3.5-flash-lite
         assertion_extraction:
           provider: gemini
-          model: gemini-3.8-flash-tiered
+          model: gemini-3.8-flash
         selective_evidence_selector:
           provider: main
           model: gpt-6-luna
