@@ -22,7 +22,7 @@
 
 `StorageIntegrity*` 알림, Thanos/Prometheus 블록 손상, pillar-csi volume의 checksum 불일치를 보면 이 절부터 읽는다. #385의 최신 상태는 이 문서와 [#385 댓글](https://github.com/isac322/homelab/issues/385)에 있다.
 
-**현재 상태 (2026-12-27):** #385는 서로 다른 두 결함이다. 둘 다 운영에는 아직 고치지 않았다.
+**현재 상태 (2026-12-27):** #385는 서로 다른 두 결함이다. 둘 다 고쳐서 2026-12-27 01:32 KST 재부팅으로 rock5bp에 적용했다. 남은 일은 며칠 동안 아래 counter와 canary를 보는 것이다.
 
 **결함 A: 수신 frame 끝에 이전 버퍼 내용이 남는다 (10월의 바이트 손상).**
 
@@ -34,10 +34,10 @@
   - 32건 모두 복사본은 틀렸고, 같은 버퍼를 cache 정리 후 다시 읽으니 보낸 원본과 바이트 단위로 같았다. 다시 읽기는 복사 뒤 4–12 µs에 끝났다. 끝까지 틀린 frame은 0건이다(95% 상한 8.9%).
   - 틀린 바이트는 이전 내용을 아는 31건 모두 같은 버퍼의 이전 내용이었다. 28건은 한 64바이트 cache line 안에 새 바이트와 이전 바이트가 섞여 있어, line 전체가 낡은 CPU cache라는 설명과 맞지 않는다.
   - conntrack INVALID drop도 정확히 32개, 같은 바이트 수만큼 늘었다. 운영 frame의 손상은 보이지 않았다.
-- 따라서 패치의 기본 모드(2 µs 간격, 최대 10번 다시 읽기)로 고쳐질 것으로 본다 [INFERENCE]. 패치 자체는 아직 실기에서 돌리지 않았다.
+- 패치 적용 뒤 같은 시험 (2026-12-27 01:46 KST, `r8125-dkms 9.014.01-isac3`): RX queue 1을 5분 동안 cpu6으로 옮기고 14.0 GiB를 받았다. 끝이 늦은 frame 39건을 드라이버가 모두 첫 다시 읽기(2 µs)에서 고쳤다(`rx_tail_late` 39, `rx_fcs_bad` 0). 관찰 모듈이 검사한 1,095만 frame 중 손상된 채 올라간 것은 0건이고, conntrack INVALID drop도 0건이었다. 패치 전에는 1.4 GiB에서 32건이 손상된 채 올라갔다.
 - 미확인: NIC와 RK3588 중 어느 쪽이 원인인지, 쓰기가 늦게 도착하는지 도착한 쓰기가 늦게 보이는지, A55에서 드물게 나는 손상도 같은지. NIC 교체가 해결책이라는 보장은 없다.
 - 관찰 모듈: `tools/r8125-dkms/observer/`의 `rxtail_observer`는 드라이버 교체와 재부팅 없이 복사본과 RX 버퍼를 비교해 `late`(다시 읽으니 맞음)와 `persistent`(50 µs 동안 틀림)를 구분한다. 결과는 `analyze.py`로 읽는다. 2026-12-26 19:51-22:29 KST에 rock5bp(RX IRQ는 A55)에서 돌려 2,031만 frame을 검사했고 손상은 0건이었다. 이 RX 양에서는 1건도 기대하기 어려우므로 결론은 없다. 커널 오류는 없었고, `rx_missed`는 모듈이 있을 때 시간당 약 3,700개, 내린 뒤 90분 동안 약 6,300개였다. 지금은 내려가 있다. 빨리 재현하려면 위처럼 queue 하나만 A76으로 옮긴다. TCP는 4-tuple, UDP는 IP만으로 queue가 정해진다. 끝나면 stream을 먼저 멈추고 IRQ를 `0-3`으로 되돌린다. NIC와 RK3588 중 어느 쪽 문제인지는 이 모듈로 알 수 없다.
-- 다음(승인 필요): 패키지를 설치하고 한 번 재부팅한 뒤 A55 IRQ 고정을 유지한 채 4일 동안 `ethtool -S eth0`을 본다. 10월 rate로는 하루 3–4건이 예상된다. `rx_fcs_seen`은 1이어야 한다. `rx_tail_late`는 다시 읽어 맞은 frame 수이고, 그중 `rx_tail_late_fcs`는 FCS만 늦어 내용은 처음부터 맞던 것이다. 둘의 차가 패치가 고친 손상이다. `rx_fcs_bad`가 늘면(`rx_fcs_no_budget` 제외) 다시 읽기로는 고쳐지지 않는 경우가 있다는 뜻이고, 그때 `rx_fcs_check=2`를 검토한다. `rx_fcs_unchecked`는 검사하지 못한 frame 수다.
+- 다음: A55 IRQ 고정을 유지한 채 4일 동안 `ethtool -S eth0`을 본다. 10월 rate로는 하루 3–4건이 예상된다. RSS key는 부팅마다 바뀌므로 A76 시험을 다시 할 때는 `ethtool -x eth0`의 key로 queue를 다시 계산한다. `rx_fcs_seen`은 1이어야 한다. `rx_tail_late`는 다시 읽어 맞은 frame 수이고, 그중 `rx_tail_late_fcs`는 FCS만 늦어 내용은 처음부터 맞던 것이다. 둘의 차가 패치가 고친 손상이다. `rx_fcs_bad`가 늘면(`rx_fcs_no_budget` 제외) 다시 읽기로는 고쳐지지 않는 경우가 있다는 뜻이고, 그때 `rx_fcs_check=2`를 검토한다. `rx_fcs_unchecked`는 검사하지 못한 frame 수다.
 
 **결함 B: target이 재부팅하면 완료 응답한 쓰기가 사라진다 (12월 3일의 이전 데이터).**
 
@@ -57,6 +57,7 @@
 - 고친 방법: `homelab.zfsShutdownSync`(`nix/modules/linux/zfs-shutdown-sync.nix`)가 systemd-shutdown hook을 설치한다. Hook은 마지막 unmount 뒤, 재부팅 직전에 다른 host로 가는 4420 응답을 iptables로 막고 모든 pool을 동시에 `zpool sync`한다. 응답을 막은 뒤에는 어떤 쓰기도 완료된 것으로 보이지 않으므로, initiator가 저장됐다고 아는 쓰기는 모두 sync에 포함된다. 멈춘 pool은 최대 60초만 기다린다.
 - 막지 못하는 것: panic과 전원 차단(이때도 막으려면 `sync=always`가 필요하고 쓰기가 느려진다), iptables나 `zpool sync`의 실패, 60초 안에 끝나지 않은 sync, IPv6로 연결한 initiator(현재 nvmet port는 IPv4만 연다). 실패해도 재부팅은 진행된다.
 - nvmet namespace를 끄는 방법은 initiator에 I/O 오류를 내므로 쓰지 않는다.
+- 실기 확인 (2026-12-27 01:34:55 KST 재부팅): macmini가 시험용 zvol에 5 MB/s로 쓰는 동안 재부팅했다. 01:34:55.8에 쓴 block까지 빈틈없이 남았고, initiator가 응답을 받지 못하기 시작한 시각과 약 1초 안에서 일치한다. 완료 응답 기록은 재연결 실패로 잃어 유실 0을 직접 대조하지는 못했다. 이 재부팅을 걸친 canary의 불일치는 0건이다.
 - 확인: `ls -l /usr/lib/systemd/system-shutdown/homelab-zfs-shutdown-sync`. Hook의 결과는 재부팅 직전에 kernel log로만 나가므로 console에서만 보인다.
 
 **2026-12-04 기록:** 12월 3일 storage target의 재부팅을 걸쳐 쓴 canary PVC에서 두 번 이전 데이터가 읽혔다. 10월의 NIC tail splice와 다른 모양이다. 두 건은 원격 initiator의 XFS → pillar-csi NVMe/TCP → `hot-data` zvol 경로에서 났다. Initiator는 재부팅하지 않았다.
