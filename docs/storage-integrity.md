@@ -55,7 +55,7 @@
 | `sync=always`, 전원 차단 3회와 정상 재부팅 1회 | 0 |
 
 - 고친 방법: `homelab.zfsShutdownSync`(`nix/modules/linux/zfs-shutdown-sync.nix`)가 systemd-shutdown hook을 설치한다. Hook은 마지막 unmount 뒤, 재부팅 직전에 다른 host로 가는 4420 응답을 iptables로 막고 모든 pool을 동시에 `zpool sync`한다. 응답을 막은 뒤에는 어떤 쓰기도 완료된 것으로 보이지 않으므로, initiator가 저장됐다고 아는 쓰기는 모두 sync에 포함된다. 멈춘 pool은 최대 60초만 기다린다.
-- 막지 못하는 것: panic과 전원 차단. 이때도 막으려면 `sync=always`가 필요하고 쓰기가 느려진다.
+- 막지 못하는 것: panic과 전원 차단(이때도 막으려면 `sync=always`가 필요하고 쓰기가 느려진다), iptables나 `zpool sync`의 실패, 60초 안에 끝나지 않은 sync, IPv6로 연결한 initiator(현재 nvmet port는 IPv4만 연다). 실패해도 재부팅은 진행된다.
 - nvmet namespace를 끄는 방법은 initiator에 I/O 오류를 내므로 쓰지 않는다.
 - 확인: `ls -l /usr/lib/systemd/system-shutdown/homelab-zfs-shutdown-sync`. Hook의 결과는 재부팅 직전에 kernel log로만 나가므로 console에서만 보인다.
 
