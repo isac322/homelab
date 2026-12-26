@@ -54,6 +54,7 @@
             ./nix/modules/linux/kernel-btf.nix
             ./nix/modules/linux/irq-affinity.nix
             ./nix/modules/linux/zfs-scrub.nix
+            ./nix/modules/linux/zfs-shutdown-sync.nix
           ]
           ++ lib.optional (builtins.pathExists hostModule) hostModule;
           specialArgs = {
@@ -506,6 +507,12 @@
             assert lib.hasSuffix " apply" rock.systemd.services.homelab-irq-affinity.serviceConfig.ExecReload;
             assert builtins.elem "irqbalance.service" rock.systemd.maskedUnits;
             assert !(builtins.elem "irqbalance.service" rpi5.systemd.maskedUnits);
+            # #385: only a hook in this directory runs after the last unmount and before the reboot.
+            assert builtins.any
+              (lib.hasPrefix "L+ /usr/lib/systemd/system-shutdown/homelab-zfs-shutdown-sync - - - - /nix/store/")
+              rock.systemd.tmpfiles.rules;
+            assert builtins.elem "r /usr/lib/systemd/system-shutdown/homelab-zfs-shutdown-sync"
+              rpi5.systemd.tmpfiles.rules;
             # Every rock5bp pool gets a monthly scrub; pools sharing a disk run on different days.
             assert
               rock.homelab.zfsScrub.pools == {

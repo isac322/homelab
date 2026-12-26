@@ -34,6 +34,9 @@
       temporal = "*-*-15 05:00:00";
     };
   };
+  # #385: without this, a reboot loses writes that remote NVMe/TCP initiators
+  # believe are stored.
+  homelab.zfsShutdownSync.enable = true;
   homelab.disabledServices = [
     "bluetooth.service"
     "wpa_supplicant.service"
