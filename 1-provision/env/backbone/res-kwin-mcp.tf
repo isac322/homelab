@@ -1,7 +1,7 @@
 resource "github_repository" "kwin_mcp" {
-  name         = "kwin-mcp"
-  description  = "MCP server for Linux desktop GUI automation on KDE Plasma 6 Wayland — 29 tools for virtual and live sessions"
-  homepage_url = "https://pypi.org/project/kwin-mcp/"
+  name         = "agent-kwin"
+  description  = "MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland - 29 tools for virtual and live sessions (formerly kwin-mcp)"
+  homepage_url = "https://pypi.org/project/agent-kwin/"
   visibility   = "public"
 
   has_issues      = true
@@ -37,7 +37,7 @@ resource "github_repository" "kwin_mcp" {
     "mcp-server",
     "model-context-protocol",
     "plasma",
-    "python",
+    "rust",
     "wayland",
   ]
   web_commit_signoff_required = false
