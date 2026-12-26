@@ -131,8 +131,8 @@ alloy:
 
 image:
   repository: grafana/alloy
-  tag: v1.21.3
-  digest: sha256:8ab871206bd2d8f89277f53abffee5f452a293980788d52f85fa183a87a505a4
+  tag: v1.23.0
+  digest: sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
 
 configReloader:
   image:
