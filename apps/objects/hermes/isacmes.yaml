@@ -47,7 +47,7 @@ spec:
 
           specs = [
               ("camofox", "https://github.com/NousResearch/hermes-official-plugins", "29d4315d151fed9cd4c8c4e196f3dc5007ad4167", "camofox", "official"),
-              ("hindsight", "https://github.com/vectorize-io/hindsight", "0aca9f80ec87237756c445ac27bf9e5affdc67fe", "hindsight-integrations/hermes", "community"),
+              ("hindsight", "https://github.com/vectorize-io/hindsight", "605f5a9b51ca84a01efe8785b1323ee8170b7ba4", "hindsight-integrations/hermes", "community"),
               ("google", "https://github.com/NousResearch/hermes-official-plugins", "035163ebd1e1163f5ae3bb9a4510781372ace7ca", "google", "official"),
           ]
           for name, repo, sha, subdir, tier in specs:
@@ -78,13 +78,13 @@ spec:
 
           pkg_dir = Path("/opt/data/.local/python-packages")
           pkg_stamp = pkg_dir / ".version"
-          expected_pkg_ver = "hindsight-client-1.2.1_aiohttp-retry-2.9.1"
+          expected_pkg_ver = "hindsight-client-1.4.1_aiohttp-retry-2.9.1"
           if not pkg_stamp.is_file() or pkg_stamp.read_text().strip() != expected_pkg_ver:
               if pkg_dir.exists():
                   shutil.rmtree(pkg_dir)
               pkg_dir.mkdir(parents=True, exist_ok=True)
               wheels = [
-                  ("https://files.pythonhosted.org/packages/14/26/17820f9235864422b6d058eb17ffc6f339f0241abf13a567057d2730e143/hindsight_client-1.2.1-py3-none-any.whl", "d02a7768a581f65db26a688e3b83677c258cc19fc1b9a3325b60a49dd2f271d9"),
+                  ("https://files.pythonhosted.org/packages/9f/f4/0e9ed5c563642e72fe4be0a167901b020e168136079e33afa6db2f8e9052/hindsight_client-1.4.1-py3-none-any.whl", "4a2bc93cc5f84fef8c588e8b5a6a68ee8a10a56fdd8a0c39cd7abaa7c22fdf2f"),
                   ("https://files.pythonhosted.org/packages/py3/a/aiohttp-retry/aiohttp_retry-2.9.1-py3-none-any.whl", "66d2759d1921838256a05a3f80ad7e724936f083e35be5abb5e16eed6be6dc54"),
               ]
               for url, exp_sha in wheels:
