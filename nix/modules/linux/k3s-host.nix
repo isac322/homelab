@@ -276,6 +276,11 @@ in
       };
     };
     systemd.tmpfiles.rules = [
+      # The retired xanmanning.k3s role (before v3.6.2) applied decimal 755,
+      # leaving these world-writable (1363). k3s runs config.yaml.d as root.
+      # `z` fixes existing directories without creating them.
+      "z /etc/rancher 0755 root root -"
+      "z /etc/rancher/k3s/config.yaml.d 0755 root root -"
       "d /var/lib/rancher/k3s/agent/etc/kubelet.conf.d 0755 root root -"
       "L+ /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-graceful-node-shutdown.conf - - - - /etc/homelab/kubelet/10-graceful-node-shutdown.conf"
     ] ++ lib.optional server "d /var/log/k3s 0700 root root -";
