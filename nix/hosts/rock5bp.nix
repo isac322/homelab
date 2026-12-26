@@ -44,6 +44,16 @@
       address = topology.wg0.network;
     }
   ];
+  # /home/jay is the ZFS dataset fast/home-jay. Without this, a failed mount
+  # would let jay's lingering services write into the root filesystem.
+  environment.etc."systemd/system/user@5001.service.d/home-jay-mount.conf" = {
+    text = ''
+      [Unit]
+      After=zfs-mount.service
+      AssertPathIsMountPoint=/home/jay
+    '';
+    replaceExisting = true;
+  };
   # The legacy WLAN profile can stay disconnected; eth0 is the required uplink.
   environment.etc."systemd/network/wlan0.network.d/50-homelab-online.conf" = {
     text = ''
