@@ -31,6 +31,7 @@
 - 패치: `tools/r8125-dkms/patches/0003-check-received-frames-against-their-fcs.patch`. 복사한 frame을 NIC가 함께 저장한 FCS로 검사하고, 틀리면 버퍼를 다시 읽는다. `rx_fcs_check=1`(기본)은 다시 읽고 세기만 하고, `2`는 끝까지 틀린 frame을 버리고, `0`은 끈다.
 - VM 시험(`tools/r8125-dkms/test/run.sh`, 실제 수신 함수 + 가짜 NIC): 끝부분을 늦게 쓰면 기존 코드는 주입한 약 4,000건 중 3,500–4,000건을 손상된 채 올렸고, 패치는 0건이었다. 정상 frame의 손실과 손상은 0건이었다. 추가 비용은 1518바이트 frame당 A55 약 450 ns, A76 약 80 ns다(rock5bp userland 측정).
 - 미확인: 실기에서 끝부분이 늦게 오는지, 아예 오지 않는지. 늦게 온다면 기본 모드로 고쳐지고, 오지 않는다면 `rx_fcs_check=2`로 버려야 막힌다. NIC와 RK3588 중 어느 쪽 문제인지도 모르므로 NIC 교체가 해결책이라는 보장은 없다.
+- 관찰 모듈: `tools/r8125-dkms/observer/`의 `rxtail_observer`는 드라이버 교체와 재부팅 없이 복사본과 RX 버퍼를 비교해 `late`(다시 읽으니 맞음)와 `persistent`(50 µs 동안 틀림)를 구분한다. VM(rock5bp 커널 이미지 포함)에서만 시험했고 rock5bp에는 아직 올리지 않았다(승인 필요). 결과는 `analyze.py`로 읽는다. NIC와 RK3588 중 어느 쪽 문제인지는 이 모듈로 알 수 없다.
 - 다음(승인 필요): 패키지를 설치하고 한 번 재부팅한 뒤 A55 IRQ 고정을 유지한 채 4일 동안 `ethtool -S eth0`을 본다. 10월 rate로는 하루 3–4건이 예상된다. `rx_fcs_seen`은 1이어야 한다. `rx_tail_late`가 늘면 늦은 도착이 확인된다. `rx_fcs_bad`가 늘면(`rx_fcs_no_budget` 제외) 다시 읽기로는 고쳐지지 않는다. `rx_fcs_unchecked`는 검사하지 못한 frame 수다.
 
 **결함 B: target이 재부팅하면 완료 응답한 쓰기가 사라진다 (12월 3일의 이전 데이터).**

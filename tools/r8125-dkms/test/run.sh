@@ -5,14 +5,14 @@
 #
 # Usage: run.sh <patched r8125 source tree, as left by build.sh in $BUILD_DIR/src/r8125>
 set -euo pipefail
-[ "$(systemd-detect-virt --vm)" != none ] || { echo "run.sh: only in a VM" >&2; exit 1; }
+virt=$(systemd-detect-virt --vm) && [ -n "$virt" ] && [ "$virt" != none ] || { echo "run.sh: only in a VM" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cp -R "$1/." "$work"
 mv "$work/src/r8125_n.c" "$work/src/r8125_real.c"
 cp "$here/harness.c" "$work/src/r8125_n.c"
 k=$(uname -r)
-make -C "$work" KVER="$k" BSRC="/lib/modules/$k" modules > "$work/build.log" 2>&1 || { tail -30 "$work/build.log"; exit 1; }
+make -C "$work" KVER="$k" BSRC="/lib/modules/$k" KCFLAGS=-Wno-error modules > "$work/build.log" 2>&1 || { tail -30 "$work/build.log"; exit 1; }
 modprobe -a ptp mdio 2>/dev/null || true
 
 fail=0
