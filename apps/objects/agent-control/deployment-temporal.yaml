@@ -41,7 +41,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: temporal-init
-          image: temporalio/admin-tools:1.32.4@sha256:23566c9013ff7d89f9e6cb30c92361e2f34110ebb52d0236a56b75fe8bd4fc08
+          image: temporalio/admin-tools:1.33.0@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f
           command:
             - sh
             - -c
@@ -127,7 +127,7 @@ spec:
               mountPath: /tmp
       containers:
         - name: temporal
-          image: temporalio/server:1.32.4@sha256:2626fe0b9d50c6db7337f079442c9ac2ea2b141306d16ba4ed1645e73b8e2139
+          image: temporalio/server:1.33.0@sha256:186e82429c2c22489a82cd1ef38f22b101d3b9e06a4e1d88b662061587182518
           command:
             - temporal-server
             - --config-file

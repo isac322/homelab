@@ -28,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: temporal-ui
-          image: temporalio/ui:2.59.0@sha256:ab8e1e9a4e7b06a297dc25f6eff131a5a1b83338d7e88341bd25f5e9ef10db89
+          image: temporalio/ui:2.61.0@sha256:182cf87609221e4629beb63e81642c04933b4527681f2ac0a669188e4cd2901a
           ports:
             - name: http
               containerPort: 8080
