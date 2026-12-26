@@ -22,7 +22,41 @@
 
 `StorageIntegrity*` 알림, Thanos/Prometheus 블록 손상, pillar-csi volume의 checksum 불일치를 보면 이 절부터 읽는다. #385의 최신 상태는 이 문서와 [#385 댓글](https://github.com/isac322/homelab/issues/385)에 있다.
 
-**현재 상태 (2026-12-04):** 12월 3일 storage target의 재부팅을 걸쳐 쓴 canary PVC에서 두 번 이전 데이터가 읽혔다. 10월의 NIC tail splice와 다른 모양이다. 두 건은 원격 initiator의 XFS → pillar-csi NVMe/TCP → `hot-data` zvol 경로에서 났다. Initiator는 재부팅하지 않았다.
+**현재 상태 (2026-12-27):** #385는 서로 다른 두 결함이다. 둘 다 운영에는 아직 고치지 않았다.
+
+**결함 A: 수신 frame 끝에 이전 버퍼 내용이 남는다 (10월의 바이트 손상).**
+
+- 위치: `r8125_n.c`의 `rtl8125_rx_interrupt()`. Descriptor의 `DescOwn`이 꺼진 것만 보고 frame 전체가 메모리에 있다고 여겨 바로 복사하고, 복사본을 검사하지 않는다. `r8169`도 같은 방식이다.
+- ±2/4/6바이트 shift도 같은 결함일 가능성이 높다 [INFERENCE]. 남은 이전 바이트 중 우연히 TCP checksum이 맞는 것만 application에 도달한다.
+- 패치: `tools/r8125-dkms/patches/0003-check-received-frames-against-their-fcs.patch`. 복사한 frame을 NIC가 함께 저장한 FCS로 검사하고, 틀리면 버퍼를 다시 읽는다. `rx_fcs_check=1`(기본)은 다시 읽고 세기만 하고, `2`는 끝까지 틀린 frame을 버리고, `0`은 끈다.
+- VM 시험(`tools/r8125-dkms/test/run.sh`, 실제 수신 함수 + 가짜 NIC): 끝부분을 늦게 쓰면 기존 코드는 주입한 약 4,000건 중 3,500–4,000건을 손상된 채 올렸고, 패치는 0건이었다. 정상 frame의 손실과 손상은 0건이었다. 추가 비용은 1518바이트 frame당 A55 약 450 ns, A76 약 80 ns다(rock5bp userland 측정).
+- 실기 확인 (2026-12-27 00:20 KST): 끝부분은 사라지지 않고 **늦게 보인다**. 기존 드라이버 그대로 RX queue 3만 A76 코어(cpu6)로 30초 옮기고 macmini에서 TCP로 1.4 GiB를 받아 손상 32건을 잡았다.
+  - 32건 모두 복사본은 틀렸고, 같은 버퍼를 cache 정리 후 다시 읽으니 보낸 원본과 바이트 단위로 같았다. 다시 읽기는 복사 뒤 4–12 µs에 끝났다. 끝까지 틀린 frame은 0건이다(95% 상한 8.9%).
+  - 틀린 바이트는 이전 내용을 아는 31건 모두 같은 버퍼의 이전 내용이었다. 28건은 한 64바이트 cache line 안에 새 바이트와 이전 바이트가 섞여 있어, line 전체가 낡은 CPU cache라는 설명과 맞지 않는다.
+  - conntrack INVALID drop도 정확히 32개, 같은 바이트 수만큼 늘었다. 운영 frame의 손상은 보이지 않았다.
+- 따라서 패치의 기본 모드(2 µs 간격, 최대 10번 다시 읽기)로 고쳐질 것으로 본다 [INFERENCE]. 패치 자체는 아직 실기에서 돌리지 않았다.
+- 미확인: NIC와 RK3588 중 어느 쪽이 원인인지, 쓰기가 늦게 도착하는지 도착한 쓰기가 늦게 보이는지, A55에서 드물게 나는 손상도 같은지. NIC 교체가 해결책이라는 보장은 없다.
+- 관찰 모듈: `tools/r8125-dkms/observer/`의 `rxtail_observer`는 드라이버 교체와 재부팅 없이 복사본과 RX 버퍼를 비교해 `late`(다시 읽으니 맞음)와 `persistent`(50 µs 동안 틀림)를 구분한다. 결과는 `analyze.py`로 읽는다. 2026-12-26 19:51-22:29 KST에 rock5bp(RX IRQ는 A55)에서 돌려 2,031만 frame을 검사했고 손상은 0건이었다. 이 RX 양에서는 1건도 기대하기 어려우므로 결론은 없다. 커널 오류는 없었고, `rx_missed`는 모듈이 있을 때 시간당 약 3,700개, 내린 뒤 90분 동안 약 6,300개였다. 지금은 내려가 있다. 빨리 재현하려면 위처럼 queue 하나만 A76으로 옮긴다. TCP는 4-tuple, UDP는 IP만으로 queue가 정해진다. 끝나면 stream을 먼저 멈추고 IRQ를 `0-3`으로 되돌린다. NIC와 RK3588 중 어느 쪽 문제인지는 이 모듈로 알 수 없다.
+- 다음(승인 필요): 패키지를 설치하고 한 번 재부팅한 뒤 A55 IRQ 고정을 유지한 채 4일 동안 `ethtool -S eth0`을 본다. 10월 rate로는 하루 3–4건이 예상된다. `rx_fcs_seen`은 1이어야 한다. `rx_tail_late`는 다시 읽어 맞은 frame 수이고, 그중 `rx_tail_late_fcs`는 FCS만 늦어 내용은 처음부터 맞던 것이다. 둘의 차가 패치가 고친 손상이다. `rx_fcs_bad`가 늘면(`rx_fcs_no_budget` 제외) 다시 읽기로는 고쳐지지 않는 경우가 있다는 뜻이고, 그때 `rx_fcs_check=2`를 검토한다. `rx_fcs_unchecked`는 검사하지 못한 frame 수다.
+
+**결함 B: target이 재부팅하면 완료 응답한 쓰기가 사라진다 (12월 3일의 이전 데이터).**
+
+- 원인: `sync=standard` zvol에서 nvmet은 아직 디스크에 없는 ZFS txg(최대 약 5초)의 쓰기에도 완료 응답을 보낸다. 종료 과정에 txg를 내리는 단계가 없고, 살아 있는 initiator는 응답받은 쓰기를 다시 보내지 않는다. 재연결 뒤의 `fsync`는 성공한다.
+- VM 두 대(ZFS 2.4.5, nvmet-tcp, digest 사용)에서 재현했다. 12월 3일 사건이 정확히 이 순서였다는 증명은 아니다.
+
+| 조건 | 사라진 완료 응답 쓰기 |
+|---|---|
+| 정상 재부팅 3회 | 11.0–14.4 MiB, 항상 마지막 3.8–5.0초의 연속 구간 |
+| 1초마다 flush | 마지막 flush 다음 쓰기부터 정확히 사라짐 |
+| 쓰기 중 `zpool sync` 후 재부팅 | 6.75 MiB |
+| 종료 마지막에 link를 내리고 `zpool sync`, 5회 | 0 |
+| 같은 hook, 전원 차단 | 13.75 MiB (hook이 실행되지 않음) |
+| `sync=always`, 전원 차단 3회와 정상 재부팅 1회 | 0 |
+
+- 고치는 방법(승인 필요): systemd-shutdown hook에서 link를 내린 뒤 pool마다 `zpool sync`를 실행한다. Panic과 전원 차단까지 막으려면 `sync=always`가 필요하고 쓰기가 느려진다. 먼저 nvmet namespace를 끄는 방법은 initiator에 I/O 오류를 내므로 쓰지 않는다.
+- 고치기 전에는 rock5bp를 재부팅하기 전에 원격 initiator의 쓰기를 멈추고 `zpool sync`를 실행한다.
+
+**2026-12-04 기록:** 12월 3일 storage target의 재부팅을 걸쳐 쓴 canary PVC에서 두 번 이전 데이터가 읽혔다. 10월의 NIC tail splice와 다른 모양이다. 두 건은 원격 initiator의 XFS → pillar-csi NVMe/TCP → `hot-data` zvol 경로에서 났다. Initiator는 재부팅하지 않았다.
 
 - 17:50 KST (17:40:17 target 종료 직후): 두 번의 `O_DIRECT` hash가 같았고, S3에서 다시 읽은 hash는 manifest와 같았다. 첫 차이는 522,551,296바이트(16 KiB 경계)였다. 여기서 시작하는 256 KiB는 canary가 이전에 검증한 다른 Thanos 객체의 동일 위치 데이터와 완전히 일치했다.
 - 21:35 KST (21:23:37 target 종료 직후): 첫 차이는 138,149,888바이트(16 KiB 경계)였다. 로컬 sample 256 KiB에 원본과 다른 CRC32C 정상 Thanos chunk 397개가 이어져 있었다. 이전 객체는 식별하지 못했다. Canary가 report를 만드는 중 96 MiB 한도로 OOM 종료되어 전체 hash와 JSON은 남지 않았다.
@@ -30,14 +64,14 @@
 - Canary는 재연결 뒤 download를 마치고 `fsync`에 성공한 다음 `O_DIRECT`로 읽었다. Zvol은 `sync=standard`, `volblocksize=16K`, `buffered_io=0`이고, 양쪽 queue는 write-back/FUA, target은 `VWC=1`이었다. XFS에는 barrier를 끄는 옵션이 없었다. 재부팅을 거친 쓰기가 이전 데이터로 남았지만, 재부팅 전 쓰기 완료 응답 여부나 FLUSH가 어느 지점까지 도달했는지는 당시 trace가 없어 미확인이다.
 - PostgreSQL 두 인스턴스의 데이터/WAL, Prometheus, Thanos store-gateway는 같은 target의 loopback NVMe/TCP를 쓴다. Thanos compactor, Loki, S3 gateway는 원격이다. 이번에 직접 확인한 손상은 canary PVC에 한정된다. 정상 Pod 상태나 완료된 ZFS scrub으로 DB와 bucket의 내용까지 검증한 것은 아니다.
 - `zpool status -v`: 모든 pool이 `ONLINE`, READ/WRITE/CKSUM 0. HDD pool의 12월 scrub은 82.21%에서 멈췄고 `0B repaired`였다. 완료된 scrub이 아니다.
-- 다음 검증(승인 필요): 별도 target과 scratch zvol에서 같은 쓰기를 target 재부팅 전후에 비교한다. 쓰기 완료 응답과 FLUSH/FUA를 기록하고, 이미 `fsync`한 쓰기와 재연결 뒤 `fsync`한 쓰기를 나눠 본다. Loopback 또는 직접 zvol, `sync=always`를 대조군으로 쓴다.
+- 이 뒤의 검증 결과는 위 결함 B에 있다.
 
 **2026-12-14 갱신:** target 변경과 재부팅이 있었다. 재부팅 구간을 포함한 canary 결과는 아직 정상이다.
 
 - Target 변경: 커널 `6.1.84-10+isac.4` → `isac.7`(BTF·`INET_DIAG_DESTROY`만 추가, nvmet-tcp 소스 동일), OpenZFS 2.4.1 → 2.4.5. 옛 `-999` 커널용 `nvmet-tcp-target-dkms`를 제거했다.
 - 재부팅: 12:42 KST(정상 종료), 13:25 KST(`zpool export temporal`이 D 상태로 멈춰 shutdown timeout을 거쳐 종료). 첫 부팅 뒤 TerraMaster USB 인클로저 bay가 하나도 enumerate되지 않아 `nas`가 약 12:42–13:05 동안 import되지 않았다. 이 사이 `nas` 위 volume(`immich-data`, `versitygw-hdd-data`)을 쓰던 initiator에 I/O 오류가 났다. 두 번째 부팅에서는 네 bay가 모두 바로 보였다.
 - Canary: 2026-12-14 05:00–13:40 KST(8시간) `mismatch` 0, 검증 32.5 GiB. 12월 3일처럼 재부팅을 걸쳐 쓴 데이터에서 나는 사건을 계속 본다.
-- r8125 driver 감사: 운영 driver는 패치한 `9.014.01-3`(ewaldc 기반)을 유지한다. awesometic 9.018.00은 `PAGE_REUSE`의 DMA sync 순서 버그를 고쳤지만(c34f239) arm64 skb headroom이 0이다. 어느 driver도 tail splice를 고친다는 근거가 없다. 다음 비교 대상은 다른 RTL8125 driver보다 다른 NIC나 PCIe 경로다.
+- r8125 driver 감사: 운영 driver는 패치한 `9.014.01-3`(ewaldc 기반)을 유지한다. awesometic 9.018.00은 `PAGE_REUSE`의 DMA sync 순서 버그를 고쳤지만(c34f239) arm64 skb headroom이 0이다. 어느 driver도 tail splice를 고친다는 근거가 없다. 다음 단계는 위 결함 A의 FCS 패치 시험이다.
 
 **10월 조사(2026-10-11):** 작은 손상의 원인은 rock5bp의 NIC(RTL8125B, RK3588 PCIe) 수신 경로로 좁혀졌다. 2026-10-08..11 factorial 실험(driver 교체 r8125/r8169, Relaxed Ordering, rx checksum, 손실 유도, 수신자 교체)으로 확인했다.
 
@@ -51,7 +85,7 @@
 - 조치: pillar-csi v0.5.4부터 모든 pillar volume이 NVMe/TCP header·data digest를 쓴다. 캠페인 중 digest error 2건(실험 arm n1 1건, 운영 volume 1건 — rpi5 host, controller reset 후 write 재시도됨)을 잡았다. Digest가 없던 iSCSI 경로는 모든 volume을 pillar-csi로 옮긴 뒤 제거했다. TLS와 S3 SigV4 streaming도 본문 손상을 잡는다.
 - 완화: rock5bp의 `eth0` IRQ 전부를 A55 cluster(cpu0-3)에 고정한다. 4회 약 161 GiB에서 tail splice가 약 200분의 1로 줄었다. 설치·검증·rollback은 아래 "eth0 IRQ 고정 (rock5bp)" 절.
 - 주의: rock5bp에서 r8169를 쓸 때 rx checksum을 끄지 않는다. r8169는 checksum이 꺼지면 모든 packet을 CHECKSUM_UNNECESSARY로 표시해 kernel이 아무것도 검증하지 않고, 실험에서 손상이 100 GiB당 약 282건으로 application까지 도달했다.
-- 다음 실험(승인 필요): hardware isolation — PCIe MPS/MRRS 변경, PCIe Gen1 강제, RX buffer alignment 변경, 다른 NIC(USB 또는 M.2 i226) 장착.
+- 결함 A의 패치 시험으로 결론이 나지 않을 때의 실험(승인 필요): hardware isolation — PCIe MPS/MRRS 변경, PCIe Gen1 강제, RX buffer alignment 변경, 다른 NIC(USB 또는 M.2 i226) 장착.
 - 상시 감시: `prometheus/storage-canary`가 rock5bp가 아닌 노드에서 `ssd-ha` volume에 하루 약 120 GiB를 쓰고 검증한다. Digest가 켜진 지금은 canary mismatch보다 `dmesg`의 `digest error`가 먼저 드러날 가능성이 크다.
 
 **숨은 손상률 측정·실험 장비:**

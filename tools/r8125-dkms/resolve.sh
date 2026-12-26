@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Print the upstream input of the r8125 DKMS package build as KEY=VALUE lines:
 #   R8125_REPO     ewaldc/realtek-r8125-dkms (ewaldc's rewrite of the Realtek
-#                  vendor driver; it fixes the vendor driver's RX DMA buffer
-#                  reuse corruption seen on rock5bp)
+#                  vendor driver; it does not fix the stale frame tails seen
+#                  on rock5bp, patches/0003 checks for them, see #385)
 #   R8125_COMMIT   head of its default branch, or $R8125_COMMIT when set
 #   R8125_DATE     that commit's committer date, UTC, as YYYYMMDD
 #   R8125_VERSION  driver version in src/r8125.h at that commit (RTL8125_VERSION),
