@@ -21,7 +21,7 @@ spec:
           - values.yaml
           - $homelab/values/loki/backbone.yaml
       repoURL: oci://ghcr.io/grafana-community/helm-charts/loki
-      targetRevision: sha256:d093caa34895b4b585616188e97bd902bec5aad085c45788325314d0e79b87c9 # renovate: chart=ghcr.io/grafana-community/helm-charts/loki version=21.0.0
+      targetRevision: sha256:435b5e6668ef13e9c2af7736349370a55531e37fc118723cc323d639763c40b4 # renovate: chart=ghcr.io/grafana-community/helm-charts/loki version=22.7.0
   syncPolicy:
     automated:
       prune: true

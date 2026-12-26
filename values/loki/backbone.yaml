@@ -2,7 +2,7 @@ deploymentMode: Monolithic
 
 loki:
   image:
-    digest: sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28 # renovate: image-digest=docker.io/grafana/loki version=3.7.9
+    digest: sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e # renovate: image-digest=docker.io/grafana/loki version=3.7.11
   auth_enabled: false
   ## Usage reports to stats.grafana.org are denied by the egress policy
   ## (~45 Cilium policy drops/min from loki-0); turn them off at the source.
@@ -97,8 +97,8 @@ sidecar:
 
 gateway:
   image:
-    tag: 1.31.7-alpine
-    digest: sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+    tag: 1.31.11-alpine
+    digest: sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
   resources:
     requests:
       cpu: 5m
@@ -107,7 +107,7 @@ gateway:
       memory: 32Mi
   metrics:
     image:
-      tag: 1.0.1@sha256:3ab797dd3f48070c2086468a3769bda2e61869a925e3e4bb5c832c54c5926178 # renovate: image=ghcr.io/jkroepke/access-log-exporter
+      tag: 1.0.6@sha256:42716fb5c2faa5de83244c2bf3ee5eece4ef687237b5c7ebc38e0ab9fa51fe49 # renovate: image=ghcr.io/jkroepke/access-log-exporter
     resources:
       requests:
         cpu: 5m
