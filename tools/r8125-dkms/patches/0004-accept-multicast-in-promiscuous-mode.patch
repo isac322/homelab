@@ -1,0 +1,32 @@
+From ecdc8b7d7b6c8530440494025a3cb539295d180f Mon Sep 17 00:00:00 2001
+From: Isac Byeon <isac@runbear.io>
+Date: Sun, 27 Dec 2026 01:57:22 +0900
+Subject: [PATCH] r8125: accept multicast in promiscuous mode
+
+rtl8125_set_rx_mode() sets AcceptAllPhys for IFF_PROMISC, but not
+AcceptMulticast. The NIC then drops all multicast.
+
+This does not need a packet capture. The driver does not set
+IFF_UNICAST_FLT, so the kernel makes the interface promiscuous as soon
+as it gets a second unicast address, for example from a macvlan. IPv6
+all-nodes, mDNS and VRRP frames stop arriving. IFF_ALLMULTI does not
+help, because IFF_PROMISC is checked first.
+
+Realtek's own driver sets both bits here.
+---
+ src/r8125_n.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 2f7b0fe..9f4fe4b 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -11836,7 +11836,7 @@ rtl8125_set_rx_mode(struct net_device *dev)
+                 if (netif_msg_link(tp))
+                         printk(KERN_NOTICE "%s: Promiscuous mode enabled.\n", dev->name);
+ 
+-                rx_mode |= AcceptAllPhys;
++                rx_mode |= AcceptMulticast | AcceptAllPhys;
+          } else if (!(dev->flags & IFF_MULTICAST)) {
+                 rx_mode &= ~AcceptMulticast;
+         } else if (dev->flags & IFF_ALLMULTI) {

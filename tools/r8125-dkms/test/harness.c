@@ -227,6 +227,30 @@ static int traffic(void *unused)
         return 0;
 }
 
+/* Every receive mode must leave AcceptMulticast set: a macvlan on the NIC makes it promiscuous. */
+static void check_rx_mode(void)
+{
+        static const u8 group[ETH_ALEN] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0x12 };
+        static const struct { uint flag; const char *name; } modes[] = {
+                { 0, "filter" }, { IFF_ALLMULTI, "allmulti" }, { IFF_PROMISC, "promisc" },
+        };
+        u32 i;
+
+        rtnl_lock();
+        ftp->mcfg = CFG_METHOD_5; /* RTL8125B; selects the RxConfig mask */
+        dev_mc_add(fdev, group);
+        for (i = 0; i < ARRAY_SIZE(modes); i++) {
+                fdev->flags |= modes[i].flag;
+                rtl8125_set_rx_mode(fdev);
+                fdev->flags &= ~modes[i].flag;
+                pr_info("harness[%s]: rx mode %s: multicast %s\n", label, modes[i].name,
+                        RTL_R32(ftp, RxConfig) & AcceptMulticast ? "on" : "off");
+        }
+        dev_mc_del(fdev, group);
+        ftp->mcfg = 0;
+        rtnl_unlock();
+}
+
 static int h_probe(struct platform_device *p) { return 0; }
 static struct platform_driver h_driver = { .probe = h_probe, .driver.name = "r8125h" };
 
@@ -257,6 +281,7 @@ static int __init h_init(void)
         for (i = 0; i < queues; i++) netif_napi_add(fdev, &ftp->napi[i], fpoll);
         if (register_netdev(fdev)) return -EIO;
         if (rxall) fdev->features |= NETIF_F_RXALL;
+        check_rx_mode();
         rtnl_lock(); rc = netdev_rx_handler_register(fdev, handler, NULL); fdev->flags |= IFF_UP; set_bit(__LINK_STATE_START, &fdev->state); rtnl_unlock();
 
         seen = vzalloc(frames * queues);
