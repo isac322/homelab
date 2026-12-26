@@ -131,7 +131,8 @@ static int nic(void *arg)
                 struct RxDescV3 *d = &q->descs[slot];
                 u8 *b = q->nc[slot], *tmpl = q->tmpl;
                 u32 seq = q->idx * frames + n, len = frame_len_of(seq), tot = len + 4, i, crc, tail = 0, st, opts2 = 0;
-                u32 r = get_random_u32() % 1000000;
+                /* The first frames are intact: the driver drops nothing before it has seen a valid FCS. */
+                u32 r = n < 16 ? 1000000 : get_random_u32() % 1000000;
                 unsigned long to = jiffies + 5 * HZ;
                 u8 kind = NORMAL;
 

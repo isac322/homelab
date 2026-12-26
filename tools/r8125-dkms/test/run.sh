@@ -16,7 +16,8 @@ make -C "$work" KVER="$k" BSRC="/lib/modules/$k" KCFLAGS=-Wno-error modules > "$
 modprobe -a ptp mdio 2>/dev/null || true
 
 fail=0
-# t <label> <expected corrupt: 0 or some> <counter that must be above 0, or -> <class that must be dropped, or -> <module parameters>
+# t <label> <expected corrupt: 0, some or late> <counter that must be above 0, or -> <class that must be dropped, or -> <module parameters>
+# late: 0, but when the VM pauses the fake NIC, a tail can come after the last retry. The driver must count it.
 t() {
   local label=$1 want=$2 counter=$3 drop=$4 out line stats n=1 bad c key problems=""; shift 4
   local -A v
@@ -35,8 +36,7 @@ t() {
   [ "$n" -gt 0 ] || problems+=" $counter=0"
   if [ "$want" = some ]; then
     [ "${v[CORRUPT]}" -gt 0 ] || problems+=" no-damage"
-  # When the VM pauses the fake NIC, a tail can come after the last retry. The driver must count it.
-  elif [ "${v[CORRUPT]}" -gt 3 ] || [ "${v[CORRUPT]}" -gt "$bad" ]; then
+  elif [ "${v[CORRUPT]}" -gt 0 ] && { [ "$want" = 0 ] || [ "${v[CORRUPT]}" -gt 3 ] || [ "${v[CORRUPT]}" -gt "$bad" ]; }; then
     problems+=" corrupt=${v[CORRUPT]}(rx_fcs_bad=$bad)"
   fi
   for c in badlen csum_trusted corrupt_vlan whole_old missing_normal; do
@@ -55,9 +55,9 @@ lost="lost_ppm=20000 gap_ns=4000 frames=100000"
 {
   t clean 0 rx_fcs_seen - frames=300000
   t late-off some - - rx_fcs_check=0 $late                 # control: the injected damage is real
-  t late-32 0 rx_tail_late - $late
-  t late-64 0 rx_tail_late - $late gran=64 late_ns=3000
-  t late-full-size 0 rx_tail_late - $late flen=1514 late_ns=10000
+  t late-32 late rx_tail_late - $late
+  t late-64 late rx_tail_late - $late gran=64 late_ns=3000
+  t late-full-size late rx_tail_late - $late flen=1514 late_ns=10000
   t lost-count some rx_fcs_bad - $lost
   t lost-drop 0 rx_fcs_bad lost rx_fcs_check=2 $lost
   t no-fcs 0 rx_fcs_bad - rx_fcs_check=2 nofcs=1 frames=50000 # must not cut the link
