@@ -49,12 +49,15 @@
 | 정상 재부팅 3회 | 11.0–14.4 MiB, 항상 마지막 3.8–5.0초의 연속 구간 |
 | 1초마다 flush | 마지막 flush 다음 쓰기부터 정확히 사라짐 |
 | 쓰기 중 `zpool sync` 후 재부팅 | 6.75 MiB |
+| 종료 마지막에 완료 응답을 막고 `zpool sync`(아래 hook), 5회 | 0 |
 | 종료 마지막에 link를 내리고 `zpool sync`, 5회 | 0 |
-| 같은 hook, 전원 차단 | 13.75 MiB (hook이 실행되지 않음) |
+| 같은 방식, 전원 차단 | 13.75 MiB (hook이 실행되지 않음) |
 | `sync=always`, 전원 차단 3회와 정상 재부팅 1회 | 0 |
 
-- 고치는 방법(승인 필요): systemd-shutdown hook에서 link를 내린 뒤 pool마다 `zpool sync`를 실행한다. Panic과 전원 차단까지 막으려면 `sync=always`가 필요하고 쓰기가 느려진다. 먼저 nvmet namespace를 끄는 방법은 initiator에 I/O 오류를 내므로 쓰지 않는다.
-- 고치기 전에는 rock5bp를 재부팅하기 전에 원격 initiator의 쓰기를 멈추고 `zpool sync`를 실행한다.
+- 고친 방법: `homelab.zfsShutdownSync`(`nix/modules/linux/zfs-shutdown-sync.nix`)가 systemd-shutdown hook을 설치한다. Hook은 마지막 unmount 뒤, 재부팅 직전에 다른 host로 가는 4420 응답을 iptables로 막고 모든 pool을 동시에 `zpool sync`한다. 응답을 막은 뒤에는 어떤 쓰기도 완료된 것으로 보이지 않으므로, initiator가 저장됐다고 아는 쓰기는 모두 sync에 포함된다. 멈춘 pool은 최대 60초만 기다린다.
+- 막지 못하는 것: panic과 전원 차단(이때도 막으려면 `sync=always`가 필요하고 쓰기가 느려진다), iptables나 `zpool sync`의 실패, 60초 안에 끝나지 않은 sync, IPv6로 연결한 initiator(현재 nvmet port는 IPv4만 연다). 실패해도 재부팅은 진행된다.
+- nvmet namespace를 끄는 방법은 initiator에 I/O 오류를 내므로 쓰지 않는다.
+- 확인: `ls -l /usr/lib/systemd/system-shutdown/homelab-zfs-shutdown-sync`. Hook의 결과는 재부팅 직전에 kernel log로만 나가므로 console에서만 보인다.
 
 **2026-12-04 기록:** 12월 3일 storage target의 재부팅을 걸쳐 쓴 canary PVC에서 두 번 이전 데이터가 읽혔다. 10월의 NIC tail splice와 다른 모양이다. 두 건은 원격 initiator의 XFS → pillar-csi NVMe/TCP → `hot-data` zvol 경로에서 났다. Initiator는 재부팅하지 않았다.
 
