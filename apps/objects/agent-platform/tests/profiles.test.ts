@@ -12,13 +12,13 @@ describe('Repository Profiles', () => {
   it('loads all registered repository profiles with visualPaths defaults', async () => {
     const all = await loadAllRepoProfiles(PROFILES_DIR);
     expect([...all.keys()].sort()).toEqual([
+      'isac322/agent-kwin',
       'isac322/cc-lb',
       'isac322/cc-lb-plugin-subscription-launderer',
       'isac322/flareway',
       'isac322/herdr-keep',
       'isac322/herdr-veil',
       'isac322/krema',
-      'isac322/kwin-mcp',
       'isac322/pillar-csi',
       'isac322/rkmon',
       'isac322/sorime',

@@ -1,0 +1,7 @@
+repo: isac322/agent-kwin
+projectOwner: isac322
+visualPaths:
+  - crates/agent-kwin/src/a11y.rs
+  - crates/agent-kwin/src/input.rs
+  - crates/agent-kwin/src/screenshot.rs
+  - crates/agent-kwin/src/topology.rs

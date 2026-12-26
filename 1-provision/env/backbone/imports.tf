@@ -153,50 +153,50 @@ import {
   id = "cc-lb:17108968"
 }
 
-# kwin-mcp predates Terraform; adopt existing repository, environments, and ruleset.
+# agent-kwin (formerly kwin-mcp) predates Terraform; adopt existing repository, environments, and ruleset.
 import {
   to = github_repository.kwin_mcp
-  id = "kwin-mcp"
+  id = "agent-kwin"
 }
 
 import {
   to = github_repository_vulnerability_alerts.kwin_mcp
-  id = "kwin-mcp"
+  id = "agent-kwin"
 }
 
 import {
   to = github_repository_dependabot_security_updates.kwin_mcp
-  id = "kwin-mcp"
+  id = "agent-kwin"
 }
 
 import {
   to = github_actions_repository_permissions.kwin_mcp
-  id = "kwin-mcp"
+  id = "agent-kwin"
 }
 
 import {
   to = github_repository_environment.kwin_mcp_github_pages
-  id = "kwin-mcp:github-pages"
+  id = "agent-kwin:github-pages"
 }
 
 import {
   to = github_repository_environment_deployment_policy.kwin_mcp_github_pages_gh_pages
-  id = "kwin-mcp:github-pages:63171081"
+  id = "agent-kwin:github-pages:63171081"
 }
 
 import {
   to = github_repository_environment_deployment_policy.kwin_mcp_github_pages_main
-  id = "kwin-mcp:github-pages:63284244"
+  id = "agent-kwin:github-pages:63284244"
 }
 
 import {
   to = github_repository_environment.kwin_mcp_pypi
-  id = "kwin-mcp:pypi"
+  id = "agent-kwin:pypi"
 }
 
 import {
   to = github_repository_ruleset.kwin_mcp_default
-  id = "kwin-mcp:14473115"
+  id = "agent-kwin:14473115"
 }
 
 # herdr-veil was created outside Terraform; adopt the existing repository.
