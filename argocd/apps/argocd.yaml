@@ -13,7 +13,7 @@ spec:
       ref: homelab
     - path: .
       repoURL: oci://ghcr.io/argoproj/argo-helm/argo-cd
-      targetRevision: sha256:12fbff3308f221659e91eb73465446b8afb5cc028b0a5bce58819c01973d7007 # renovate: chart=ghcr.io/argoproj/argo-helm/argo-cd version=10.20.4
+      targetRevision: sha256:2709b205f2cc5c2e9e013e2c7bb47b6ae295978e4a2bbcd02778862ecbdcaca3 # renovate: chart=ghcr.io/argoproj/argo-helm/argo-cd version=10.20.14
       helm:
         valueFiles:
           - values.yaml
@@ -60,7 +60,7 @@ spec:
       ref: homelab
     - path: .
       repoURL: oci://ghcr.io/argoproj/argo-helm/argocd-apps
-      targetRevision: sha256:e3364e7a77aec3fa3b119617ec1fcbda9b76ec5abd78916bdf85013c668c3806 # renovate: chart=ghcr.io/argoproj/argo-helm/argocd-apps version=2.0.7
+      targetRevision: sha256:7b887e11ad6bdf40d94dac1cf7a0ad04b30e18ccee1e6685fb823020f9b8aa5a # renovate: chart=ghcr.io/argoproj/argo-helm/argocd-apps version=2.0.10
       helm:
         valueFiles:
           - values.yaml
