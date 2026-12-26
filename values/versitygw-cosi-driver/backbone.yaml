@@ -1,7 +1,7 @@
 driver:
   name: versitygw.cosi.dev
   image:
-    tag: 0.6.0@sha256:a4d1ab1f55a22cd2b899b0fad00a94b28da4ff12b1a5e332fc998af25803206f
+    tag: 0.7.2@sha256:fdef7beb8b1f7ac2869e5c06edafcb4b3d0f804f58cda9c5d98066f34a0747f2
   resources:
     requests:
       cpu: 5m
