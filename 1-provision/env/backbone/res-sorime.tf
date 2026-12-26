@@ -97,11 +97,18 @@ resource "github_repository_ruleset" "sorime_default" {
       strict_required_status_checks_policy = true
       do_not_enforce_on_create             = false
 
-      # Issue-agent review App (haechibot, app id 5118831). The repository has
-      # no CI workflow yet; add its job names here in the change that adds one.
+      # Issue-agent review App (haechibot, app id 5118831).
       required_check {
         context        = "issue-agent/review"
         integration_id = 5118831
+      }
+      required_check {
+        context        = "check"
+        integration_id = 15368
+      }
+      required_check {
+        context        = "e2e"
+        integration_id = 15368
       }
     }
   }
