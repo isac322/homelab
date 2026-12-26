@@ -8,6 +8,9 @@ version:
 nameOverride: temporal
 
 cluster:
+  # The floating "18" tag still resolves to 18.6 on Debian 11. Databases use the C locale,
+  # so moving to Debian 12 cannot change index ordering.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-standard-bookworm@sha256:eae88abddd945909bae3b056b1084cac76c6ac80595dd9a0eccc0f5942694e0c
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
   instances: 1

@@ -34,7 +34,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: reindex
-              image: postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+              image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
               env:
                 - name: PGHOST
                   value: cnpg-temporal-rw.agent-control.svc
