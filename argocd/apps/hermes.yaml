@@ -14,14 +14,14 @@ spec:
       targetRevision: HEAD
       ref: homelab
       path: apps/objects/hermes-operator
-    - path: .
+    - path: charts/hermes-operator
       helm:
         releaseName: hermes-operator
         valueFiles:
           - values.yaml
           - $homelab/values/hermes-operator/backbone.yaml
-      repoURL: oci://ghcr.io/paperclipinc/charts/hermes-operator
-      targetRevision: sha256:9b46519dc7dba6927df00538bb63ec477f74a8a864a2b129299fb365292a0a0c # renovate: chart=ghcr.io/paperclipinc/charts/hermes-operator version=0.2.0
+      repoURL: https://github.com/stubbi/hermes-operator.git
+      targetRevision: d470b3568a4303be9110e1aa09f8bc1adfb01a8d # v0.2.0
   syncPolicy:
     automated:
       prune: true
