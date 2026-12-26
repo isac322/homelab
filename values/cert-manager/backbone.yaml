@@ -1,5 +1,5 @@
 image:
-  tag: v1.21.3@sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc # renovate: image=quay.io/jetstack/cert-manager-controller
+  tag: v1.21.4@sha256:797e6681925f16de9db1661c1aa59404ee47588e0a0a2ab2223a5747bc81a287 # renovate: image=quay.io/jetstack/cert-manager-controller
 
 crds:
   # This option decides if the CRDs should be installed
@@ -40,7 +40,7 @@ prometheus:
 
 webhook:
   image:
-    tag: v1.21.3@sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458 # renovate: image=quay.io/jetstack/cert-manager-webhook
+    tag: v1.21.4@sha256:28d1af89de94754473c10924624a9089cf6eaaf5881e119ec2ea89a53ce71924 # renovate: image=quay.io/jetstack/cert-manager-webhook
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -56,7 +56,7 @@ webhook:
 
 cainjector:
   image:
-    tag: v1.21.3@sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f # renovate: image=quay.io/jetstack/cert-manager-cainjector
+    tag: v1.21.4@sha256:453ca3e493397081a3331ae22109eda02c37cda0f6798d6117c2645f3127f520 # renovate: image=quay.io/jetstack/cert-manager-cainjector
   strategy:
     type: RollingUpdate
     rollingUpdate:

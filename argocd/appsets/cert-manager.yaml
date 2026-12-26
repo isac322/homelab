@@ -29,7 +29,7 @@ spec:
               - values.yaml
               - '$homelab/values/cert-manager/{{name}}.yaml'
           repoURL: oci://quay.io/jetstack/charts/cert-manager
-          targetRevision: sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240 # renovate: chart=quay.io/jetstack/charts/cert-manager version=v1.21.3
+          targetRevision: sha256:098dbf33a43a89d87e9cdaf4037f1b16c5b827de88ab7bb8a29459d2860a9f3b # renovate: chart=quay.io/jetstack/charts/cert-manager version=v1.21.4
       syncPolicy:
         automated:
           prune: true
