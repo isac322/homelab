@@ -1429,8 +1429,8 @@ grafana:
 
   sidecar:
     image:
-      tag: 2.14.3
-      sha: 52d311dcedd587421a236c4d6c621f05614c40a51386e955e0699dca97ec0880
+      tag: 2.19.0
+      sha: 5d45a588f541d2bd6c1009c790f3e8c26d50c50a97c34ac4aac22cb66cce8d73
     resources:
       requests:
         cpu: 5m

@@ -29,7 +29,7 @@ spec:
               - '$homelab/values/kube-prometheus-stack/{{cluster}}.yaml'
               - '$homelab/values/kube-prometheus-stack/{{cluster}}-image-digests.yaml'
           repoURL: oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
-          targetRevision: sha256:f3987a327638427f4a4a514f2dd2f1065b8c1f89669ea8517627b67a56790601 # renovate: chart=ghcr.io/prometheus-community/charts/kube-prometheus-stack version=92.22.0
+          targetRevision: sha256:67ddf2b844b43c3b55c7713db9558d6b897706d48e71feb9c2d0f2d3103ea508 # renovate: chart=ghcr.io/prometheus-community/charts/kube-prometheus-stack version=96.10.0
       syncPolicy:
         automated:
           prune: true

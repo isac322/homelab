@@ -5,28 +5,28 @@ crds:
         # Both live BusyBox indexes resolve to the same Linux arm64 manifest.
         tag: 1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 # renovate: image=docker.io/library/busybox
       kubectl:
-        tag: v1.36.6@sha256:0650805141538d13ccbb6bb9e0dd647bc415bc002898357970211c4d47224396 # renovate: image=registry.k8s.io/kubectl
+        tag: v1.36.8@sha256:77966e0fd3e051675279e947dd669df39ed9875f46ca4a0320a99e0d20c5f7e3 # renovate: image=registry.k8s.io/kubectl
 
 grafana:
   image:
-    tag: 13.3.0-distroless@sha256:540b8afb775bf34aefce417e4329039daa5d44b6f2fbda6881397b1b247ca7df # renovate: image=docker.io/grafana/grafana
+    tag: 13.4.1-distroless@sha256:f7c88e29d25c4fa73c4fdce494830fa7141a7ade75d1afcb03df277590eddf4c # renovate: image=docker.io/grafana/grafana
   downloadDashboardsImage:
-    tag: 8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 # renovate: image=docker.io/curlimages/curl
+    tag: 8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c # renovate: image=docker.io/curlimages/curl
 
 kube-state-metrics:
   image:
-    tag: v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b # renovate: image=registry.k8s.io/kube-state-metrics
+    tag: v2.21.0@sha256:f087de8d12aa88c73469aaec9e72371c299bab95ee662144ba7a31ce848b0b47 # renovate: image=registry.k8s.io/kube-state-metrics
 
 prometheus-node-exporter:
   image:
-    tag: quay.io/prometheus/node-exporter:v1.12.1-distroless@sha256:8c9bac11973b94b59be88d6e11fee4429aa743c8846cdc75d65b18db33f6a106 # renovate: image=quay.io/prometheus/node-exporter
+    tag: quay.io/prometheus/node-exporter:v1.13.1-distroless@sha256:dbc46b5381ae47c5634a6ad16d7b4862191979b0ba4f4cfbdee85e5aa2fcd1e3 # renovate: image=quay.io/prometheus/node-exporter
 
 prometheusOperator:
   image:
-    tag: v0.94.2@sha256:c7edf0379b7271ef1705dce258d2bb73820e299cc95559369e9f6fc3321639ec # renovate: image=quay.io/prometheus-operator/prometheus-operator
+    tag: v0.96.0@sha256:a723905fc35f36f63aad2cfbf2487d284fc0f5250ab64995581798a4750aabb0 # renovate: image=quay.io/prometheus-operator/prometheus-operator
   prometheusConfigReloader:
     image:
-      tag: v0.94.2@sha256:a1897c67478bc23434534e91ad3855280771196b1daf17144db9dbcb655bef71 # renovate: image=quay.io/prometheus-operator/prometheus-config-reloader
+      tag: v0.96.0@sha256:02d6d5a3370df886addab82bc6c117c7b103899964e886d919a12bdd3a775a2d # renovate: image=quay.io/prometheus-operator/prometheus-config-reloader
 
 prometheus:
   prometheusSpec:
