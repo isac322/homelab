@@ -25,7 +25,7 @@ spec:
           operator: Exists
       containers:
         - name: rknpu-dp-cntr
-          image: ghcr.io/elct9620/rknpu-device-plugin:33f7c5f@sha256:f56fc4e87ec4adffd3d49add0330d6560b7450406a1bb1b0d018845556c0eb74
+          image: ghcr.io/elct9620/rknpu-device-plugin:0.1.0@sha256:03b01f02a2ecbbf139aac4f567ab3448d2ad589c251e9ac30ab59aa72171682d
           imagePullPolicy: IfNotPresent
           resources:
             requests:
@@ -45,6 +45,9 @@ spec:
               mountPath: /sys
             - name: dev
               mountPath: /dev
+            # The plugin writes a CDI spec here that adds the NPU node groups to containers.
+            - name: cdi
+              mountPath: /var/run/cdi
       volumes:
         - name: dp
           hostPath:
@@ -55,3 +58,7 @@ spec:
         - name: dev
           hostPath:
             path: /dev
+        - name: cdi
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate
