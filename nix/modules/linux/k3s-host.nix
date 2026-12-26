@@ -277,7 +277,7 @@ in
     };
     systemd.tmpfiles.rules = [
       # The retired xanmanning.k3s role (before v3.6.2) applied decimal 755,
-      # leaving these world-writable (1363). k3s runs config.yaml.d as root.
+      # leaving these world-writable (1363).
       # `z` fixes existing directories without creating them.
       "z /etc/rancher 0755 root root -"
       "z /etc/rancher/k3s/config.yaml.d 0755 root root -"
