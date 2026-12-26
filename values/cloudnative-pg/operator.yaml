@@ -1,5 +1,5 @@
 image:
-  tag: 1.30.3@sha256:9f17767e19b273220953f92a5554da7ed6b4aef8c99eae64340c3f8215136357 # renovate: image=ghcr.io/cloudnative-pg/cloudnative-pg
+  tag: 1.31.0@sha256:6ed63fb1eabc68487e1abdc5ca70973ccb8caced885f887a8953f0260ca9293e # renovate: image=ghcr.io/cloudnative-pg/cloudnative-pg
 
 resources:
   requests:

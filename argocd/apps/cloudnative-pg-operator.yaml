@@ -20,7 +20,7 @@ spec:
           - values.yaml
           - $homelab/values/cloudnative-pg/operator.yaml
       repoURL: oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg
-      targetRevision: sha256:3bfb3670ccb80c7f2e6bef3189c1599ad4b6d6f0a52fb745f986ac5b511d2fc0 # renovate: chart=ghcr.io/cloudnative-pg/charts/cloudnative-pg version=0.29.2
+      targetRevision: sha256:ad21d8104e67b71ffdf7bf3a6352883bfcdfe362b13346de34f8af70ac27656f # renovate: chart=ghcr.io/cloudnative-pg/charts/cloudnative-pg version=0.30.0
   syncPolicy:
     automated:
       prune: true
