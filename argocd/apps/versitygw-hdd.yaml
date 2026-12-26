@@ -15,7 +15,7 @@ spec:
       ref: homelab
     - path: .
       repoURL: oci://ghcr.io/versity/versitygw/charts/versitygw
-      targetRevision: sha256:c67f5c6616c5013d0bf72695323f05d2342f3bcdb5b242b85104d90bdee39eb7 # renovate: chart=ghcr.io/versity/versitygw/charts/versitygw version=0.4.11
+      targetRevision: sha256:93bd2ab8ebe83c1f96cccaf3100248b99464a5626e37a6516043d06a6904ce2b # renovate: chart=ghcr.io/versity/versitygw/charts/versitygw version=0.4.16
       helm:
         releaseName: versitygw-hdd
         valueFiles:
