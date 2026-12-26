@@ -1,0 +1,90 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hermes-gemini-gateway-plugin
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+data:
+  # Hermes uses its native Gemini client only for Google hosts; any other base
+  # URL gets the OpenAI-compatible client, which our model API does not serve
+  # for Gemini. This provider reuses the client of the official google plugin,
+  # which must be installed next to it, for our base URL.
+  plugin.yaml: |
+    name: gemini-gateway
+    kind: model-provider
+    version: 1.0.0
+    requires_hermes: ">=1.1.1"
+    description: Native Gemini generateContent through our model API
+  __init__.py: |
+    from __future__ import annotations
+
+    import importlib
+    import os
+    from typing import Any
+
+    from providers import get_provider_profile, register_provider
+    from providers.base import ProviderProfile
+
+
+    def _google_profile() -> ProviderProfile:
+        profile = get_provider_profile("gemini")
+        if profile is None:
+            raise RuntimeError("gemini-gateway needs the official google plugin")
+        return profile
+
+
+    def _native_client_class() -> type:
+        # User plugins get a per-home module name, so resolve it from the loaded profile.
+        package = type(_google_profile()).__module__.rsplit(".", 1)[0]
+        return importlib.import_module(f"{package}.native_adapter").GeminiNativeClient
+
+
+    def _access_headers() -> dict[str, str]:
+        headers = {
+            "CF-Access-Client-Id": os.getenv("CF_ACCESS_CLIENT_ID", "").strip(),
+            "CF-Access-Client-Secret": os.getenv("CF_ACCESS_CLIENT_SECRET", "").strip(),
+        }
+        return {name: value for name, value in headers.items() if value}
+
+
+    class GeminiGatewayProfile(ProviderProfile):
+        def create_client(self, **client_kwargs: Any) -> Any:
+            # Without a base URL the native client would send our key to Google.
+            if not client_kwargs.get("base_url"):
+                raise RuntimeError("GEMINI_GATEWAY_BASE_URL is not set")
+            kwargs = {
+                key: client_kwargs[key]
+                for key in ("api_key", "base_url", "timeout", "http_client")
+                if key in client_kwargs
+            }
+            headers = {**_access_headers(), **(client_kwargs.get("default_headers") or {})}
+            return _native_client_class()(default_headers=headers, **kwargs)
+
+        def build_extra_body(self, *, session_id: str | None = None, **context: Any) -> dict[str, Any]:
+            return _google_profile().build_extra_body(session_id=session_id, **context)
+
+        def implicit_max_output_tokens(self, *, model: str | None = None, base_url: str = "") -> int | None:
+            return _google_profile().implicit_max_output_tokens(model=model, base_url=base_url)
+
+        def get_model_context_length(self, model: str) -> int | None:
+            # Our model names are not in public catalogs; without this Hermes
+            # probes the base URL for the limit. Same value as its Gemini default.
+            return 1_048_576
+
+
+    register_provider(
+        GeminiGatewayProfile(
+            name="gemini-gateway",
+            display_name="Gemini (model API)",
+            env_vars=("GEMINI_GATEWAY_API_KEY",),
+            base_url_env_var="GEMINI_GATEWAY_BASE_URL",
+            supports_vision=True,
+            supports_model_listing=False,
+            supports_health_check=False,
+            forwards_max_tokens=True,
+            replays_tool_call_signatures=True,
+            strict_client=True,
+            models_dev_id="google",
+            static_models=("gemini-3.8-flash", "gemini-3.5-flash-lite"),
+        )
+    )
