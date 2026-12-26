@@ -8,7 +8,7 @@ spec:
       enabled: false
   image:
     repository: nousresearch/hermes-agent
-    tag: v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+    tag: v1.1.1@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f
   resources:
     requests:
       cpu: 25m
@@ -17,15 +17,15 @@ spec:
       memory: 1Gi
   initContainers:
     - name: install-hermes-lcm
-      image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+      image: nousresearch/hermes-agent:v1.1.1@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f
       command:
         - /bin/sh
         - -ec
       args:
         - |
           TARGET_DIR="/lcm/plugin"
-          TARGET_COMMIT="49e99a272d2d461e5c90732e7ef2bc20e96f0826"
-          TARGET_SHA256="4c055c79e91ab1738fb70f325b265fce26c3c818c352e640a64e1d3dbdeb2182"
+          TARGET_COMMIT="035fb81425861b78ff566372fe1fabfa31bbf792"
+          TARGET_SHA256="fe7b77e24ccd5cec40eca172b0a5f2180710de350b0589aa3d2553c178e49ee5"
           RECEIPT_FILE="$TARGET_DIR/.version"
 
           /opt/hermes/.venv/bin/python - <<'PY'
@@ -44,8 +44,9 @@ spec:
               meta = {}
 
           specs = [
-              ("camofox", "https://github.com/NousResearch/hermes-official-plugins", "e7a218f26db88426ab3e7376f0e000b6e356f5e7", "camofox", "official"),
-              ("hindsight", "https://github.com/vectorize-io/hindsight", "f14cc1eb5624b0374cb4d82768eb2e0b9c21ae24", "hindsight-integrations/hermes", "community"),
+              ("camofox", "https://github.com/NousResearch/hermes-official-plugins", "29d4315d151fed9cd4c8c4e196f3dc5007ad4167", "camofox", "official"),
+              ("hindsight", "https://github.com/vectorize-io/hindsight", "0aca9f80ec87237756c445ac27bf9e5affdc67fe", "hindsight-integrations/hermes", "community"),
+              ("google", "https://github.com/NousResearch/hermes-official-plugins", "035163ebd1e1163f5ae3bb9a4510781372ace7ca", "google", "official"),
           ]
           for name, repo, sha, subdir, tier in specs:
               dest = plugins_dir / name
@@ -92,6 +93,8 @@ spec:
               pkg_stamp.write_text(expected_pkg_ver + "\n")
           PY
           chown 1000:1000 /opt/data/.local && chown -R 1000:1000 /opt/data/plugins /opt/data/.local/python-packages
+          # fsGroup makes the volume root group-writable; hermes-lcm refuses to open its database there.
+          chmod g-w /opt/data
 
           if [ -f "$RECEIPT_FILE" ] && [ "$(cat "$RECEIPT_FILE")" = "$TARGET_COMMIT" ]; then
             rm -f "$TARGET_DIR/pyproject.toml"
@@ -125,7 +128,7 @@ spec:
         - name: hermes-lcm
           mountPath: /lcm
     - name: install-default-skills
-      image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+      image: nousresearch/hermes-agent:v1.1.1@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f
       command:
         - /bin/sh
         - -e
@@ -172,7 +175,7 @@ spec:
         - name: hermes-default-skills
           mountPath: /skills
     - name: patch-openai-native-web-search
-      image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+      image: nousresearch/hermes-agent:v1.1.1@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f
       command:
         - /opt/hermes/.venv/bin/python
         - /patch/patch.py
@@ -195,34 +198,6 @@ spec:
           memory: 64Mi
       volumeMounts:
         - name: hermes-native-web-search-patch
-          mountPath: /patch
-          readOnly: true
-        - name: hermes-patched-files
-          mountPath: /patched
-    - name: patch-gemini-native-proxy
-      image: nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
-      command:
-        - /opt/hermes/.venv/bin/python
-        - /patch/patch.py
-        - /opt/hermes/agent/gemini_native_adapter.py
-        - /patched/gemini_native_adapter.py
-      securityContext:
-        allowPrivilegeEscalation: false
-        capabilities:
-          drop:
-            - ALL
-        readOnlyRootFilesystem: true
-        runAsGroup: 1000
-        runAsNonRoot: true
-        runAsUser: 1000
-      resources:
-        requests:
-          cpu: 10m
-          memory: 32Mi
-        limits:
-          memory: 64Mi
-      volumeMounts:
-        - name: hermes-gemini-native-proxy-patch
           mountPath: /patch
           readOnly: true
         - name: hermes-patched-files
@@ -274,9 +249,9 @@ spec:
     - name: hermes-native-web-search-patch
       configMap:
         name: hermes-native-web-search-patch
-    - name: hermes-gemini-native-proxy-patch
+    - name: hermes-gemini-gateway-plugin
       configMap:
-        name: hermes-gemini-native-proxy-patch
+        name: hermes-gemini-gateway-plugin
     - name: camofox-home
       emptyDir: {}
     - name: camofox-tmp
@@ -318,9 +293,8 @@ spec:
       mountPath: /opt/hermes/.venv/lib/python3.14/site-packages/pvc_user_site.pth
       subPath: pvc_user_site.pth
       readOnly: true
-    - name: hermes-patched-files
-      mountPath: /opt/hermes/agent/gemini_native_adapter.py
-      subPath: gemini_native_adapter.py
+    - name: hermes-gemini-gateway-plugin
+      mountPath: /opt/data/plugins/model-providers/gemini-gateway
       readOnly: true
   sidecars:
     - name: camofox
@@ -435,7 +409,13 @@ spec:
           readOnly: true
   config:
     raw:
-      _config_version: 53
+      _config_version: 61
+      # Marks every catalog default as handled, so Hermes installs none on its own.
+      _default_plugins_installed:
+        - google
+        - hermes-mobile-app-connector
+        - qqbot
+        - weixin
       approvals:
         mode: "off"
       agent:
@@ -465,7 +445,7 @@ spec:
               - provider: openai-api
                 model: gpt-6.2-sol
                 reasoning_effort: medium
-              - provider: gemini
+              - provider: gemini-gateway
                 model: gemini-3.8-flash
             aggregator:
               provider: openai-api
@@ -483,6 +463,8 @@ spec:
             resources: false
             prompts: false
       plugins:
+        # Plugin versions are pinned in the install-hermes-lcm init container.
+        auto_update_check_hours: 0
         enabled:
           - hermes-lcm
           - security-guidance
@@ -522,7 +504,7 @@ spec:
         provider: hindsight
       auxiliary:
         vision:
-          provider: gemini
+          provider: gemini-gateway
           model: gemini-3.8-flash
         compression:
           provider: main
@@ -531,7 +513,7 @@ spec:
           api_mode: codex_responses
           reasoning_effort: low
         title_generation:
-          provider: gemini
+          provider: gemini-gateway
           model: gemini-3.5-flash-lite
         approval:
           provider: main
@@ -564,13 +546,13 @@ spec:
           api_mode: codex_responses
           reasoning_effort: low
         profile_describer:
-          provider: gemini
+          provider: gemini-gateway
           model: gemini-3.5-flash-lite
         memory_query_rewrite:
-          provider: gemini
+          provider: gemini-gateway
           model: gemini-3.5-flash-lite
         monitor:
-          provider: gemini
+          provider: gemini-gateway
           model: gemini-3.5-flash-lite
         mcp:
           provider: main
@@ -583,10 +565,10 @@ spec:
           api_mode: codex_responses
           reasoning_effort: low
         tts_audio_tags:
-          provider: gemini
+          provider: gemini-gateway
           model: gemini-3.5-flash-lite
         assertion_extraction:
-          provider: gemini
+          provider: gemini-gateway
           model: gemini-3.8-flash
         selective_evidence_selector:
           provider: main
@@ -678,17 +660,12 @@ spec:
           name: isacmes-jay-credentials
           key: cfAccessClientSecret
           optional: true
-    - name: GEMINI_API_KEY
+    - name: GEMINI_GATEWAY_API_KEY
       valueFrom:
         secretKeyRef:
           name: isacmes-jay-credentials
           key: apiKey
-    - name: GEMINI_BASE_URL
-      valueFrom:
-        secretKeyRef:
-          name: isacmes-jay-credentials
-          key: geminiBaseUrl
-    - name: HERMES_GEMINI_NATIVE_BASE_URLS
+    - name: GEMINI_GATEWAY_BASE_URL
       valueFrom:
         secretKeyRef:
           name: isacmes-jay-credentials
