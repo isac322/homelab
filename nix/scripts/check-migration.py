@@ -2206,9 +2206,17 @@ def check_ssh_strict_modes_guard() -> None:
         'systemd.tmpfiles.rules = [\n'
         '      "d /etc 0755 root root -"\n'
         '      "d /etc/ssh 0755 root root -"\n'
-        '      "d /etc/ssh/authorized_keys.d 0755 root root -"\n'
-        "    ];",
+        '      "d /etc/ssh/authorized_keys.d 0755 root root -"\n',
     )
+    require(
+        "nix/modules/linux/base.nix",
+        '      "d /etc/systemd/system 0755 root root -"\n',
+    )
+    for directory in ("/etc/rancher", "/etc/rancher/k3s/config.yaml.d"):
+        require(
+            "nix/modules/linux/k3s-host.nix",
+            f'      "z {directory} 0755 root root -"\n',
+        )
     migration = source("nix/scripts/homelab-host")
     native_match = re.search(
         r"<<'REMOTE_NATIVE_RUNTIME'\n(.*?)\nREMOTE_NATIVE_RUNTIME",

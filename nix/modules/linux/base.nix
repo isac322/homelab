@@ -351,6 +351,8 @@ in
       "d /etc 0755 root root -"
       "d /etc/ssh 0755 root root -"
       "d /etc/ssh/authorized_keys.d 0755 root root -"
+      # Holds privileged system units, so only root may write here.
+      "d /etc/systemd/system 0755 root root -"
     ];
 
     systemd.mounts = lib.optionals k8sMember (
