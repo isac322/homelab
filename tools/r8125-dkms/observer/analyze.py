@@ -64,7 +64,7 @@ def explain(r):
     r.update(first=first, last=last, to_end=last >= n - 4)
     r["block"] = next((b for b in (16, 32, 64, 128, 256) if first >= (n + 4 - 1) // b * b), "larger")
     if len(prev) > last:
-        r["is_old"] = copy[first:last + 1] == prev[first:last + 1]
+        r["is_old"] = all(copy[i] == prev[i] for i in bad)
     # What the copy holds in the first damaged cache line, where new and old bytes differ
     line = first // LINE * LINE
     end = min(line + LINE, n)
