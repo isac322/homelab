@@ -170,21 +170,15 @@ resources:
   limits:
     memory: 512Mi
 
-# Canary for the 1.20.6 upgrade: agent pods move only when deleted, one node at
-# a time. Restore RollingUpdate once every node runs the new version.
-updateStrategy:
-  type: OnDelete
-  rollingUpdate: null
-
 # ─── Envoy DaemonSet (Gateway API 용) ───
 envoy:
   # enabled는 Gateway API 활성 시 자동 true
   # Restart standalone Envoy when its bootstrap ConfigMap changes.
   rollOutPods: true
-  # Canary for the 1.20.6 upgrade; see agent updateStrategy.
   updateStrategy:
-    type: OnDelete
-    rollingUpdate: null
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
   # Cilium 1.20 default. Judge xDS errors only after both agent and Envoy
   # DaemonSets finish rolling; mixed split/ADS nodes are transiently expected.
   xdsMode: ads
