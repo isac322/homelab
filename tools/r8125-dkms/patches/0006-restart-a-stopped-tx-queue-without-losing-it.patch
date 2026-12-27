@@ -1,0 +1,104 @@
+From 98616c8cb6673ee318f2dfa4c015e05bb44d5d6b Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Sun, 27 Dec 2026 17:00:15 +0900
+Subject: [PATCH] r8125: restart a stopped TX queue without losing the restart
+
+When the TX ring runs full, the queue stops and the qdisc keeps the next
+packets. The completion restarts it with netif_tx_start_queue(), which
+does not run the qdisc. If nothing else is sent on that queue, the packets
+stay there, and the watchdog does not see it because the queue is not
+stopped. Use netif_tx_wake_queue(), but not with the carrier off: link-up
+wakes the queues, and until then the ring may be rebuilt.
+
+Order both sides, so that neither misses the other:
+
+- The completion publishes dirty_tx before it reads the stop bit, and
+  reads the stop bit before cur_tx.
+- A late completion can undo a newer stop. Ring the doorbell for a frame
+  that filled the ring even then, or nobody tells the NIC about it.
+- xmit on a full ring stops the queue. Look again after the stop, as the
+  other stop does. The packet goes back to the qdisc, so do not count it
+  as dropped.
+---
+ src/r8125_n.c | 37 +++++++++++++++++++++++++------------
+ 1 file changed, 25 insertions(+), 12 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 117a924..6ab83c9 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -12955,19 +12955,26 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+         //if (entry == NUM_TX_DESC - 1) opts0 |= RingEnd;
+ 
+         //if (unlikely(!rtl8125_tx_slots_avail(ring))) {
+-        if (unlikely(rtl8125_out_of_tx_slots(READ_ONCE(ring->dirty_tx), cur_tx))) {
++        /* Pairs with the release in rtl8125_tx_interrupt: the slots are clean. */
++        if (unlikely(rtl8125_out_of_tx_slots(smp_load_acquire(&ring->dirty_tx), cur_tx))) {
+                 if (netif_msg_drv(tp)) {
+                         printk(KERN_ERR "%s: BUG! Tx Ring[%d] full when queue awake!\n",
+                                dev->name, ring_index);
+                 }
+-                goto err_stop;
++                netif_tx_stop_queue(txq);
++                /* The last completion may have come before the stop, see below. */
++                smp_mb();
++                if (rtl8125_tx_slots_avail(READ_ONCE(ring->dirty_tx), cur_tx))
++                        netif_tx_wake_queue(txq);
++                return NETDEV_TX_BUSY;
+         }
+ 
+ #ifndef ENABLE_TX_NO_CLOSE
+         if (unlikely(le32_to_cpu(txd->opts1) & DescOwn)) {
+                 if (netif_msg_drv(tp))
+                         printk(KERN_ERR "%s: BUG! Tx Desc owned by HW!\n", dev->name);
+-                goto err_stop;
++                netif_tx_stop_queue(txq);
++                return NETDEV_TX_BUSY;
+         }
+ #endif
+ 
+@@ -13050,7 +13057,8 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+                 netif_tx_stop_queue(txq);
+         }
+ 
+-        if (netif_xmit_stopped(txq) || !netdev_xmit_more())
++        /* stop_queue: a late rtl8125_tx_interrupt may already have undone this stop. */
++        if (stop_queue || netif_xmit_stopped(txq) || !netdev_xmit_more())
+ #ifdef ENABLE_TX_NO_CLOSE
+                 rtl8125_doorbell(tp, ring_index, ring);
+ #else
+@@ -13074,10 +13082,6 @@ err_dma:
+         dev->stats.tx_dropped++;
+         dev_kfree_skb_any(skb);
+         goto out;
+-err_stop:
+-        netif_tx_stop_queue(txq);
+-        dev->stats.tx_dropped++;
+-        return NETDEV_TX_BUSY;
+ }
+ 
+ static __always_inline u32
+@@ -13143,10 +13147,19 @@ rtl8125_tx_interrupt(struct rtl8125_private * const tp, const u8 ring_index, con
+                 netdev_tx_completed_queue(txq, tx_packets, tx_bytes);
+                 dev->stats.tx_bytes += tx_bytes;
+                 dev->stats.tx_packets+= tx_packets;
+-                WRITE_ONCE(ring->dirty_tx, dirty_tx);
+-                smp_wmb();
+-                if (unlikely(netif_tx_queue_stopped(txq) && rtl8125_tx_slots_avail(dirty_tx, READ_ONCE(ring->cur_tx))))
+-                        netif_tx_start_queue(txq);
++                smp_store_release(&ring->dirty_tx, dirty_tx);
++                /* dirty_tx before the stop bit. Pairs with smp_mb() in rtl8125_start_xmit. */
++                smp_mb();
++                if (unlikely(netif_tx_queue_stopped(txq))) {
++                        /* The stop bit before cur_tx. Pairs with smp_wmb() before the stop. */
++                        smp_rmb();
++                        /* Wake, not start: the qdisc may hold packets and nothing else runs it.
++                         * With the carrier off, link-up wakes the queues.
++                         */
++                        if (netif_carrier_ok(dev) &&
++                            rtl8125_tx_slots_avail(dirty_tx, READ_ONCE(ring->cur_tx)))
++                                netif_tx_wake_queue(txq);
++                }
+ #ifndef ENABLE_TX_NO_CLOSE
+                 if (ring->cur_tx != dirty_tx && skb)
+                         rtl8125_doorbell(tp, ring_index);

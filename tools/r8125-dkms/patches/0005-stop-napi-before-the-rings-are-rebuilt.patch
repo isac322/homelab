@@ -1,0 +1,350 @@
+From c377d89b7adbf20b5267f6c970e952004841ce34 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Sun, 27 Dec 2026 17:00:15 +0900
+Subject: [PATCH] r8125: stop NAPI before the rings are rebuilt
+
+rtl8125_link_down_patch() resets the NIC, frees every RX buffer and
+allocates new ones while NAPI may still poll. Masking the interrupts does
+not exclude a poll, because a running poll unmasks its own vector. The
+poll can then copy from a freed page and hand its address to the NIC.
+Three more faults have the same root, rings that are rebuilt while in use
+or not fully:
+
+- A link that drops and returns before the link work runs goes straight
+  to link-up, which resets the NIC but keeps cur_rx, cur_tx and the close
+  pointer. The rings and the NIC then disagree.
+- rtl8125_reset_task() gives the RX descriptors back without their buffer
+  address, which the NIC may have overwritten.
+- If the RX buffers cannot be allocated, link-down ignores it, and an MTU
+  change returns with NAPI disabled, so the next close hangs.
+
+Add rtl8125_restart_rings(): disable NAPI, stop the TX queues (in this
+order, since a TX poll can restart a queue), reset the NIC and rebuild all
+rings around the RX buffers they have. It allocates nothing, so it cannot
+fail. Link-down, the reset task and the MTU change use it.
+
+A link interrupt with the carrier on now always means link-down first. The
+MAC can lock up when the link goes down until it is reset, see mainline
+commit 621735f59064 ("r8169: fix rare issue with broken rx after link-down
+on RTL8125"). A NIC reset acks pending link changes, so look at the link
+once more after each transition. That look alone resets nothing.
+
+The extra look adds link work, so cancel it after unregister_netdev() and
+drop it on resume. Let rtl8125_netpoll() skip the link vector, which would
+look like a link change, and the vectors without a ring, which read behind
+the ring array.
+---
+ src/r8125.h   |   1 +
+ src/r8125_n.c | 153 +++++++++++++++++++++++++++++---------------------
+ 2 files changed, 91 insertions(+), 63 deletions(-)
+
+diff --git a/src/r8125.h b/src/r8125.h
+index ea2463e..7435266 100755
+--- a/src/r8125.h
++++ b/src/r8125.h
+@@ -1419,6 +1419,7 @@ enum r8125_flag {
+         R8125_FLAG_TASK_RESET_PENDING = 29,
+         R8125_FLAG_TASK_ESD_CHECK_PENDING = 30,
+         R8125_FLAG_TASK_LINKCHG_CHECK_PENDING = 31,
++        R8125_FLAG_LINKCHG_IRQ = 32,
+         R8125_FLAG_MAX
+ };
+ 
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 9f4fe4b..117a924 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -362,6 +362,8 @@ static int rtl8125_set_mac_address(struct net_device *dev, void *p);
+ static void rtl8125_rar_set(struct rtl8125_private *tp, const u8 *);
+ static void rtl8125_desc_addr_fill(const struct rtl8125_private * const);
+ static void rtl8125_tx_desc_init(struct rtl8125_private * const);
++static void rtl8125_restart_rings(struct rtl8125_private *const, struct net_device *const);
++static inline void rtl8125_schedule_linkchg_work(struct rtl8125_private *const);
+ static void rtl8125_rx_desc_init(struct rtl8125_private * const);
+ 
+ static inline void rtl8125_mdio_set_page(struct rtl8125_private * const, const u16);
+@@ -2105,6 +2107,8 @@ rtl8125_link_up_patch(struct rtl8125_private *const tp, struct net_device *const
+         else if (supports_10bps)
+                 rtl8125_enable_eee_plus(tp);
+ 
++        /* The interrupts are masked here, and the reset has covered earlier link changes. */
++        clear_bit(R8125_FLAG_LINKCHG_IRQ, tp->task_flags);
+         rtl8125_hw_start(tp);
+         netif_carrier_on(dev);
+         netif_tx_wake_all_queues(dev);
+@@ -2117,6 +2121,7 @@ rtl8125_link_up_patch(struct rtl8125_private *const tp, struct net_device *const
+         spin_unlock_irqrestore(&tp->phy_lock, flags);
+ }
+ 
++/* Stop the NIC and empty the rings. Call with RTNL held and NAPI enabled. */
+ static void
+ rtl8125_link_down_patch(struct rtl8125_private *const tp, struct net_device *const dev)
+ {
+@@ -2130,42 +2135,44 @@ rtl8125_link_down_patch(struct rtl8125_private *const tp, struct net_device *con
+         else
+                 rtl8125_disable_eee_plus(tp);
+ 
++        if (netif_carrier_ok(dev) && netif_msg_ifdown(tp))
++                printk(KERN_INFO PFX "%s: link down\n", dev->name);
+         netif_carrier_off(dev);
+-        netif_tx_disable(dev);
+-        rtl8125_hw_reset(tp);
+-        rtl8125_tx_clear_rings(tp);
+-        rtl8125_rx_clear_rings(tp);
+-        rtl8125_init_rings(tp);
++        rtl8125_restart_rings(tp, dev);
+         rtl8125_enable_hw_linkchg_interrupt(tp);
+ 
+         //rtl8125_set_speed(dev, tp->autoneg, tp->speed, tp->duplex, tp->advertising);
+ 
+ }
+ 
+-static inline void
+-_rtl8125_check_link_status(struct rtl8125_private *const tp, struct net_device *const dev)
+-{
+-        if (rtl8125_xmii_link_ok(tp)) {
+-                rtl8125_link_up_patch(tp, dev);
+-                if (netif_msg_ifup(tp))
+-                        printk(KERN_INFO PFX "%s: link up\n", dev->name);
+-        } else {
+-                if (netif_msg_ifdown(tp))
+-                        printk(KERN_INFO PFX "%s: link down\n", dev->name);
+-                rtl8125_link_down_patch(tp, dev);
+-        }
+-}
+-
+ static void
+ rtl8125_check_link_status(struct net_device *const dev)
+ {
+         struct rtl8125_private * const tp = netdev_priv(dev);
+-        unsigned int link_status_on = rtl8125_xmii_link_ok(tp);
++        unsigned int link_status_on;
++
+         rtl8125_clear_flag(tp, ResumeNoSpeedChange);
+-        if (netif_carrier_ok(dev) == link_status_on)
++
++        /* Arm first: a change after the read then raises an interrupt. With one vector and
++         * the carrier on, the poll does it, and changing the shared mask here would race it.
++         */
++        if (tp->LinkChgShift != 5 || !netif_carrier_ok(dev))
+                 rtl8125_enable_hw_linkchg_interrupt(tp);
+-        else
+-                _rtl8125_check_link_status(tp, dev);
++        link_status_on = rtl8125_xmii_link_ok(tp);
++
++        /* Nothing changed. Running link-up again would reset a working NIC. */
++        if (netif_carrier_ok(dev) == link_status_on)
++                return;
++
++        if (link_status_on) {
++                rtl8125_link_up_patch(tp, dev);
++                if (netif_msg_ifup(tp))
++                        printk(KERN_INFO PFX "%s: link up\n", dev->name);
++        } else
++                rtl8125_link_down_patch(tp, dev);
++
++        /* The NIC reset also acked any link change that came meanwhile. */
++        rtl8125_schedule_linkchg_work(tp);
+ }
+ 
+ static inline bool
+@@ -9749,6 +9756,9 @@ rtl8125_netpoll(struct net_device *dev)
+         irq_handler_t handler = (tp->irq_nvecs > 1) ? rtl8125_interrupt_msix : rtl8125_interrupt;
+ 
+         for (u8 i = 0; i < tp->irq_nvecs; i++) {
++                /* Only vectors with a ring. The link vector would report a link change. */
++                if (tp->irq_nvecs > 1 && (i == tp->LinkChgShift || !(tp->intr_mask & BIT(i))))
++                        continue;
+                 int irq = tp->irq[i];
+                 disable_irq(irq); //->vector);
+                 handler(irq, &tp->napi[i]); //->vector, napi);
+@@ -11556,15 +11566,15 @@ rtl8125_remove(struct pci_dev *pdev)
+         assert(tp != NULL);
+ 
+         set_bit(R8125_FLAG_DOWN, tp->task_flags);
+-        rtl8125_cancel_all_schedule_work(tp);
+-
+-        rtl8125_del_napi(tp);
+ 
+ #ifdef ENABLE_R8125_SYSFS
+         rtl8125_sysfs_remove(dev);
+ #endif //ENABLE_R8125_SYSFS
+ 
+         unregister_netdev(dev);
++        /* Only now can neither an interrupt nor an MTU change queue more work. */
++        rtl8125_cancel_all_schedule_work(tp);
++        rtl8125_del_napi(tp);
+         rtl8125_disable_msi(pdev, tp);
+ #ifdef ENABLE_R8125_PROCFS
+         rtl8125_proc_remove(dev);
+@@ -12140,7 +12150,6 @@ static int
+ rtl8125_change_mtu(struct net_device *dev, int new_mtu)
+ {
+         struct rtl8125_private *tp = netdev_priv(dev);
+-        int ret = 0;
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4,10,0)
+         if (new_mtu < ETH_MIN_MTU)
+@@ -12155,26 +12164,15 @@ rtl8125_change_mtu(struct net_device *dev, int new_mtu)
+         if (!netif_running(dev))
+                 goto out;
+ 
+-        rtl8125_down(tp, dev);
+-
+-        ret = rtl8125_init_rings(tp);
+-        if (ret < 0)
+-                goto err_out;
+-
+-        rtl8125_enable_napi(tp);
+-
+-        if (rtl8125_xmii_link_ok(tp))
+-                rtl8125_link_up_patch(tp, dev);
+-        else
+-                rtl8125_link_down_patch(tp, dev);
++        rtl8125_link_down_patch(tp, dev);
++        rtl8125_check_link_status(dev);
+ 
+         //mod_timer(&tp->esd_timer, jiffies + RTL8125_ESD_TIMEOUT);
+         //mod_timer(&tp->link_timer, jiffies + RTL8125_LINK_TIMEOUT);
+ out:
+         netdev_update_features(dev);
+ 
+-err_out:
+-        return ret;
++        return 0;
+ }
+ 
+ static __always_inline void
+@@ -12603,7 +12601,13 @@ static void rtl8125_linkchg_task(struct work_struct *const work)
+             !test_and_clear_bit(R8125_FLAG_TASK_LINKCHG_CHECK_PENDING, tp->task_flags))
+                 goto out_unlock;
+ 
+-        _rtl8125_check_link_status(tp, dev);
++        /* An interrupt with the carrier on means that the link went down, even if it is up
++         * again. The MAC can lock up on that until it is reset (see r8169, 621735f59064).
++         */
++        if (test_and_clear_bit(R8125_FLAG_LINKCHG_IRQ, tp->task_flags) && netif_carrier_ok(dev))
++                rtl8125_link_down_patch(tp, dev);
++
++        rtl8125_check_link_status(dev);
+ 
+ out_unlock:
+         rtnl_unlock();
+@@ -12640,6 +12644,40 @@ static void rtl8125_wait_for_quiescence(struct rtl8125_private *const tp)
+         rtl8125_wait_for_irq_complete(tp);
+ }
+ 
++/* Reset the NIC and return all rings to their state after open. The RX buffers stay,
++ * so this cannot fail. On return NAPI is enabled again, but the interrupts are masked
++ * and the TX queues are stopped until link-up.
++ */
++static void
++rtl8125_restart_rings(struct rtl8125_private *const tp, struct net_device *const dev)
++{
++        /* Masking the interrupts is not enough: a running poll unmasks its own. */
++        rtl8125_wait_for_quiescence(tp);
++        /* After NAPI, because a TX poll can restart a queue. */
++        netif_tx_disable(dev);
++        rtl8125_hw_reset(tp);
++
++        rtl8125_tx_clear_rings(tp);
++        rtl8125_init_ring_indexes(tp);
++        rtl8125_tx_desc_init(tp);
++        rtl8125_rx_desc_init(tp);
++        for (int i = 0; i < tp->num_rx_rings; i++) {
++                struct rtl8125_rx_ring * const ring = &tp->rx_ring[i];
++
++                for (u16 entry = 0; entry < NUM_RX_DESC; entry++) {
++                        struct RxDesc *desc = rtl8125_get_rxdesc(tp, ring->RxDescArray, entry);
++
++                        /* The NIC may have overwritten the address of a received frame. */
++                        rtl8125_set_rx_desc_addr(tp, desc, GetRxBufferDmaPhyAddr(ring, entry));
++                        dma_wmb();
++                        rtl8125_mark_to_asic(tp, desc);
++                }
++                rtl8125_mark_as_last_desc(tp, rtl8125_get_rxdesc(tp, ring->RxDescArray, NUM_RX_DESC - 1));
++        }
++
++        rtl8125_enable_napi(tp);
++}
++
+ static void rtl8125_reset_task(struct work_struct *const work)
+ {
+         struct rtl8125_private *tp = container_of(work, struct rtl8125_private, reset_task.work);
+@@ -12653,34 +12691,17 @@ static void rtl8125_reset_task(struct work_struct *const work)
+ 
+         netdev_err(dev, "Device resetting!\n");
+ 
+-        netif_carrier_off(dev);
+-        netif_tx_disable(dev);
+-        rtl8125_wait_for_quiescence(tp);
+-        rtl8125_hw_reset(tp);
+-        rtl8125_tx_clear_rings(tp);
+-        rtl8125_init_ring_indexes(tp);
+-        rtl8125_tx_desc_init(tp);
+-        for (int i = 0; i < tp->num_rx_rings; i++) {
+-                struct rtl8125_rx_ring *ring = &tp->rx_ring[i];
+-                for (u16 entry = 0; entry < NUM_RX_DESC; entry++) {
+-                        struct RxDesc *desc = rtl8125_get_rxdesc(tp, ring->RxDescArray, entry);
+-                        rtl8125_mark_to_asic(tp, desc);
+-                }
+-        }
++        rtl8125_link_down_patch(tp, dev);
+ 
+ #ifdef ENABLE_PTP_SUPPORT
+         rtl8125_ptp_reset(tp, dev);
+ #endif
+ 
+-        rtl8125_enable_napi(tp);
+-
+         if (rtl8125_flag_is_set(tp, ResumeNoSpeedChange))
+                 rtl8125_check_link_status(dev);
+-        else {
+-                rtl8125_enable_hw_linkchg_interrupt(tp);
++        else
+                 rtl8125_set_speed(tp, rtl8125_flag_to_bool(tp, AutoNegMode),
+                         tp->speed, tp->duplex, tp->advertising);
+-        }
+ 
+ out_unlock:
+         rtnl_unlock();
+@@ -13531,8 +13552,10 @@ static irqreturn_t rtl8125_interrupt(const int irq, void *const dev_instance)
+         RTL_W32(tp, ISR0_8125, status & ~RxFIFOOver); // tp->isr_reg[0]
+         //if (rtl8125_linkchg_interrupt(tp, status))
+         /* test if this is a linkchg interrupt */
+-        if (status & BIT(tp->LinkChgShift))
++        if (status & BIT(tp->LinkChgShift)) {
++                set_bit(R8125_FLAG_LINKCHG_IRQ, tp->task_flags);
+                 rtl8125_schedule_linkchg_work(tp);
++        }
+ 
+         if (status & tp->intr_mask || tp->keep_intr_cnt-- > 0) {
+                 if (status & tp->intr_mask)
+@@ -13565,6 +13588,7 @@ static irqreturn_t rtl8125_interrupt_msix(const int irq, void * const dev_instan
+                 //printk(KERN_INFO "r8125: rtl8125_interrupt_msix link chg %d\n", message_id);
+                 rtl8125_disable_hw_interrupt_v2(tp, message_id);
+                 rtl8125_clear_hw_isr_v2(tp, message_id);
++                set_bit(R8125_FLAG_LINKCHG_IRQ, tp->task_flags);
+                 rtl8125_schedule_linkchg_work(tp);
+                 return IRQ_HANDLED;
+         }
+@@ -13583,8 +13607,9 @@ static void rtl8125_down(struct rtl8125_private * const tp, struct net_device *
+         //rtl8125_delete_esd_timer(dev, &tp->esd_timer);
+         //rtl8125_delete_link_timer(dev, &tp->link_timer);
+         netif_carrier_off(dev);
+-        netif_tx_disable(dev);
+         rtl8125_wait_for_quiescence(tp);
++        /* After NAPI, because a TX poll can restart a queue. */
++        netif_tx_disable(dev);
+         rtl8125_hw_reset(tp);
+         rtl8125_tx_clear_rings(tp);
+         rtl8125_rx_clear_rings(tp);
+@@ -13740,6 +13765,8 @@ rtl8125_resume(struct device *device)
+         pci_set_master(pdev);
+         rtl8125_exit_oob(tp);
+         rtl8125_up(dev);
++        /* A link check from before the suspend must not run before the ring reset. */
++        clear_bit(R8125_FLAG_TASK_LINKCHG_CHECK_PENDING, tp->task_flags);
+         clear_bit(R8125_FLAG_DOWN, tp->task_flags);
+         rtl8125_schedule_reset_work(tp);
+ #ifdef ENABLE_ESD
