@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Test the driver's RX path with injected late and lost frame tails (#385).
+# Test the driver's RX path with injected late and lost frame tails (#385), and that
+# every receive mode accepts multicast.
 # Run as root in a throwaway arm64 VM (at least 4 CPUs, kernel headers for the running
 # kernel, ethtool). It loads a test module. NEVER run it on rock5bp.
 #
@@ -47,6 +48,7 @@ t() {
     [ "${v[missing_$c]}" = "$n" ] || problems+=" missing_$c=${v[missing_$c]}(want $n)"
   done
   ! grep -qE 'BUG|Oops|WARNING' <<<"$out" || problems+=" kernel-log"
+  [ "$(grep -c 'rx mode .*: multicast on' <<<"$out")" = 3 ] || problems+=" multicast-off:$(sed -n 's/.*rx mode \(.*\): multicast off/\1/p' <<<"$out" | xargs)"
   if [ -z "$problems" ]; then echo "ok   $label: corrupt=${v[CORRUPT]} rx_fcs_bad=$bad"; else echo "FAIL $label:$problems"; fail=1; fi
 }
 late="late_ppm=20000 gap_ns=4000 frames=200000"
