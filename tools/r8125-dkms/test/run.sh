@@ -1,29 +1,45 @@
 #!/usr/bin/env bash
-# Test the driver's RX path with injected late and lost frame tails (#385), and that
-# every receive mode accepts multicast.
+# Test the driver against a fake NIC. harness.c: the RX path with injected late and lost
+# frame tails (#385), and that every receive mode accepts multicast. rings.c: link changes,
+# resets, the TX queues and polling.
 # Run as root in a throwaway arm64 VM (at least 4 CPUs, kernel headers for the running
-# kernel, ethtool). It loads a test module. NEVER run it on rock5bp.
+# kernel, ethtool; for rings.c CONFIG_NET_POLL_CONTROLLER and CONFIG_BQL, as Debian has).
+# It loads a test module. NEVER run it on rock5bp.
 #
-# Usage: run.sh <patched r8125 source tree, as left by build.sh in $BUILD_DIR/src/r8125>
+# Usage: run.sh <patched r8125 source tree, as left by build.sh in $BUILD_DIR/src/r8125> [case ...]
+# Without a case it runs them all. The names are the labels below.
 set -euo pipefail
 virt=$(systemd-detect-virt --vm) && [ -n "$virt" ] && [ "$virt" != none ] || { echo "run.sh: only in a VM" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-cp -R "$1/." "$work"
-mv "$work/src/r8125_n.c" "$work/src/r8125_real.c"
-cp "$here/harness.c" "$work/src/r8125_n.c"
-k=$(uname -r)
-make -C "$work" KVER="$k" BSRC="/lib/modules/$k" KCFLAGS=-Wno-error modules > "$work/build.log" 2>&1 || { tail -30 "$work/build.log"; exit 1; }
+tree=$1; shift
+only=" $* " ran=0 fail=0
 modprobe -a ptp mdio 2>/dev/null || true
 
-fail=0
+# selected <case>
+selected() { [ "$only" = "  " ] || [[ $only == *" $1 "* ]]; }
+# build <harness>: the driver with that harness, once
+build() {
+  local d=$work/$1 k
+  ran=$((ran + 1)) ko=$d/src/r8125.ko
+  [ ! -d "$d" ] || return 0
+  mkdir "$d"
+  cp -R "$tree/." "$d"
+  mv "$d/src/r8125_n.c" "$d/src/r8125_real.c"
+  cp "$here/$1.c" "$d/src/r8125_n.c"
+  k=$(uname -r)
+  make -C "$d" KVER="$k" BSRC="/lib/modules/$k" KCFLAGS=-Wno-error modules > "$d/build.log" 2>&1 || { tail -30 "$d/build.log"; exit 1; }
+}
+
 # t <label> <expected corrupt: 0, some or late> <counter that must be above 0, or -> <class that must be dropped, or -> <module parameters>
 # late: 0, but when the VM pauses the fake NIC, a tail can come after the last retry. The driver must count it.
 t() {
   local label=$1 want=$2 counter=$3 drop=$4 out line stats n=1 bad c key problems=""; shift 4
   local -A v
+  selected "$label" || return 0
+  build harness
   dmesg -C
-  insmod "$work/src/r8125.ko" label="$label" "$@"
+  insmod "$ko" label="$label" "$@"
   out=$(dmesg); stats=$(ethtool -S fake0)
   rmmod r8125
   line=$(grep "harness\[$label\]: frames=" <<<"$out")
@@ -67,9 +83,30 @@ lost="lost_ppm=20000 gap_ns=4000 frames=100000"
   t runt 0 - runt rx_fcs_check=2 runt_ppm=50000 frames=100000
   t rxall 0 rx_fcs_unchecked - rx_fcs_check=2 rxall=1 frames=100000
 }
-if insmod "$work/src/r8125.ko" rx_fcs_check=3 frames=10 2>/dev/null; then
-  rmmod r8125; echo "FAIL rx_fcs_check=3 accepted"; fail=1
-else
-  echo "ok   rx_fcs_check=3 rejected"
+if selected fcs-check-3; then
+  build harness
+  insmod "$ko" rx_fcs_check=2 frames=10; rmmod r8125; dmesg -C
+  if insmod "$ko" rx_fcs_check=3 frames=10 2>/dev/null; then
+    rmmod r8125; echo "FAIL fcs-check-3: rx_fcs_check=3 accepted"; fail=1
+  elif ! grep -q "invalid for parameter .rx_fcs_check" <<<"$(dmesg)"; then
+    echo "FAIL fcs-check-3: $(dmesg | tail -1)"; fail=1
+  else
+    echo "ok   fcs-check-3: rx_fcs_check=3 rejected"
+  fi
 fi
+
+# What each case checks is written above its function in rings.c.
+for c in L1 L2 L3 L4a L4b L4c L5 L6 L6b L7 L8 L9 L10 L11 L12 L13 L14 T1 T2 T3 T4 T5 T6 P1 P2 P3; do
+  selected "$c" || continue
+  build rings
+  dmesg -C
+  insmod "$ko" test="$c"
+  out=$(dmesg)
+  line=$(sed -n "s/.*rings\[$c\]: //p" <<<"$out")
+  # "BUG! Tx Ring" is a message of the driver that T2 provokes.
+  ! grep -qE 'BUG[ :]|Oops|WARNING:|corruption' <<<"$out" || line="FAIL kernel-log ${line#FAIL }"
+  if [[ $line == ok* ]]; then echo "ok   $c${line#ok}"; else echo "FAIL $c: ${line#FAIL }"; fail=1; fi
+  rmmod r8125 || { echo "run.sh: reboot the VM" >&2; exit 1; }
+done
+[ $# = 0 ] || [ $ran = $# ] || { echo "run.sh: not all of these are cases: $*" >&2; exit 1; }
 exit $fail

@@ -152,6 +152,8 @@ static int nic(void *arg)
                 else if (r < late_ppm + lost_ppm + vlan_ppm) { kind = KVLAN; opts2 = RxVlanTag | 0x0a00; put_unaligned_le32(~crc, tmpl + len); }
                 else if (r < late_ppm + lost_ppm + vlan_ppm + runt_ppm) { kind = KRUNT; tot = r % 18; }
                 if (kind == KLATE || kind == KLOST) { tail = tot % gran; if (!tail) tail = gran; }
+                /* The old bytes in the buffer can be the right ones: then nothing is lost. */
+                if (kind == KLOST && !memcmp(b + tot - tail, tmpl + tot - tail, tail)) kind = NORMAL;
                 seen[seq] = kind;
                 memcpy(b, tmpl, tot - tail);
                 d->RxDescNormalDDWord4.opts2 = cpu_to_le32(opts2);
