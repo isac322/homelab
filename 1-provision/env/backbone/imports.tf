@@ -261,3 +261,39 @@ import {
   to = github_actions_repository_permissions.sorime
   id = "sorime"
 }
+
+# subsync-studio was created outside Terraform; adopt the existing repository and AUR environment.
+import {
+  to = github_repository.subsync_studio
+  id = "subsync-studio"
+}
+
+import {
+  to = github_repository_vulnerability_alerts.subsync_studio
+  id = "subsync-studio"
+}
+
+import {
+  to = github_repository_dependabot_security_updates.subsync_studio
+  id = "subsync-studio"
+}
+
+import {
+  to = github_actions_repository_permissions.subsync_studio
+  id = "subsync-studio"
+}
+
+import {
+  to = github_repository_environment.subsync_studio_aur
+  id = "subsync-studio:aur"
+}
+
+import {
+  to = github_repository_environment_deployment_policy.subsync_studio_aur_main
+  id = "subsync-studio:aur:72735435"
+}
+
+import {
+  to = github_repository_environment_deployment_policy.subsync_studio_aur_tags
+  id = "subsync-studio:aur:72735438"
+}
