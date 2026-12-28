@@ -1,6 +1,6 @@
-From 766d8963162d9dcda46082d414a463c1783d86b2 Mon Sep 17 00:00:00 2001
+From ad83128efcd991f6d411d4e671644007f33c3c37 Mon Sep 17 00:00:00 2001
 From: Byeonghoon Yoo <bhyoo@bhyoo.com>
-Date: Mon, 28 Dec 2026 22:20:46 +0900
+Date: Tue, 29 Dec 2026 02:08:39 +0900
 Subject: [PATCH] r8125: arm the magic packet on every chip
 
 WAKEUP_MAGIC_PACKET_V3 is a flag, 1 << 5, and further down in r8125.h a
@@ -9,16 +9,18 @@ EnableRss and EnablePtp, and testing it asks whether RSS or PTP is on. On
 an RTL8125D, and on an RTL8125BP without RSS, that is not the case:
 "ethtool -s ... wol g" is accepted and shown, but the NIC is never armed.
 
-Remove the flag and always write the register, as r8169 does. Set
+Remove the flag and always write the register, as r8169 does. (Realtek's
+driver leaves out the RTL8125BP. This one wrote it there with RSS on.) Set
 EnablePtp for the RTL8125A openly, which had it through this accident, so
 that nothing changes for the RTL8125A and B.
 
-An interface that is closed when the system goes to sleep was never armed
-either, if it had not been open since the probe. Arm it in suspend.
+A closed interface sets the bit only in close. If it was never open since
+the probe, or "wol" changed since, the bit is wrong when the system goes to
+sleep. Set it in suspend.
 ---
  src/r8125.h   |  8 --------
- src/r8125_n.c | 16 ++++++----------
- 2 files changed, 6 insertions(+), 18 deletions(-)
+ src/r8125_n.c | 15 +++++----------
+ 2 files changed, 5 insertions(+), 18 deletions(-)
 
 diff --git a/src/r8125.h b/src/r8125.h
 index a2e55ce..a7b5e40 100755
@@ -61,10 +63,10 @@ index a2e55ce..a7b5e40 100755
  #define is_8125AB(tp) (tp->mcfg <= CFG_METHOD_5)
  #define is_8125BPD(tp) (tp->mcfg >= CFG_METHOD_8)
 diff --git a/src/r8125_n.c b/src/r8125_n.c
-index dd8dc35..bd92440 100755
+index af7f80e..d3d7325 100755
 --- a/src/r8125_n.c
 +++ b/src/r8125_n.c
-@@ -2430,9 +2430,6 @@ rtl8125_hw_d3_para(struct rtl8125_private *tp)
+@@ -2431,9 +2431,6 @@ rtl8125_hw_d3_para(struct rtl8125_private *tp)
  static void
  rtl8125_set_magic_packet(const struct rtl8125_private *tp, const bool enable)
  {
@@ -74,7 +76,7 @@ index dd8dc35..bd92440 100755
          if (enable)
                  rtl8125_set_mac_ocp_bit(tp, 0xC0B6, BIT_0);
          else
-@@ -2468,8 +2465,7 @@ rtl8125_get_hw_wol(struct rtl8125_private *tp)
+@@ -2469,8 +2466,7 @@ rtl8125_get_hw_wol(struct rtl8125_private *tp)
          if (options & LinkUp)
                  wol_opts |= WAKE_PHY;
  
@@ -84,7 +86,7 @@ index dd8dc35..bd92440 100755
                  wol_opts |= WAKE_MAGIC;
  
          options = RTL_R8(tp, Config5);
-@@ -9836,15 +9832,12 @@ rtl8125_init_software_variable(struct net_device *dev)
+@@ -9837,15 +9833,12 @@ rtl8125_init_software_variable(struct net_device *dev)
          if (timer_count)
                  rtl8125_set_flag(tp, UseIntrTimer);
  
@@ -102,13 +104,12 @@ index dd8dc35..bd92440 100755
                  rtl8125_set_flag(tp, EnablePtp);
  
          if (enable_ptp_master_mode)
-@@ -13820,6 +13813,9 @@ rtl8125_suspend(struct device *device)
+@@ -13831,6 +13824,8 @@ rtl8125_suspend(struct device *device)
          /* Wait for rtl8125_get_stats64(). */
          synchronize_net();
          if (!netif_running(dev)) {
-+                /* The probe cleared it, and only close arms it. */
-+                if (tp->wol_opts & WAKE_MAGIC)
-+                        rtl8125_set_magic_packet(tp, true);
++                /* Only close sets it, and the probe clears it. */
++                rtl8125_set_magic_packet(tp, tp->wol_opts & WAKE_MAGIC);
                  rtnl_unlock();
                  goto out;
          }

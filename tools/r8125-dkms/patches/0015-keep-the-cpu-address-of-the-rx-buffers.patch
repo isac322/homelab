@@ -1,6 +1,6 @@
-From 5d825b599c4d6ac173ad15db1a5423fe81e87e50 Mon Sep 17 00:00:00 2001
+From 311ce0396f5e00444b4c93798473f9079821929f Mon Sep 17 00:00:00 2001
 From: Byeonghoon Yoo <bhyoo@bhyoo.com>
-Date: Mon, 28 Dec 2026 22:20:44 +0900
+Date: Tue, 29 Dec 2026 02:08:33 +0900
 Subject: [PATCH] r8125: keep the CPU address of the RX buffers
 
 The driver stores only the DMA address of an RX buffer and turns it into a
@@ -71,7 +71,7 @@ index 80eae6b..a2e55ce 100755
  /*
  #ifdef ENABLE_PAGE_REUSE
 diff --git a/src/r8125_n.c b/src/r8125_n.c
-index a62a5b6..a307c69 100755
+index 9c26ec7..649a677 100755
 --- a/src/r8125_n.c
 +++ b/src/r8125_n.c
 @@ -11704,6 +11704,7 @@ rtl8125_alloc_rx_buffer(struct rtl8125_private * const tp, struct rtl8125_rx_rin
@@ -144,7 +144,7 @@ index a62a5b6..a307c69 100755
  #endif
                  if (rtl8125_rx_fill(tp, i))
                          return -ENOMEM;
-@@ -13275,21 +13279,21 @@ rtl8125_rx_desc_type(u32 status)
+@@ -13278,21 +13282,21 @@ rtl8125_rx_desc_type(u32 status)
   */
  static bool
  rtl8125_rx_copy(struct rtl8125_private *tp, u8 ring_index, struct sk_buff *skb,
@@ -170,7 +170,7 @@ index a62a5b6..a307c69 100755
                  atomic64_inc(&tp->rx_fcs_unchecked);
                  return true;
          }
-@@ -13326,7 +13330,8 @@ rtl8125_rx_copy(struct rtl8125_private *tp, u8 ring_index, struct sk_buff *skb,
+@@ -13329,7 +13333,8 @@ rtl8125_rx_copy(struct rtl8125_private *tp, u8 ring_index, struct sk_buff *skb,
                          atomic64_inc(&tp->rx_tail_late_fcs);
                  if (net_ratelimit())
                          netdev_info(tp->dev, "late RX tail: queue %u len %u bytes %u-%u reads %u opts2 %08x\n",
@@ -180,7 +180,7 @@ index a62a5b6..a307c69 100755
          }
          return true;
  }
-@@ -13375,7 +13380,8 @@ rtl8125_rx_interrupt(struct rtl8125_private * const tp, const u8 ring_index, int
+@@ -13378,7 +13383,8 @@ rtl8125_rx_interrupt(struct rtl8125_private * const tp, const u8 ring_index, int
          struct rtl8125_rx_ring * const ring = &tp->rx_ring[ring_index];
          struct net_device * const dev = tp->dev;
          struct device * const device = tp->device;
@@ -190,7 +190,7 @@ index a62a5b6..a307c69 100755
          u32 rx_bytes = 0, rx_packets = 0, pkt_size;
          u32 fcs_retries = RTL8125_FCS_POLL_BUDGET;
          u16 entry = ring->cur_rx % NUM_RX_DESC;
-@@ -13411,6 +13417,7 @@ desc_released:
+@@ -13414,6 +13420,7 @@ desc_released:
  #else
                  rx_buf_phy_addr = le64_to_cpu(desc->addr);
  #endif
@@ -198,7 +198,7 @@ index a62a5b6..a307c69 100755
  
                  if (unlikely(rtl8125_check_rx_desc_error(dev, tp, status) < 0)) {
                          if (netif_msg_rx_err(tp))
-@@ -13528,9 +13535,8 @@ ptp_done:
+@@ -13531,9 +13538,8 @@ ptp_done:
                  }
  #endif //ENABLE_PTP_SUPPORT
  
@@ -210,7 +210,7 @@ index a62a5b6..a307c69 100755
                          dev_kfree_skb_any(skb);
                          goto drop_packet;
                  }
-@@ -13688,13 +13694,15 @@ static void rtl8125_down(struct rtl8125_private * const tp, struct net_device *
+@@ -13691,13 +13697,15 @@ static void rtl8125_down(struct rtl8125_private * const tp, struct net_device *
          /* After NAPI, because a TX poll can restart a queue. */
          netif_tx_disable(dev);
          rtl8125_hw_reset(tp);
@@ -227,7 +227,7 @@ index a62a5b6..a307c69 100755
          /*
          int i;
          for (i = 0; i < tp->num_tx_rings; i++)
-@@ -13716,7 +13724,6 @@ static int rtl8125_close(struct net_device * const dev)
+@@ -13719,7 +13727,6 @@ static int rtl8125_close(struct net_device * const dev)
          if (!rtl8125_resource_freed(tp)) {
                  set_bit(R8125_FLAG_DOWN, tp->task_flags);
                  rtl8125_down(tp, dev);

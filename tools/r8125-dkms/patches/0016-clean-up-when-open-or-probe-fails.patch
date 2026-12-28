@@ -1,6 +1,6 @@
-From c46868b786aee42357460db42ea2f2a4dfacb55f Mon Sep 17 00:00:00 2001
+From 4d6d64365577f63170b8516cf7c59b40be3a78a9 Mon Sep 17 00:00:00 2001
 From: Byeonghoon Yoo <bhyoo@bhyoo.com>
-Date: Mon, 28 Dec 2026 22:20:44 +0900
+Date: Tue, 29 Dec 2026 02:08:37 +0900
 Subject: [PATCH] r8125: clean up when open or probe fails
 
 - rtl8125_alloc_irq() keeps the error code in a u8, so a refused interrupt
@@ -20,7 +20,7 @@ Subject: [PATCH] r8125: clean up when open or probe fails
  1 file changed, 17 insertions(+), 6 deletions(-)
 
 diff --git a/src/r8125_n.c b/src/r8125_n.c
-index a307c69..1cb308d 100755
+index 649a677..7c5a13c 100755
 --- a/src/r8125_n.c
 +++ b/src/r8125_n.c
 @@ -10959,6 +10959,8 @@ rtl8125_init_board(struct pci_dev *pdev, struct net_device **dev_out, void __iom

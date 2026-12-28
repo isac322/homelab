@@ -1,6 +1,6 @@
-From 838de903393dce36cf7839edd34c172d7982edd7 Mon Sep 17 00:00:00 2001
+From d1668f7a15aef52c84321fe439a0316800a851c1 Mon Sep 17 00:00:00 2001
 From: Byeonghoon Yoo <bhyoo@bhyoo.com>
-Date: Mon, 28 Dec 2026 22:20:40 +0900
+Date: Tue, 29 Dec 2026 02:08:29 +0900
 Subject: [PATCH] r8125: do not lose hardware TX timestamps for good
 
 One bit guards the only pending TX timestamp. rtl8125_start_xmit() takes

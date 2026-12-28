@@ -1,6 +1,6 @@
-From 265fcf0c214c8e5b492c878f01191a135a817d7b Mon Sep 17 00:00:00 2001
+From a746f81a13e325ee827062d33b39e21b752a3868 Mon Sep 17 00:00:00 2001
 From: Byeonghoon Yoo <bhyoo@bhyoo.com>
-Date: Mon, 28 Dec 2026 22:20:43 +0900
+Date: Tue, 29 Dec 2026 02:08:32 +0900
 Subject: [PATCH] r8125: pad every short frame that the NIC can choke on
 
 The transmitter of the RTL8125 can hang on a frame that ends inside the
@@ -13,7 +13,8 @@ part:
 - It pads only UDP. Pad all frames without checksum offload to 60 bytes.
 - A UDP frame with checksum offload is not padded at all. For the PTP
   ports 319 and 320, compute the checksum in software and pad to 47 bytes
-  from the UDP header on, as Realtek's driver does.
+  from the UDP header on. Like Realtek's driver, do this only on the
+  RTL8125A and B. Without offload the rule stays on every chip, as before.
 - The length of the UDP part covers only the linear part of the skb. A
   frame with page fragments gets too much padding, or too little if its
   UDP header is in a fragment, as for a packet socket with a TX ring.
@@ -22,11 +23,11 @@ Offloaded frames under 60 bytes to other ports stay as they are: their
 headers are complete and no failure is known. TCP and TSO frames run the
 same code as before.
 ---
- src/r8125_n.c | 73 +++++++++++++++++++++++++++++++++++----------------
- 1 file changed, 50 insertions(+), 23 deletions(-)
+ src/r8125_n.c | 76 +++++++++++++++++++++++++++++++++++----------------
+ 1 file changed, 53 insertions(+), 23 deletions(-)
 
 diff --git a/src/r8125_n.c b/src/r8125_n.c
-index 4879dbb..a62a5b6 100755
+index 4879dbb..9c26ec7 100755
 --- a/src/r8125_n.c
 +++ b/src/r8125_n.c
 @@ -12798,7 +12798,7 @@ static __always_inline bool rtl8125_require_pad_ptp_pkt(struct rtl8125_private *
@@ -94,7 +95,7 @@ index 4879dbb..a62a5b6 100755
  
  static __always_inline bool
  rtl8125_tso_csum_v2(const struct rtl8125_private *tp, struct sk_buff * const skb,
-@@ -12884,18 +12896,33 @@ rtl8125_tso_csum_v2(const struct rtl8125_private *tp, struct sk_buff * const skb
+@@ -12884,18 +12896,36 @@ rtl8125_tso_csum_v2(const struct rtl8125_private *tp, struct sk_buff * const skb
  
                  if (likely(ip_protocol == IPPROTO_TCP))
                          opts[1] |= TxTCPCS_C;
@@ -104,8 +105,11 @@ index 4879dbb..a62a5b6 100755
 +                else if (ip_protocol == IPPROTO_UDP) {
 +                        const u32 offset = skb_transport_offset(skb);
 +
++                        /* Realtek's driver does this only on the RTL8125A and B. Without checksum
++                         * offload, below, this driver has always done it on every chip.
++                         */
 +                        if (unlikely(skb->len - offset < MIN_PATCH_LEN) &&
-+                            rtl8125_is_ptp_port(udp_hdr(skb)->dest)) {
++                            rtl8125_is_ptp_port(udp_hdr(skb)->dest) && is_8125AB(tp)) {
 +                                opts[1] &= ~(TxIPCS_C | TxIPV6F_C);
 +                                return rtl8125_pad_short_frame(skb, offset);
 +                        }

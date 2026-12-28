@@ -1,6 +1,6 @@
-From 3b0934c1a2b7c3f2f9deb828db8711a544003443 Mon Sep 17 00:00:00 2001
+From 905915457d114981f90f5b97e3590c76c63be7f3 Mon Sep 17 00:00:00 2001
 From: Byeonghoon Yoo <bhyoo@bhyoo.com>
-Date: Mon, 28 Dec 2026 22:20:46 +0900
+Date: Tue, 29 Dec 2026 02:08:38 +0900
 Subject: [PATCH] r8125: leave a sleeping NIC and foreign interrupts alone
 
 The handler for a single vector looks for foreign interrupts only if
@@ -17,19 +17,30 @@ detached:
   then wait for readers of the statistics.
 - With a shared interrupt detach only after the NIC is stopped. Before
   that its own interrupts would be refused while it still raises them.
+  For the same reason the handler no longer unmasks while the NIC is being
+  stopped. rtl8125_open() waits for such a handler before it arms the link
+  interrupt.
   With MSI detach early as before, which keeps netpoll away from the NAPI
   instances that are being stopped.
 - Turn PTP off after the NIC is stopped, as close does. Its messages can
   end in netpoll.
 ---
- src/r8125_n.c | 49 +++++++++++++++++++++++++++++++++++++------------
- 1 file changed, 37 insertions(+), 12 deletions(-)
+ src/r8125_n.c | 54 +++++++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 42 insertions(+), 12 deletions(-)
 
 diff --git a/src/r8125_n.c b/src/r8125_n.c
-index 1cb308d..dd8dc35 100755
+index 7c5a13c..af7f80e 100755
 --- a/src/r8125_n.c
 +++ b/src/r8125_n.c
-@@ -11201,7 +11201,11 @@ rtl8125_get_stats64(struct net_device *const dev, struct rtnl_link_stats64 * con
+@@ -363,6 +363,7 @@ static void rtl8125_rar_set(struct rtl8125_private *tp, const u8 *);
+ static void rtl8125_desc_addr_fill(const struct rtl8125_private * const);
+ static void rtl8125_tx_desc_init(struct rtl8125_private * const);
+ static void rtl8125_restart_rings(struct rtl8125_private *const, struct net_device *const);
++static void rtl8125_wait_for_irq_complete(struct rtl8125_private *const);
+ static void rtl8125_wait_for_quiescence(struct rtl8125_private *const);
+ static void rtl8125_enable_napi(struct rtl8125_private *const);
+ static inline void rtl8125_schedule_linkchg_work(struct rtl8125_private *const);
+@@ -11201,7 +11202,11 @@ rtl8125_get_stats64(struct net_device *const dev, struct rtnl_link_stats64 * con
           * Fetch additional counter values missing in stats collected by driver
           * from tally counters.
           */
@@ -42,7 +53,16 @@ index 1cb308d..dd8dc35 100755
  
          stats->tx_errors = le64_to_cpu(counters->tx_errors);
          stats->collisions = le32_to_cpu(counters->tx_multi_collision);
-@@ -13628,9 +13632,15 @@ rtl8125_get_linkchg_message_id(struct rtl8125_private *tp)
+@@ -11793,6 +11798,8 @@ static int rtl8125_open(struct net_device *dev)
+                 rtl8125_ptp_init(tp, dev);
+ #endif
+         clear_bit(R8125_FLAG_DOWN, tp->task_flags);
++        /* A handler that still saw the flag would mask the link interrupt after it is armed. */
++        rtl8125_wait_for_irq_complete(tp);
+         if (rtl8125_flag_is_set(tp, ResumeNoSpeedChange)) {
+                 /* Arms the link interrupt itself. After a link-up the polls own the mask. */
+                 rtl8125_check_link_status(dev);
+@@ -13631,13 +13638,24 @@ rtl8125_get_linkchg_message_id(struct rtl8125_private *tp)
  static irqreturn_t rtl8125_interrupt(const int irq, void *const dev_instance)
  {
          struct rtl8125_private * const tp = netdev_priv(((struct napi_struct *) dev_instance)->dev);
@@ -60,7 +80,16 @@ index 1cb308d..dd8dc35 100755
                  /* hotplug/major error/no more work/shared irq */
                  if (!status || status == 0xFFFFFFFF ||
                          !(status & (tp->intr_mask | tp->timer_intr_mask)))
-@@ -13764,6 +13774,9 @@ static void rtl8125_shutdown(struct pci_dev *pdev)
+                         return IRQ_NONE;
++                /* Being stopped: do not unmask again, or the line could be asserted after the detach. */
++                if (test_bit(R8125_FLAG_DOWN, tp->task_flags)) {
++                        rtl8125_irq_mask_and_ack(tp);
++                        return IRQ_HANDLED;
++                }
+         }
+ /*
+ #if defined(RTL_USE_NEW_INTR_API)
+@@ -13767,6 +13785,9 @@ static void rtl8125_shutdown(struct pci_dev *pdev)
                  tp->wol_enabled = WOL_DISABLED;
  
          rtl8125_close(dev);
@@ -70,7 +99,7 @@ index 1cb308d..dd8dc35 100755
          rtl8125_disable_msi(pdev, tp);
          rtnl_unlock();
  
-@@ -13788,19 +13801,31 @@ rtl8125_suspend(struct device *device)
+@@ -13791,19 +13812,28 @@ rtl8125_suspend(struct device *device)
          //rtl8125_delete_link_timer(dev, &tp->link_timer);
  
          rtnl_lock();
@@ -105,9 +134,6 @@ index 1cb308d..dd8dc35 100755
 -        rtl8125_ptp_suspend(tp);
 -#endif
 -        rtl8125_stop_nic(tp, dev);
-+        rtl8125_wait_for_irq_complete(tp);
-+        /* The last handler may have unmasked. */
-+        rtl8125_irq_mask_and_ack(tp);
          pci_clear_master(pdev);
          /* Only now, in case the reset timed out: this frees the TX buffers. It also enables NAPI, for close. */
          rtl8125_rebuild_rings(tp);

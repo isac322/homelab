@@ -28,7 +28,7 @@
 
 /* Points in the driver where a case can step in. */
 enum point { P_ALLOC, P_CLOSE_PTR, P_RESTART, P_STOP, P_STOPPED, P_CARRIER_OFF, P_MASKED, P_RESET, P_UNMASK, P_PHY_READ,
-	P_SLEEP, P_CLEAR_MASTER, P_IMR0_READ, P_IMR0_OFF, P_HANDLER, P_TCTR0, P_NAPI_OFF, P_DETACH, P_PTP_ISR, P_PTP_CTRL, P_DUMP, POINTS };
+	P_SLEEP, P_CLEAR_MASTER, P_IMR0_READ, P_IMR0_OFF, P_HANDLER, P_TCTR0, P_NAPI_OFF, P_DETACH, P_PTP_ISR, P_PTP_CTRL, P_DUMP, P_IRQ_OFF, P_SYNCED, POINTS };
 static void at(enum point p);
 static bool no_memory; /* the page allocator fails */
 static u32 fail_page, fail_rx_map; /* n: the n-th RX page or its mapping from now fails */
@@ -372,6 +372,7 @@ static void h_synchronize_irq(u32 v)
 	/* synchronize_irq(0) waits for nothing. I4 shows what that does to a single vector. */
 	if (v == ALL) { CHECK(one, "synchronize_irq() of a vector that is not set"); return; }
 	while (!CHECK(WAIT(!atomic_read_acquire(&irqs[v]), 1000), "vector %u: the handler does not end", v)) ;
+	at(P_SYNCED);
 }
 
 /* A single vector has its events in ISR0 and IMR0. */
@@ -628,6 +629,7 @@ static void h_write(u32 v, volatile void __iomem *addr, u32 size)
 	if (size < 4) v &= BIT(8 * size) - 1;
 	if (tracing) trace_write(off, size, v);
 	if (one && off == IMR0_8125 && !v && !in_interrupt()) at(P_IMR0_OFF);
+	if (one && off == IMR0_8125 && !v && in_hardirq()) at(P_IRQ_OFF);
 	if (off == TCTR0_8125) at(P_TCTR0);
 	if (off == PTP_ISR_8125) at(P_PTP_ISR);
 	if (off == PTP_CTRL_8125) at(P_PTP_CTRL);
@@ -1351,13 +1353,25 @@ static bool start(bool rx)
 	}
 	return !failed();
 }
+/* net_tx_action() has no barrier after it clears __QDISC_STATE_SCHED, so on arm64 the kernel can lose the run of a qdisc: the
+ * queue is on, the ring is empty and frames wait. Forgive that once per case. A driver that does not wake the qdisc does it every time.
+ */
+static bool qdisc_lost(u32 q)
+{
+	static bool once;
+	if (once || netif_xmit_stopped(txq_of(q)) || ftp->tx_ring[q].cur_tx != ftp->tx_ring[q].dirty_tx) return false;
+	once = true;
+	pr_info("rings: the kernel lost the run of qdisc %u\n", q);
+	local_bh_disable(); netif_schedule_queue(txq_of(q)); local_bh_enable();
+	return true;
+}
 /* The senders end first: the NIC still has to send their frames. */
 static void stop(void)
 {
 	u32 i;
 	for (i = 1; i <= TXQ; i++) if (threads[i]) {
 		kthread_stop(threads[i]); threads[i] = NULL;
-		CHECK(WAIT(!left(i - 1), 3000), "TX queue %u keeps %u skbs", i - 1, left(i - 1));
+		CHECK(WAIT(!left(i - 1), 3000) || (qdisc_lost(i - 1) && WAIT(!left(i - 1), 3000)), "TX queue %u keeps %u skbs", i - 1, left(i - 1));
 	}
 	if (threads[0]) kthread_stop(threads[0]);
 	threads[0] = NULL;
@@ -1550,7 +1564,7 @@ static void t6(void)
 	if (failed() || !start(false)) return;
 	for (q = 0; q < TXQ; q++) while (READ_ONCE(tx_sent[q]) < 1200000 && !failed()) {
 		n = atomic_read(&tx_freed[q]);
-		CHECK(WAIT(atomic_read(&tx_freed[q]) != n, 3000), "TX queue %u stalls: %u skbs left", q, left(q));
+		CHECK(WAIT(atomic_read(&tx_freed[q]) != n, 3000) || (qdisc_lost(q) && WAIT(atomic_read(&tx_freed[q]) != n, 3000)), "TX queue %u stalls: %u skbs left", q, left(q));
 	}
 	stop();
 	CHECK(!fdev->stats.tx_dropped, "tx_dropped=%lu", fdev->stats.tx_dropped);
@@ -2379,10 +2393,13 @@ static void s3(void)
 		{ "TCPv6 ACK", CSUM | V6, 0, 0, 74, 0x50d80000 }, { "PTP, 47", CSUM | UDP | PTP, 39, 0, 81, 0xa0880000 },
 		{ "PTPv6, 47", CSUM | UDP | PTP | V6, 39, 0, 101, 0x90d80000 }, { "PTP, nonlinear, 47", CSUM | UDP | PTP, 0, 39, 81, 0xa0880000 },
 		{ "UDP, no offload", UDP, 18, 0, 60, 0 }, { "PTP, no offload", UDP | PTP, 39, 0, 81, 0 }, { "TCP, no offload", 0, 6, 0, 60, 0 },
-		{ "TCP, no offload, nonlinear", 0, 0, 6, 60, 0 } };
+		{ "TCP, no offload, nonlinear", 0, 0, 6, 60, 0 },
+		/* Only the RTL8125A and B pad these. */
+		{ "PTP, 18", CSUM | UDP | PTP, 10, 0, 52, 0xa0880000 }, { "PTPv6, 18", CSUM | UDP | PTP | V6, 10, 0, 72, 0x90d80000 } };
 	u32 i;
+	if (one) { timer_on = true; link_up(); }
 	open_bql(0); log_maps = true;
-	for (i = 0; i < ARRAY_SIZE(t); i++)
+	for (i = 0; i < ARRAY_SIZE(t) - (bp ? 0 : 2); i++)
 		short_frame(t[i].name, ip_new(0, t[i].flags, t[i].data, !!t[i].frag, t[i].frag, 64), i & 1, t[i].want, t[i].offload);
 }
 
@@ -2434,7 +2451,7 @@ static void s5(void)
 	static const struct { const char *name; int what; } t[] = { { "checksum", SUM }, { "padding after the checksum", PAD_SUM }, { "padding of ICMP", PAD_ICMP } };
 	u32 i;
 	open_bql(0);
-	for (i = 0; i < ARRAY_SIZE(t); i++) {
+	for (i = bp ? 2 : 0; i < ARRAY_SIZE(t); i++) { /* the RTL8125BP has no software checksum */
 		lose_cleanly(t[i].name, t[i].what);
 		if (failed()) return;
 		lose_in_batch(t[i].name, t[i].what);
@@ -2629,6 +2646,7 @@ static void n1c(void)
 		t[i].stop();
 		CHECK(!step[t[i].at] && (n1_own || t[i].at != P_CARRIER_OFF), "setup: no interrupt meanwhile");
 		CHECK(!n1_none, "%s: %u of %u interrupts of the NIC itself refused", t[i].stop == suspend ? "suspend" : "shutdown", n1_none, n1_own);
+		CHECK(n1_own < 1000, "the handler claims an interrupt and leaves it asserted");
 		msleep(30);
 		CHECK(!touched && !*reg32(IMR0_8125), "asleep: registers touched %u, IMR0 %08x", touched, *reg32(IMR0_8125));
 		if (t[i].stop == suspend) CHECK(!resume(), "resume fails"); else { shutdown_over(); reopen(); }
@@ -2637,28 +2655,48 @@ static void n1c(void)
 }
 
 /* The NIC is stopped, and another device interrupts just before the detach. The handler finds a late timer event, which
- * makes it unmask the NIC after the detach. The NIC must sleep masked. */
+ * makes it unmask the NIC, and a link change comes. After the detach nobody would take that interrupt. */
 static bool n1_in;
+static void n1_link(void) { *reg32(ISR0_8125) |= LinkChg; }
 static void n1_hold(void) { smp_store_release(&n1_in, true); WAIT(!netif_device_present(fdev), 200); udelay(200); }
-static void n1_timer(void)
+static void n1_enter(u32 event)
 {
 	unsigned long fl;
-	spin_lock_irqsave(&nic.lock, fl); *reg32(ISR0_8125) |= PCSTimeout; spin_unlock_irqrestore(&nic.lock, fl);
-	ftp->keep_intr_cnt = 0;
-	step[P_HANDLER] = n1_hold;
+	spin_lock_irqsave(&nic.lock, fl); *reg32(ISR0_8125) |= event; spin_unlock_irqrestore(&nic.lock, fl);
 	irq_raise(1);
 	CHECK(WAIT(smp_load_acquire(&n1_in), 500), "setup: no handler");
 }
+static void n1_timer(void) { ftp->keep_intr_cnt = 0; step[P_HANDLER] = n1_hold; step[P_IRQ_OFF] = n1_link; n1_enter(PCSTimeout); }
 static void n1d(void)
 {
 	timer_on = true; link_up(); traffic("before");
 	step[P_PTP_CTRL] = n1_timer; /* between the stop and the detach */
 	suspend();
-	CHECK(!step[P_PTP_CTRL] && !step[P_HANDLER], "setup: no interrupt");
+	CHECK(!step[P_PTP_CTRL] && !step[P_HANDLER] && !step[P_IRQ_OFF], "setup: no interrupt");
 	CHECK(!*reg32(IMR0_8125), "asleep with IMR0 %08x", *reg32(IMR0_8125));
+	CHECK(!refused, "an interrupt after the detach is refused");
 	msleep(30);
 	CHECK(!touched, "register access while asleep");
 	CHECK(!resume(), "resume fails"); revive("resume");
+}
+/* The same while open still has the NIC marked as down, or just after open has waited for the handler: it must not leave the
+ * link interrupt masked that open arms next. */
+static void n1_armed(void) { smp_store_release(&n1_in, true); WAIT(*reg32(IMR0_8125) & LinkChg, 100); }
+static void n1_open(void) { step[P_IRQ_OFF] = n1_armed; n1_enter(LinkChg); }
+static void n1e(void)
+{
+	static const enum point p[] = { P_PTP_CTRL, P_SYNCED };
+	u32 i;
+	timer_on = true; link_up();
+	for (i = 0; i < ARRAY_SIZE(p); i++) {
+		shut();
+		n1_in = false; step[p[i]] = n1_open;
+		reopen();
+		CHECK(n1_in || i, "setup: no interrupt");
+		step[p[i]] = NULL; h_synchronize_irq(0);
+		CHECK(WAIT(*reg32(IMR0_8125) & LinkChg, 200), "open leaves the link interrupt masked: IMR0 %08x", *reg32(IMR0_8125));
+		revive("after");
+	}
 }
 
 /* netconsole with no_console_suspend sends, and polls the NIC, only while the device is present. So detach before NAPI
@@ -2825,20 +2863,20 @@ static void m2(void)
 	}
 }
 
-/* A NIC that is suspended without an open since the probe, which cleared the bit. Only the magic packet needs a write. */
+/* A closed NIC follows every change of wol from one suspend to the next. The other bits of the register stay. */
 static void m3(void)
 {
-	static const struct { u32 opts; u16 before, after; } t[] = { { WAKE_MAGIC, 0xa5a4, 0xa5a5 }, { WAKE_MAGIC | WAKE_PHY, 0, 1 }, { WAKE_PHY, 0xa5a4, 0xa5a4 }, { 0, 0xa5a4, 0xa5a4 } };
-	u16 *reg = &nic.mac[0xC0B6 / 2];
-	u32 i, writes;
+	static const u32 opts[] = { WAKE_MAGIC, WAKE_MAGIC | WAKE_PHY, WAKE_PHY, WAKE_MAGIC, 0 };
+	u16 *reg = &nic.mac[0xC0B6 / 2], want;
+	u32 i;
 	CHECK(ftp->wol_opts & WAKE_MAGIC, "the driver does not see that the firmware left the magic packet on");
 	shut();
-	for (i = 0; i < ARRAY_SIZE(t); i++) {
-		if (i) m2_set(t[i].opts); /* the first time it is what the probe found */
-		*reg = t[i].before; writes = reg_writes;
+	*reg = 0xa5a4; /* as after the probe */
+	for (i = 0; i < ARRAY_SIZE(opts); i++) {
+		if (i) m2_set(opts[i]); /* the first time it is what the probe found */
 		suspend();
-		CHECK(*reg == t[i].after, "suspended while closed with wol %x: 0xC0B6 is %04x, want %04x", ftp->wol_opts, *reg, t[i].after);
-		CHECK(t[i].opts & WAKE_MAGIC || reg_writes == writes, "wol %x: %u register writes", ftp->wol_opts, reg_writes - writes);
+		want = 0xa5a4 | !!(opts[i] & WAKE_MAGIC);
+		CHECK(*reg == want, "suspend %u while closed, wol %x: 0xC0B6 is %04x, want %04x", i, ftp->wol_opts, *reg, want);
 		CHECK(!resume(), "resume fails");
 	}
 	reopen(); CHECK(!MAGIC, "open leaves the magic packet on");
@@ -2862,11 +2900,11 @@ static const struct test_case { const char *name; void (*run)(void); u32 mcfg, n
 	{ "L13x", l13, CFG_METHOD_3, 1, INTX }, { "I1x", i1, CFG_METHOD_5, 1, INTX }, { "I2x", i2, CFG_METHOD_3, 1, INTX },
 	{ "I3x", i3, CFG_METHOD_8, 1, INTX }, { "I4x", i4, CFG_METHOD_3, 1, INTX }, { "I6x", i6, CFG_METHOD_5, 1, INTX },
 	{ "F1", f1 }, { "F2", f2 }, { "F3", f3 }, { "F4", f4 }, { "F5", f5 },
-	{ "S1", s1 }, { "S2", s2 }, { "S3", s3 }, { "S4a", s4a }, { "S4b", s4b }, { "S5", s5 }, { "S5b", s5, CFG_METHOD_8 },
+	{ "S1", s1 }, { "S2", s2 }, { "S3", s3 }, { "S3b", s3, CFG_METHOD_8 }, { "S3c", s3, CFG_METHOD_10, 1 }, { "S4a", s4a }, { "S4b", s4b }, { "S5", s5 }, { "S5b", s5, CFG_METHOD_8 },
 	{ "B1", b1 }, { "B1b", b1, 0, 0, OFFSET }, { "B1c", b1, 0, 0, BOUNCE }, { "B2", b2 }, { "B3", b3 },
 	{ "O1", o1 }, { "O1b", o1, CFG_METHOD_5, 1 }, { "O2a", o2a }, { "O2b", o2b }, { "O3", o3 },
 	{ "N1a", n1a, CFG_METHOD_5, 1, INTX }, { "N1b", n1b, CFG_METHOD_5, 1, INTX }, { "N1c", n1c, CFG_METHOD_5, 1, INTX },
-	{ "N1c1", n1c, CFG_METHOD_5, 1 }, { "N1d", n1d, CFG_METHOD_5, 1, INTX },
+	{ "N1c1", n1c, CFG_METHOD_5, 1 }, { "N1d", n1d, CFG_METHOD_5, 1, INTX }, { "N1e", n1e, CFG_METHOD_5, 1, INTX },
 	{ "N2", n2 }, { "N2b", n2, CFG_METHOD_5, 22 }, { "N2c", n2, CFG_METHOD_5, 1 },
 	{ "N3a", n3a }, { "N3ax", n3a, CFG_METHOD_5, 1, INTX }, { "N3b", n3b }, { "N3bx", n3b, CFG_METHOD_5, 1, INTX },
 	{ "N4", n4 }, { "N4b", n4, CFG_METHOD_5, 1 }, { "N4x", n4, CFG_METHOD_5, 1, INTX },
