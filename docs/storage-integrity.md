@@ -62,7 +62,7 @@
 - 막지 못하는 것: panic과 전원 차단(이때도 막으려면 `sync=always`가 필요하고 쓰기가 느려진다), iptables나 `zpool sync`의 실패, 60초 안에 끝나지 않은 sync, IPv6로 연결한 initiator(현재 nvmet port는 IPv4만 연다). 실패해도 재부팅은 진행된다.
 - nvmet namespace를 끄는 방법은 initiator에 I/O 오류를 내므로 쓰지 않는다.
 - 실기 확인 (2026-12-27 01:34:55 KST 재부팅): macmini가 시험용 zvol에 5 MB/s로 쓰는 동안 재부팅했다. 01:34:55.8에 쓴 block까지 빈틈없이 남았고, initiator가 응답을 받지 못하기 시작한 시각과 약 1초 안에서 일치한다. 완료 응답 기록은 재연결 실패로 잃어 유실 0을 직접 대조하지는 못했다. 이 재부팅을 걸친 canary의 불일치는 0건이다.
-- 두 번째 재부팅 (2026-12-28 12:11–12:16 KST): canary가 `ssd-ha` volume에 객체를 받아 쓰는 도중(12:09–12:16)에 재부팅했다. 12월 3일에 손상이 난 것과 같은 상황이고, 재연결 뒤 `O_DIRECT`로 읽은 hash가 원본과 같았다.
+- 두 번째 재부팅 (2026-12-28, target 중단 12:14–12:16 KST): 걸친 canary 객체의 hash는 원본과 같았다. 다만 이 객체의 쓰기는 target이 멈추기 약 2분 전에 끝났으므로(3 MB/s로 계산) 결함 B의 시험은 아니다.
 - 확인: `ls -l /usr/lib/systemd/system-shutdown/homelab-zfs-shutdown-sync`. Hook의 결과는 재부팅 직전에 kernel log로만 나가므로 console에서만 보인다.
 
 **2026-12-04 기록:** 12월 3일 storage target의 재부팅을 걸쳐 쓴 canary PVC에서 두 번 이전 데이터가 읽혔다. 10월의 NIC tail splice와 다른 모양이다. 두 건은 원격 initiator의 XFS → pillar-csi NVMe/TCP → `hot-data` zvol 경로에서 났다. Initiator는 재부팅하지 않았다.
