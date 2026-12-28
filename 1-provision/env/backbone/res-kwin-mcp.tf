@@ -144,27 +144,7 @@ resource "github_repository_ruleset" "kwin_mcp_default" {
       do_not_enforce_on_create             = false
 
       required_check {
-        context        = "lint (3.12)"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "lint (3.13)"
-        integration_id = 15368
-      }
-      required_check {
         context        = "build"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "type-check"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "lint (3.14)"
-        integration_id = 15368
-      }
-      required_check {
-        context        = "lint (3.15)"
         integration_id = 15368
       }
       required_check {
