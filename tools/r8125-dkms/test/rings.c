@@ -1,4 +1,4 @@
-// Runs the real link, reset, MTU, TX, polling and suspend code against a model of the RTL8125.
+// Runs the real open, link, reset, MTU, TX, timestamp, polling and suspend code against a model of the RTL8125.
 // Only for a throwaway arm64 VM with at least 4 CPUs: see run.sh. harness.c tests the
 // received bytes, this file tests the rings.
 //
@@ -13,6 +13,10 @@
 #include <linux/delay.h>
 #include <linux/crc32.h>
 #include <linux/dma-direct.h>
+#include <linux/swiotlb.h>
+#include <linux/xarray.h>
+#include <linux/uaccess.h>
+#include <linux/ptp_clock_kernel.h>
 #include <linux/platform_device.h>
 #include <linux/kthread.h>
 #include <linux/vmalloc.h>
@@ -24,12 +28,22 @@
 
 /* Points in the driver where a case can step in. */
 enum point { P_ALLOC, P_CLOSE_PTR, P_RESTART, P_STOP, P_STOPPED, P_CARRIER_OFF, P_MASKED, P_RESET, P_UNMASK, P_PHY_READ,
-	P_SLEEP, P_CLEAR_MASTER, P_IMR0_READ, P_IMR0_OFF, P_HANDLER, P_TCTR0, POINTS };
+	P_SLEEP, P_CLEAR_MASTER, P_IMR0_READ, P_IMR0_OFF, P_HANDLER, P_TCTR0, P_NAPI_OFF, P_DETACH, P_PTP_ISR, P_PTP_CTRL, P_DUMP, P_IRQ_OFF, P_SYNCED, POINTS };
 static void at(enum point p);
 static bool no_memory; /* the page allocator fails */
+static u32 fail_page, fail_rx_map; /* n: the n-th RX page or its mapping from now fails */
+static bool no_clock; /* ptp_clock_register() fails */
+static bool master; /* the NIC may do DMA */
+static struct { int enabled, regions, bars; } board; /* what a probe has to give back */
+static void __iomem *bar;
 static u32 h_read(const volatile void __iomem *addr, u32 size);
 static void h_write(u32 v, volatile void __iomem *addr, u32 size);
-static dma_addr_t h_mapped(struct page *page, ulong attrs, dma_addr_t addr);
+static dma_addr_t h_mapped(struct device *d, struct page *page, size_t len, ulong attrs, dma_addr_t addr);
+static void h_unmap_page(struct device *d, dma_addr_t addr, size_t len, enum dma_data_direction dir, ulong attrs);
+static void h_udelay(ulong us);
+static int h_csum_help(struct sk_buff *skb);
+static void h_schedule_work(struct work_struct *w);
+static void h_tstamp(struct sk_buff *skb, struct skb_shared_hwtstamps *hw);
 static dma_addr_t h_map(struct device *d, void *p, size_t len, enum dma_data_direction dir);
 static void h_unmap(struct device *d, dma_addr_t addr, size_t len, enum dma_data_direction dir);
 static int h_padto(struct sk_buff *skb, u32 len, bool free_on_error);
@@ -58,8 +72,21 @@ static void h_synchronize_irq(u32 v);
 #define writew(v, a) h_write(v, a, 2)
 #define writel(v, a) h_write(v, a, 4)
 #define napi_alloc_skb(n, l) ({ at(P_ALLOC); napi_alloc_skb(n, l); })
-#define dev_alloc_pages(o) (no_memory ? NULL : dev_alloc_pages(o))
-#define dma_map_page_attrs(d, p, o, l, dir, attrs) h_mapped(p, attrs, dma_map_page_attrs(d, p, o, l, dir, attrs))
+#define dev_alloc_pages(o) (no_memory || (fail_page && !--fail_page) ? NULL : dev_alloc_pages(o))
+#ifdef ENABLE_LARGE_PAGES
+#define alloc_pages_node(n, gfp, o) (no_memory || (fail_page && !--fail_page) ? NULL : alloc_pages_node(n, gfp, o))
+#endif
+#define dma_map_page_attrs(d, p, o, l, dir, attrs) h_mapped(d, p, l, attrs, dma_map_page_attrs(d, p, o, l, dir, attrs))
+#define dma_unmap_page_attrs(d, a, l, dir, attrs) h_unmap_page(d, a, l, dir, attrs)
+#undef udelay
+#define udelay(us) h_udelay(us)
+#define skb_checksum_help(s) h_csum_help(s)
+#define schedule_work(w) h_schedule_work(w)
+#define skb_tstamp_tx(s, hw) h_tstamp(s, hw)
+#define ptp_clock_register(info, d) (no_clock ? ERR_PTR(-ENOMEM) : ptp_clock_register(info, d))
+/* The case is no user process: its ioctl passes a kernel pointer. */
+#define copy_from_user(to, from, n) ({ memcpy(to, (const void __force *)(from), n); 0; })
+#define copy_to_user(to, from, n) ({ memcpy((void __force *)(to), from, n); 0; })
 #undef dma_map_single
 #undef dma_unmap_single
 #define dma_map_single(d, p, l, dir) h_map(d, p, l, dir)
@@ -73,6 +100,7 @@ static void h_synchronize_irq(u32 v);
 #define netif_tx_wake_queue(q) h_restart(q, true)
 #define netif_tx_stop_queue(q) h_stop(q)
 #define netif_carrier_off(d) do { netif_carrier_off(d); at(P_CARRIER_OFF); } while (0)
+#define netif_device_detach(d) do { netif_device_detach(d); at(P_DETACH); } while (0)
 #define netif_get_num_default_rss_queues() 4 /* as on rock5bp */
 #define pci_request_irq(pdev, v, fn, thread, arg, ...) h_request_irq(v, fn, arg)
 #define pci_free_irq(pdev, v, arg) h_request_irq(v, NULL, NULL)
@@ -80,18 +108,27 @@ static void h_synchronize_irq(u32 v);
 #define synchronize_irq(irq) h_synchronize_irq((irq) - 1)
 #define disable_irq(irq) do { } while (0)
 #define enable_irq(irq) do { } while (0)
-#define pci_set_master(pdev) do { } while (0)
-#define pci_clear_master(pdev) at(P_CLEAR_MASTER)
+#define pci_set_master(pdev) (master = true)
+#define pci_clear_master(pdev) do { at(P_CLEAR_MASTER); master = false; } while (0)
 #define pci_enable_device(pdev) h_wake()
 #define pci_prepare_to_sleep(pdev) h_sleep()
-#define pci_disable_device(pdev) do { } while (0)
+#define pci_disable_device(pdev) (board.enabled--)
 #define pci_save_state(pdev) do { } while (0)
 #define pci_restore_state(pdev) do { } while (0)
 #define pci_enable_wake(pdev, state, on) do { } while (0)
 #define pci_free_irq_vectors(pdev) do { } while (0)
-#define pci_release_regions(pdev) do { } while (0)
+#define pci_request_regions(pdev, name) (board.regions++, 0)
+#define pci_release_regions(pdev) (board.regions--)
+#undef pci_set_mwi
+#define pci_set_mwi(pdev) 0
 #define pci_clear_mwi(pdev) do { } while (0)
-#define iounmap(addr) ((void)(addr))
+#define pci_find_capability(pdev, cap) 0
+#define dma_set_mask(d, mask) 0
+#define dma_set_coherent_mask(d, mask) 0
+#define ioremap(addr, len) (board.bars++, bar)
+#define iounmap(addr) ((void)(addr), board.bars--)
+#undef devm_netdev_alloc_pcpu_stats
+#define devm_netdev_alloc_pcpu_stats(d, type) NULL /* only the probe of O3 comes here */
 #define free_netdev(d) h_free_netdev(d)
 #define rtl8125_fw_release_firmware(fw) h_fw_release(fw)
 #undef module_init
@@ -99,6 +136,7 @@ static void h_synchronize_irq(u32 v);
 #define module_init(x)
 #define module_exit(x)
 #include "r8125_real.c"
+#include "r8125_ptp_real.c"
 #undef module_init
 #undef module_exit
 #define module_init(fn) int init_module(void) __attribute__((alias(#fn)));
@@ -110,6 +148,14 @@ static void h_synchronize_irq(u32 v);
 #undef netif_tx_wake_queue
 #undef netif_tx_stop_queue
 #undef netif_carrier_off
+#undef netif_device_detach
+#undef dma_unmap_page_attrs
+#undef udelay
+#define udelay(us) __udelay(us)
+#undef skb_checksum_help
+#undef schedule_work
+#undef dma_set_mask
+#undef dma_set_coherent_mask
 #undef __skb_put_padto
 #undef skb_cow_head
 #undef free_netdev
@@ -129,7 +175,7 @@ static struct net_device *fdev;
 static struct rtl8125_private *ftp;
 static struct platform_device *pdev;
 static struct pci_dev *pci;
-static bool one, bp; /* a single vector; RTL8125BP: other vectors and 32-bit TX pointers */
+static bool one, bp; /* a single vector; RTL8125BP and D: other vectors and 32-bit TX pointers */
 static u32 nrx = RXQ, ntx = TXQ, ptr_mask, rxfmt; /* rxfmt: 1, 3 or 4, the version of the RX descriptors */
 static struct {
 	spinlock_t lock; /* one register write or one frame at a time */
@@ -141,6 +187,11 @@ static struct {
 	struct { u32 pos, tail; } tx[TXQ]; /* pos is the hardware close pointer */
 	u32 tx_next[TXQ], tx_done[TXQ]; /* the next frame number; how many frames were sent */
 } nic;
+static bool late_tails, ptp_frames; /* RX: the last 32 bytes come late; a timestamp in the next descriptor */
+static u32 stamps, stamp_seq; /* timestamps given to the stack, and the last: whose it is, */
+static ktime_t stamp_time; /* and the time */
+static bool strict; /* check every map, unmap and free of an RX buffer */
+static u32 bad_unmaps, bad_frees, early_frees; /* wrong address or size; no RX page or still mapped; the NIC may still write */
 static dma_addr_t snap[RXQ][NUM_RX_DESC]; /* the buffers after open */
 static u32 rx_ok[RXQ], rx_next[RXQ], tx_sent[TXQ];
 static u8 *tx_log[TXQ];
@@ -152,6 +203,9 @@ static void *irq_arg[32];
 static call_single_data_t irq_csd[32];
 static bool napi_off[32], rebuilding, torn_down, broken, nic_rx_on;
 static u32 resets, dirty_resets, phy_reads, napi_enables, empty_polls, stops, link_irqs, tail_writes, txconfig_reads, unsynced;
+static u32 reg_reads, reg_writes, refused; /* refused: interrupts of the NIC that the handler answered with IRQ_NONE */
+static unsigned long irqs_held; /* the vectors that are requested */
+static u32 fail_irq = UINT_MAX; /* this vector is refused */
 static bool dead; /* the NIC is off the bus: reads give all ones, writes are lost */
 static bool asleep, touched; /* between suspend and resume; a register access came then */
 static bool timer_on; /* the NIC has the timer that a single vector uses */
@@ -198,32 +252,101 @@ static void at(enum point p)
 /* ---- The NIC ---- */
 static u8 pat(u32 id, u32 i) { return (u8)((id * 2654435761u >> 13) + i * 31 + (i >> 5) * (id | 1)); }
 static u32 rx_len(u32 seq) { return 60 + seq * 37 % 1455; }
-static bool is_rx_page(u64 addr) { return pfn_valid(PHYS_PFN(addr)) && page_private(pfn_to_page(PHYS_PFN(addr))) == (ulong)&nic; }
 
-static dma_addr_t h_mapped(struct page *page, ulong attrs, dma_addr_t addr)
+/* What the NIC finds at a DMA address, NULL: nothing. A wrong address must not crash the VM. */
+static u8 *bus_mem(u64 addr)
 {
+	phys_addr_t phys = dma_to_phys(&pdev->dev, addr);
+	return pfn_valid(PHYS_PFN(phys)) ? phys_to_virt(phys) : NULL;
+}
+
+/* One mapping per RX buffer, or per ring: MAKEFLAGS=ENABLE_LARGE_PAGES=y run.sh ... (not for B1c) */
+#ifdef ENABLE_LARGE_PAGES
+#define RX_PER_RING 1
+#define RX_MAP_SIZE RX_BUFFER_ALLOC_SIZE(ftp)
+#define RX_BASE(addr) round_down(addr, (u64)RX_MAP_SIZE)
+#else
+#define RX_PER_RING NUM_RX_DESC
+#define RX_MAP_SIZE RX_BUF_SIZE
+#define RX_BASE(addr) (addr)
+#endif
+/* The page of every RX mapping, by its DMA address. page_private(): that address | RX_MAPPED, or RX_UNMAPPED. */
+#define RX_MAPPED 1ul
+#define RX_UNMAPPED 3ul
+static DEFINE_XARRAY(rx_bufs);
+static struct page *refused_page; /* its mapping failed */
+static struct page *rx_page(u64 addr) { return xa_load(&rx_bufs, RX_BASE(addr) >> IO_TLB_SHIFT); }
+static bool is_rx_page(u64 addr) { struct page *p = rx_page(addr); return p && page_private(p) == (RX_BASE(addr) | RX_MAPPED); }
+
+static dma_addr_t h_mapped(struct device *d, struct page *page, size_t len, ulong attrs, dma_addr_t addr)
+{
+	if (dma_mapping_error(d, addr)) return addr;
+	if (fail_rx_map && !--fail_rx_map) {
+		dma_unmap_page_attrs(d, addr, len, DMA_FROM_DEVICE, attrs);
+		refused_page = page;
+		return DMA_MAPPING_ERROR;
+	}
 	unsynced += !!(attrs & DMA_ATTR_SKIP_CPU_SYNC);
-	set_page_private(page, (ulong)&nic);
+	set_page_private(page, addr | RX_MAPPED);
+	if (xa_err(xa_store(&rx_bufs, addr >> IO_TLB_SHIFT, page, GFP_KERNEL))) bad("setup: no memory");
 	atomic_inc(&rx_pages);
 	return addr;
 }
+static void h_unmap_page(struct device *d, dma_addr_t addr, size_t len, enum dma_data_direction dir, ulong attrs)
+{
+	struct page *page = rx_page(addr);
+	/* Nobody could undo a wrong unmap, so it is only counted. */
+	if (!page || page_private(page) != (addr | RX_MAPPED) || len != RX_MAP_SIZE || dir != DMA_FROM_DEVICE) { bad_unmaps++; return; }
+	set_page_private(page, addr | RX_UNMAPPED);
+	dma_unmap_page_attrs(d, addr, len, dir, attrs);
+}
 static void h_free_pages(struct page *page, u32 order)
 {
-	unsigned long fl;
+	unsigned long fl, addr = pfn_valid(page_to_pfn(page)) ? page_private(page) & ~3ul : 0;
+	if (page == refused_page) { refused_page = NULL; __free_pages(page, order); return; }
+	if (!addr || rx_page(addr) != page) { bad_frees++; return; } /* a real free would destroy the VM */
+	early_frees += master;
+	if (is_rx_page(addr)) {
+		bad_frees++;
+		dma_unmap_page_attrs(&pdev->dev, addr, RX_MAP_SIZE, DMA_FROM_DEVICE, DMA_ATTR_SKIP_CPU_SYNC);
+	}
 	spin_lock_irqsave(&nic.lock, fl); /* the NIC does not write to a freed buffer, it reports it */
 	set_page_private(page, 0);
 	spin_unlock_irqrestore(&nic.lock, fl);
+	xa_erase(&rx_bufs, addr >> IO_TLB_SHIFT);
 	atomic_dec(&rx_pages);
 	__free_pages(page, order);
 }
+/* With no buffer in use: every one had one unmap with its address and size, then one free. */
+static void rx_books(const char *when)
+{
+	CHECK(!bad_unmaps && !bad_frees, "%s: %u wrong unmaps, %u wrong frees", when, bad_unmaps, bad_frees);
+	CHECK(xa_empty(&rx_bufs), "%s: %d RX buffers leak", when, atomic_read(&rx_pages));
+}
+/* Nothing that the driver leaked may stay behind in the VM. */
+static void rx_sweep(void)
+{
+	struct page *page;
+	ulong i;
+	xa_for_each(&rx_bufs, i, page) h_free_pages(page, get_order(RX_MAP_SIZE));
+	xa_destroy(&rx_bufs);
+}
+
+static u32 *reg32(u32 off) { return (u32 *)((u8 __force *)ftp->mmio_addr + off); }
+
+static bool nic_asserted(void) { return !one || *reg32(ISR0_8125) & *reg32(IMR0_8125); }
 
 /* An MSI-X message: a real hard interrupt on the CPU of the vector. */
 static void irq_run(void *info)
 {
 	u32 v = (long)info;
+	bool ours;
 	link_irqs += v == LINK_VEC;
 	clear_bit(v, &irqs_pending);
-	if (irq_fn[v]) irq_fn[v](v + 1, irq_arg[v]);
+	/* Asserted before and after the handler: the interrupt was ours and comes again. Before it alone, another CPU may
+	 * have acked it; after it alone, it is a new event. */
+	ours = nic_asserted();
+	if (irq_fn[v] && irq_fn[v](v + 1, irq_arg[v]) == IRQ_NONE) refused += ours && nic_asserted();
 	atomic_dec_return_release(&irqs[v]);
 }
 static void irq_raise(ulong vecs)
@@ -235,16 +358,22 @@ static void irq_raise(ulong vecs)
 		else smp_call_function_single_async(irq_cpu(v), &irq_csd[v]);
 	}
 }
-static int h_request_irq(u32 v, irq_handler_t fn, void *arg) { irq_arg[v] = arg; WRITE_ONCE(irq_fn[v], fn); return 0; }
+static int h_request_irq(u32 v, irq_handler_t fn, void *arg)
+{
+	if (fn && v == fail_irq) return -EBUSY;
+	if (!CHECK(!fn == !!test_bit(v, &irqs_held), fn ? "a vector is requested twice" : "a vector is freed without a request: kernel WARNING")) return 0;
+	change_bit(v, &irqs_held);
+	irq_arg[v] = arg; WRITE_ONCE(irq_fn[v], fn);
+	return 0;
+}
 /* Like the real one it never returns too early: what the handler uses is freed next. */
 static void h_synchronize_irq(u32 v)
 {
 	/* synchronize_irq(0) waits for nothing. I4 shows what that does to a single vector. */
 	if (v == ALL) { CHECK(one, "synchronize_irq() of a vector that is not set"); return; }
 	while (!CHECK(WAIT(!atomic_read_acquire(&irqs[v]), 1000), "vector %u: the handler does not end", v)) ;
+	at(P_SYNCED);
 }
-
-static u32 *reg32(u32 off) { return (u32 *)((u8 __force *)ftp->mmio_addr + off); }
 
 /* A single vector has its events in ISR0 and IMR0. */
 static void nic_event0(u32 event)
@@ -286,6 +415,15 @@ static __le32 *rx_desc(u32 q, u32 i) { return (__le32 *)ftp->rx_ring[q].RxDescAr
 static __le32 *rx_opts1(u32 q, u32 i) { return rx_desc(q, i) + rxd[rxfmt].opts1; }
 static __le64 *rx_addr(u32 q, u32 i) { return (__le64 *)(rx_desc(q, i) + rxd[rxfmt].addr); }
 
+/* A late frame gets its last bytes when the driver waits for them. */
+static u8 *late_at, late_bytes[32];
+static void h_udelay(ulong us)
+{
+	u8 *b = READ_ONCE(late_at) ? xchg(&late_at, NULL) : NULL;
+	if (b) memcpy(b, late_bytes, sizeof(late_bytes));
+	__udelay(us);
+}
+
 /* Receive one frame. As on the chip, the write-back of a V3 or V4 descriptor destroys its address. */
 static bool nic_rx(u32 q)
 {
@@ -305,14 +443,25 @@ static bool nic_rx(u32 q)
 	    !CHECK(!!(st & RingEnd) == (i == NUM_RX_DESC - 1), "RX queue %u: RingEnd is wrong", q)) { nic.cmd = 0; goto out; }
 	if (rxfmt != 1) *rx_addr(q, i) = RX_JUNK;
 	id = q << 28 | nic.rx_seq[q]; len = rx_len(nic.rx_seq[q]++);
-	b = phys_to_virt(addr);
+	b = bus_mem(addr);
 	memcpy(b, fdev->dev_addr, 6); memset(b + 6, 2, 6);
 	put_unaligned_be16(PROTO, b + 12); put_unaligned_be32(id, b + 14);
 	for (i = 18; i < len; i++) b[i] = pat(id, i);
 	put_unaligned_le32(~crc32_le(~0, b, len), b + len);
+	if (late_tails) {
+		b += len + 4 - sizeof(late_bytes);
+		memcpy(late_bytes, b, sizeof(late_bytes)); memset(b, 0xaa, sizeof(late_bytes));
+		WRITE_ONCE(late_at, b);
+	}
 	d[rxd[rxfmt].opts2] = 0;
 	dma_wmb();
-	WRITE_ONCE(d[rxd[rxfmt].opts1], cpu_to_le32((len + 4) | rxd[rxfmt].whole | (st & RingEnd)));
+	if (ptp_frames) { /* V3 only. The buffer of the second descriptor stays unused. */
+		u32 next = ++nic.rx_pos[q] % NUM_RX_DESC;
+		*rx_addr(q, next) = RX_JUNK;
+		WRITE_ONCE(*rx_opts1(q, next), cpu_to_le32(RXDESC_TYPE_PTP << 26 | rxd[rxfmt].whole | (next == NUM_RX_DESC - 1 ? RingEnd : 0)));
+		dma_wmb();
+	}
+	WRITE_ONCE(d[rxd[rxfmt].opts1], cpu_to_le32((len + 4) | rxd[rxfmt].whole | (st & RingEnd) | (ptp_frames ? RXDESC_TYPE_NEXT << 26 : 0)));
 	nic.rx_pos[q]++;
 	ok = true;
 out:
@@ -320,11 +469,23 @@ out:
 	return ok;
 }
 
+/* The time at which the NIC sends a PTP frame goes to the next of four registers. Then comes the event. */
+static ktime_t sent_at(u32 seq) { return ktime_set(1000 + seq, 7 * seq + 1); }
+static void nic_stamp(u32 seq)
+{
+	struct timespec64 ts = ktime_to_timespec64(sent_at(seq));
+	u16 *next = (u16 *)reg32(0x2032), n = *next >> 10 & 3, *t = &nic.mac[(PTP_EGRESS_TIME_BASE_NS_8125 + n * 16) / 2];
+	t[0] = ts.tv_nsec; t[1] = ts.tv_nsec >> 16;
+	t[2] = ts.tv_sec; t[3] = ts.tv_sec >> 16; t[4] = 0;
+	*next = (*next & ~0xc00) | ((n + 1) & 3) << 10;
+	*(u8 *)reg32(PTP_ISR_8125) |= PTP_ISR_TOK;
+}
+
 /* Send one frame. Its descriptors and its payload must be right. The case checks the payload of an IP frame. */
 static bool nic_tx_frame(u32 q)
 {
 	u32 st, len, k, id = 0, off = 0, seq, pos = nic.tx[q].pos;
-	bool ip = false;
+	bool ip = false, ptp = false;
 	do {
 		u32 i = pos % NUM_TX_DESC;
 		struct TxDesc *d = &ftp->tx_ring[q].TxDescArray[i];
@@ -334,12 +495,14 @@ static bool nic_tx_frame(u32 q)
 		dma_rmb();
 		addr = le64_to_cpu(d->addr); len = st & 0xffff;
 		if (pos == nic.tx[q].tail || !(st & DescOwn) || !(st & FirstFrag) != !!off || !(st & RingEnd) != (i != NUM_TX_DESC - 1) ||
-		    !len || !pfn_valid(PHYS_PFN(addr))) {
+		    !len || !(b = bus_mem(addr))) {
 			bad("TX queue %u: descriptor %u is wrong: opts1 %08x", q, i, st);
 			return false;
 		}
-		b = phys_to_virt(addr);
-		if (!off) { ip = get_unaligned_be16(b + 12) != PROTO; id = get_unaligned_be32(b + (ip ? 8 : 14)); }
+		if (!off) {
+			ip = get_unaligned_be16(b + 12) != PROTO; id = get_unaligned_be32(b + (ip ? 8 : 14));
+			ptp = ip && len > 37 && b[23] == IPPROTO_UDP && get_unaligned_be16(b + 36) == 319;
+		}
 		for (k = off ? 0 : 18; !ip && k < len && b[k] == pat(id, off + k); k++) ;
 		if (!ip && k < len) { bad("TX queue %u: a frame is damaged", q); return false; }
 		off += len; pos = (pos + 1) & ptr_mask;
@@ -348,6 +511,7 @@ static bool nic_tx_frame(u32 q)
 	if (id >> 28 != q || seq < nic.tx_next[q] || seq >= READ_ONCE(tx_sent[q])) { bad("TX queue %u: frame %u after %u", q, seq, nic.tx_next[q]); return false; }
 	nic.tx_next[q] = seq + 1;
 	tx_log[q][seq] |= TX_SENT;
+	if (ptp && *(u16 *)reg32(PTP_CTRL_8125)) nic_stamp(seq);
 	smp_store_release(&nic.tx[q].pos, pos);
 	return true;
 }
@@ -420,7 +584,7 @@ static u32 trace_n, trace_crc;
 static void trace_write(u32 off, u32 size, u32 v)
 {
 	const u32 w[] = { off, size, v };
-	if (off < 8 || (off >= RSS_KEY_8125 && off < RSS_KEY_8125 + RTL8125_RSS_KEY_SIZE) || (off & ~7) == TDSAR_Q0_LOW_8125 ||
+	if (off < 8 || (off & ~0xff) == PTP_CTRL_8125 || (off >= RSS_KEY_8125 && off < RSS_KEY_8125 + RTL8125_RSS_KEY_SIZE) || (off & ~7) == TDSAR_Q0_LOW_8125 ||
 	    (off & ~7) == TDSAR_Q1_LOW_8125 || (off - RDSAR_Q0_LOW_8125) < 8 || (off - RDSAR_Q1_LOW_8125) < 24) return;
 	trace_n++; trace_crc = crc32_le(trace_crc, (const u8 *)w, sizeof(w));
 	if (trace) pr_info("rings[%s]: write %04x/%u %08x\n", test, off, size, v);
@@ -432,6 +596,7 @@ static u32 h_read(const volatile void __iomem *addr, u32 size)
 	u32 off = reg - (u8 __force *)ftp->mmio_addr, v = 0;
 	int q;
 	if (asleep) touched = true;
+	reg_reads++;
 	txconfig_reads += off == TxConfig;
 	if (READ_ONCE(dead)) return ALL;
 	if ((q = ptr_queue(off, HW_CLO_PTR0_8125, HW_CLO_PTR0_8125BP)) >= 0) {
@@ -457,12 +622,17 @@ static void h_write(u32 v, volatile void __iomem *addr, u32 size)
 	unsigned long fl;
 	bool write = v & OCPR_Flag;
 	int q;
+	if (off == CounterAddrHigh) at(P_DUMP);
 	if (asleep) touched = true;
+	reg_writes++;
 	if (READ_ONCE(dead)) return;
 	if (size < 4) v &= BIT(8 * size) - 1;
 	if (tracing) trace_write(off, size, v);
 	if (one && off == IMR0_8125 && !v && !in_interrupt()) at(P_IMR0_OFF);
+	if (one && off == IMR0_8125 && !v && in_hardirq()) at(P_IRQ_OFF);
 	if (off == TCTR0_8125) at(P_TCTR0);
+	if (off == PTP_ISR_8125) at(P_PTP_ISR);
+	if (off == PTP_CTRL_8125) at(P_PTP_CTRL);
 	dma_wmb(); /* as the real one */
 	if (off == ChipCmd && v & CmdReset) nic_reset();
 	if (off == PHYOCP && !write && nic.cmd) at(P_PHY_READ);
@@ -480,6 +650,7 @@ static void h_write(u32 v, volatile void __iomem *addr, u32 size)
 	case EPHYAR: case CSIAR: v ^= OCPR_Flag; break;
 	case MACOCP: if (write) nic.mac[i] = v; else v = nic.mac[i]; break;
 	case ISR0_8125: v = readl_relaxed(addr) & ~v; break;
+	case PTP_ISR_8125: v = *reg & ~v; break;
 	case IMR_V2_SET_REG_8125: nic.imr |= v; fire = nic.isr & v; break;
 	case IMR_V2_CLEAR_REG_8125: nic.imr &= ~v; break;
 	case ISR_V2_8125: nic.isr &= ~v; break;
@@ -520,7 +691,7 @@ static void log_map(dma_addr_t addr, u32 len, dma_addr_t new_addr, u32 new_len)
 }
 
 static u32 fail_map; /* n: the n-th mapping from now fails */
-static bool fail_pad, fail_cow; /* the next padding or skb_cow_head() fails */
+static bool fail_pad, fail_cow, fail_sum; /* the next padding, skb_cow_head() or skb_checksum_help() fails */
 static u32 pad_frees; /* skbs that a failed padding would have freed */
 static dma_addr_t h_map(struct device *d, void *p, size_t len, enum dma_data_direction dir)
 {
@@ -553,6 +724,7 @@ static void head_moved(struct sk_buff *skb)
 static int h_padto(struct sk_buff *skb, u32 len, bool free_on_error)
 {
 	int rc;
+	if (!CHECK(len <= 256, "a frame of %u bytes is padded to %u", skb->len, len)) return -ENOMEM;
 	if (fail_pad) { fail_pad = false; pad_frees += free_on_error; return -ENOMEM; }
 	rc = __skb_put_padto(skb, len, free_on_error);
 	head_moved(skb);
@@ -568,6 +740,25 @@ static int h_cow_head(struct sk_buff *skb, u32 headroom)
 	return rc;
 }
 
+static int h_csum_help(struct sk_buff *skb)
+{
+	if (fail_sum) { fail_sum = false; return -ENOMEM; }
+	return skb_checksum_help(skb);
+}
+
+/* The real one would warn and never run the work again. */
+static void h_schedule_work(struct work_struct *w)
+{
+	if (CHECK(w->func, "a worker that was never initialised is scheduled")) schedule_work(w);
+}
+
+static void h_tstamp(struct sk_buff *skb, struct skb_shared_hwtstamps *hw)
+{
+	stamp_seq = (ulong)skb_shinfo(skb)->destructor_arg & 0xfffffff;
+	stamp_time = hw->hwtstamp;
+	smp_store_release(&stamps, stamps + 1);
+}
+
 /* The device sleeps from here until pci_enable_device(). */
 static void h_sleep(void)
 {
@@ -579,11 +770,16 @@ static void h_sleep(void)
 }
 
 static int wake_rc;
-static int h_wake(void) { asleep = false; return wake_rc; }
+static int h_wake(void) { asleep = false; board.enabled += !wake_rc; return wake_rc; }
 
 /* The real free_netdev() comes at the end of the case. */
 static bool board_freed, fw_released;
-static void h_free_netdev(struct net_device *dev) { board_freed = true; }
+static u32 netdevs_freed; /* of the probe that O3 runs */
+static void h_free_netdev(struct net_device *dev)
+{
+	if (dev == fdev) board_freed = true;
+	else { netdevs_freed++; free_netdev(dev); }
+}
 void h_fw_release(struct rtl8125_fw *fw)
 {
 	fw_released = true;
@@ -603,6 +799,7 @@ static void h_napi_enable(struct napi_struct *n)
 static void h_napi_disable(struct napi_struct *n)
 {
 	u32 v = n - ftp->napi;
+	at(P_NAPI_OFF);
 	if (!CHECK(!napi_off[v], "napi_disable() of a disabled NAPI: hangs for ever")) return;
 	if (held && !quiesce_ns) WRITE_ONCE(quiesce_ns, ktime_get_mono_fast_ns());
 	if (!v) timer_cancelled = hrtimer_active(&n->timer);
@@ -742,6 +939,7 @@ static struct sk_buff *ip_new(u32 q, u32 flags, u32 data, u32 frags, u32 frag_le
 	skb->protocol = flags & V6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
 	skb_set_transport_header(skb, l4);
 	if (flags & (CSUM | GSO)) skb->ip_summed = CHECKSUM_PARTIAL;
+	skb->csum_start = skb_headroom(skb) + l4; skb->csum_offset = flags & UDP ? 6 : 16;
 	if (flags & GSO) {
 		skb_shinfo(skb)->gso_size = 1000; skb_shinfo(skb)->gso_segs = 2;
 		skb_shinfo(skb)->gso_type = flags & V6 ? SKB_GSO_TCPV6 : SKB_GSO_TCPV4;
@@ -879,9 +1077,10 @@ static void check_rx_ring(const char *when, bool same)
 	for (q = 0; q < nrx; q++) for (i = 0; i < NUM_RX_DESC; i++) {
 		u32 st = le32_to_cpu(*rx_opts1(q, i));
 		u64 a = le64_to_cpu(*rx_addr(q, i));
+		struct rtl8125_rx_ring *ring = &ftp->rx_ring[q];
 		own += !(st & DescOwn);
 		end += !(st & RingEnd) != (i != NUM_RX_DESC - 1);
-		addr += !is_rx_page(a) || a != ftp->rx_ring[q].RxBufferDmaPhyAddr[i] || (same && a != snap[q][i]);
+		addr += !is_rx_page(a) || a != GetRxBufferDmaPhyAddr(ring, i) || (same && a != snap[q][i]);
 	}
 	CHECK(!own, "%s: %u RX descriptors without DescOwn", when, own);
 	CHECK(!addr, "%s: %u RX descriptors with a wrong address", when, addr);
@@ -1154,13 +1353,28 @@ static bool start(bool rx)
 	}
 	return !failed();
 }
+/* net_tx_action() has no barrier after it clears __QDISC_STATE_SCHED, so on arm64 the kernel can lose the run of a qdisc (homelab
+ * #663): the queue is on, the ring is empty, and pfifo_fast has MISSED set without SCHED. Forgive that once per case. If the driver
+ * does not wake the queue, MISSED is clear.
+ */
+static bool qdisc_lost(u32 q)
+{
+	static bool once;
+	const ulong state = READ_ONCE(txq_of(q)->qdisc->state);
+	if (once || netif_xmit_stopped(txq_of(q)) || ftp->tx_ring[q].cur_tx != ftp->tx_ring[q].dirty_tx ||
+	    !(state & BIT(__QDISC_STATE_MISSED)) || state & BIT(__QDISC_STATE_SCHED)) return false;
+	once = true;
+	pr_info("rings: the kernel lost the run of qdisc %u\n", q);
+	local_bh_disable(); netif_schedule_queue(txq_of(q)); local_bh_enable();
+	return true;
+}
 /* The senders end first: the NIC still has to send their frames. */
 static void stop(void)
 {
 	u32 i;
 	for (i = 1; i <= TXQ; i++) if (threads[i]) {
 		kthread_stop(threads[i]); threads[i] = NULL;
-		CHECK(WAIT(!left(i - 1), 3000), "TX queue %u keeps %u skbs", i - 1, left(i - 1));
+		CHECK(WAIT(!left(i - 1), 3000) || (qdisc_lost(i - 1) && WAIT(!left(i - 1), 3000)), "TX queue %u keeps %u skbs", i - 1, left(i - 1));
 	}
 	if (threads[0]) kthread_stop(threads[0]);
 	threads[0] = NULL;
@@ -1191,7 +1405,7 @@ static void l12(void)
 	phy(true); settle();
 	CHECK(carrier(), "carrier off at the end");
 	stop();
-	CHECK(atomic_read(&rx_pages) == RXQ * NUM_RX_DESC, "%d RX buffers", atomic_read(&rx_pages));
+	CHECK(atomic_read(&rx_pages) == RXQ * RX_PER_RING, "%d RX buffers", atomic_read(&rx_pages));
 	snprintf(note, sizeof(note), "resets=%u rx=%u tx=%u", resets - first, rx_ok[0] + rx_ok[1] + rx_ok[2] + rx_ok[3], tx_sent[0] + tx_sent[1]);
 	wait_idle();
 	if (!failed()) traffic("after");
@@ -1353,7 +1567,7 @@ static void t6(void)
 	if (failed() || !start(false)) return;
 	for (q = 0; q < TXQ; q++) while (READ_ONCE(tx_sent[q]) < 1200000 && !failed()) {
 		n = atomic_read(&tx_freed[q]);
-		CHECK(WAIT(atomic_read(&tx_freed[q]) != n, 3000), "TX queue %u stalls: %u skbs left", q, left(q));
+		CHECK(WAIT(atomic_read(&tx_freed[q]) != n, 3000) || (qdisc_lost(q) && WAIT(atomic_read(&tx_freed[q]) != n, 3000)), "TX queue %u stalls: %u skbs left", q, left(q));
 	}
 	stop();
 	CHECK(!fdev->stats.tx_dropped, "tx_dropped=%lu", fdev->stats.tx_dropped);
@@ -1394,14 +1608,18 @@ static u32 cur(void) { return ftp->tx_ring[0].cur_tx; }
 static struct TxDesc *tx_desc(u32 i) { return &ftp->tx_ring[0].TxDescArray[i % NUM_TX_DESC]; }
 
 /* Send a frame that the driver has to drop, because this fails. From 0: the mapping of that fragment out of 5. */
-enum { HEAD = -1, PAD = -2, COW = -3 };
+enum { HEAD = -1, PAD = -2, COW = -3, SUM = -4, PAD_SUM = -5, PAD_ICMP = -6 };
+static struct sk_buff *fragment_new(u8 proto, u32 data, u32 flags);
 static void lose_frame(int what)
 {
-	struct sk_buff *skb = what == PAD ? ip_new(0, UDP, 10, 0, 0, 0) : what == COW ? ip_new(0, V6 | GSO, 500, 0, 0, 0) : ip_new(0, 0, 100, 5, 100, 0);
-	fail_map = what >= HEAD ? what + 2 : 0; fail_pad = what == PAD; fail_cow = what == COW;
+	struct sk_buff *skb = what == PAD ? ip_new(0, UDP, 10, 0, 0, 0) : what == COW ? ip_new(0, V6 | GSO, 500, 0, 0, 0) :
+		what == SUM || what == PAD_SUM ? ip_new(0, CSUM | UDP | PTP, 10, 0, 0, 0) :
+		what == PAD_ICMP ? fragment_new(IPPROTO_ICMP, 8, 0) : ip_new(0, 0, 100, 5, 100, 0);
+	fail_map = what >= HEAD ? what + 2 : 0; fail_pad = what == PAD || what == PAD_SUM || what == PAD_ICMP;
+	fail_cow = what == COW; fail_sum = what == SUM;
 	CHECK(xmit(skb, 0, false) == NETDEV_TX_OK, "a frame that cannot be sent stays with the caller");
-	CHECK(!fail_map && !fail_pad && !fail_cow, "setup: nothing failed");
-	fail_map = 0; fail_pad = fail_cow = false;
+	CHECK(!fail_map && !fail_pad && !fail_cow && !fail_sum, "setup: nothing failed");
+	fail_map = 0; fail_pad = fail_cow = fail_sum = false;
 }
 
 /* Lose a frame on an idle queue. Nothing of it may be left. */
@@ -1482,20 +1700,24 @@ static void e4(void)
 	if (!failed()) tx_traffic("after");
 }
 
+static void lose_in_batch(const char *name, int what)
+{
+	u32 k;
+	for (k = 0; k < 3; k++) send(0, false, true);
+	CHECK(((cur() - nic.tx[0].tail) & ptr_mask) == 3, "setup: the batch does not wait");
+	lose_frame(what);
+	CHECK(nic.tx[0].tail == (cur() & ptr_mask), "%s: %u frames wait for the doorbell", name, (cur() - nic.tx[0].tail) & ptr_mask);
+}
 /* A lost frame ends a batch: the frames before it must not wait for the next one. */
 static void e5(void)
 {
 	static const int what[] = { HEAD, 4, 0, PAD, COW };
-	u32 i, k;
+	u32 i;
 	open_bql(0);
 	seed(0, 0x1fffe); /* the tail register of the RTL8125B has 16 bits */
 	for (i = 0; i < ARRAY_SIZE(what); i++) {
 		if (i >= 2 && failed()) return; /* without the fix the others go out as broken frames */
-		for (k = 0; k < 3; k++) send(0, false, true);
-		CHECK(((cur() - nic.tx[0].tail) & ptr_mask) == 3, "setup: the batch does not wait");
-		lose_frame(what[i]);
-		CHECK(nic.tx[0].tail == (cur() & ptr_mask), "%s: %u frames wait for the doorbell",
-		      what[i] == HEAD ? "head" : what[i] == PAD ? "padding" : what[i] == COW ? "cow" : what[i] ? "last" : "first", (cur() - nic.tx[0].tail) & ptr_mask);
+		lose_in_batch(what[i] == HEAD ? "head" : what[i] == PAD ? "padding" : what[i] == COW ? "cow" : what[i] ? "last" : "first", what[i]);
 		send(0, false, false);
 		complete_tx_done(0, ALL);
 		CHECK(!left(0), "%u skbs left", left(0));
@@ -1521,13 +1743,13 @@ static void e7(void)
 	u32 i, k;
 	open_bql(0);
 	ftp->hwtstamp_config.tx_type = HWTSTAMP_TX_ON;
-	*(u8 *)reg32(PTP_ISR_8125) = PTP_ISR_TOK; /* the timestamp is ready */
 	for (i = 0; i < 2; i++) {
 		const char *name = i ? "padding" : "cow";
 		struct sk_buff *orig = i ? ip_new(0, UDP | PTP, 0, 1, 10, 0) : ip_new(0, V6 | GSO, 100, 3, 200, 0), *skb = skb_clone(orig, GFP_KERNEL | __GFP_NOFAIL);
 		struct skb_shared_info *old = skb_shinfo(orig), *new;
 		u32 at = cur(), want = i ? 1 : 4, n = 0;
 		skb->destructor = tx_free; orig->destructor = NULL;
+		*(u8 *)reg32(PTP_ISR_8125) = PTP_ISR_TOK; /* the timestamp is ready */
 		old->tx_flags = SKBTX_HW_TSTAMP;
 		watch = old;
 		CHECK(xmit(skb, 0, false) == NETDEV_TX_OK, "%s: BUSY", name);
@@ -1659,7 +1881,7 @@ static void c4(void)
 /* ---- RX buffers ---- */
 
 /* The CPU may have dirty cache lines of a new buffer. They must be gone before the NIC writes. */
-static void d1(void) { CHECK(!unsynced, "%u of %u RX buffers are mapped without a device sync", unsynced, RXQ * NUM_RX_DESC); }
+static void d1(void) { CHECK(!unsynced, "%u of %u RX buffers are mapped without a device sync", unsynced, RXQ * RX_PER_RING); }
 
 /* The first write of each kind of descriptor: the address, the size and DescOwn, no other byte. */
 static void d2a(void)
@@ -1725,7 +1947,9 @@ static void w1(void)
 static void w2(void)
 {
 	u32 q, i, n = 0, first[TXQ];
-	link_down(); link_up(); /* linkwatch has just run, so it leaves the qdisc alone for a second */
+	/* linkwatch handles a lost link at most once a second. After it has done so here, it leaves the qdisc alone when
+	 * suspend takes the carrier down. */
+	link_down(); CHECK(WAIT(rcu_access_pointer(txq_of(0)->qdisc) == &noop_qdisc, 3000), "setup: linkwatch does not run"); link_up();
 	fill(0);
 	suspend();
 	memcpy(first, tx_sent, sizeof(first));
@@ -1907,8 +2131,763 @@ static void i6(void)
 	if (!failed()) traffic("after");
 }
 
-/* The chip and the number of vectors: by default a RTL8125B with 32. */
-static const struct test_case { const char *name; void (*run)(void); u32 mcfg, nvecs; } cases[] = {
+/* ---- TX timestamps ---- */
+#define STAMP_ON (struct hwtstamp_config){ .tx_type = HWTSTAMP_TX_ON, .rx_filter = HWTSTAMP_FILTER_PTP_V2_EVENT }
+#define STAMP_RX (struct hwtstamp_config){ .rx_filter = HWTSTAMP_FILTER_PTP_V2_EVENT }
+#define STAMP_OFF (struct hwtstamp_config){}
+/* SIOCSHWTSTAMP or SIOCGHWTSTAMP */
+static int stamp_ioctl(int cmd, struct hwtstamp_config *c)
+{
+	struct ifreq ifr = { .ifr_data = (void __user *)c };
+	int rc;
+	rtnl_lock(); rc = fdev->netdev_ops->ndo_eth_ioctl(fdev, &ifr, cmd); rtnl_unlock();
+	return rc;
+}
+static void stamp_set(struct hwtstamp_config c) { CHECK(!stamp_ioctl(SIOCSHWTSTAMP, &c), "SIOCSHWTSTAMP fails"); }
+/* Turn it on, also when the driver only thinks that it is on. */
+static void stamp_restart(void) { stamp_set(STAMP_OFF); stamp_set(STAMP_ON); }
+static bool stamp_taken(void) { return test_bit(__RTL8125_PTP_TX_IN_PROGRESS, &ftp->ptp_state); }
+
+/* A PTP frame that asks for a timestamp. False: the driver does not promise one. */
+static bool stamp_send(void)
+{
+	struct sk_buff *skb = ip_new(0, UDP | PTP, 100, 0, 0, 64);
+	skb_shinfo(skb)->tx_flags = SKBTX_HW_TSTAMP;
+	CHECK(xmit(skb, 0, false) == NETDEV_TX_OK, "a PTP frame: BUSY");
+	return skb_shinfo(skb)->tx_flags & SKBTX_IN_PROGRESS;
+}
+/* Send such a frame: it gets its own timestamp, soon. */
+static void stamp_works(const char *when)
+{
+	u32 seq = tx_sent[0], n = stamps;
+	bool taken = stamp_send();
+	complete_tx_done(0, ALL);
+	if (CHECK(WAIT(smp_load_acquire(&stamps) != n, 500), "%s: no timestamp%s", when, taken ? "" : ", the request is ignored"))
+		CHECK(stamps == n + 1 && stamp_seq == seq && stamp_time == sent_at(seq), "%s: a wrong timestamp", when);
+	CHECK(WAIT(!left(0) && !stamp_taken(), 500), "%s: %u skbs left, the bit is %u", when, left(0), stamp_taken());
+}
+/* Undo what the driver left behind. */
+static bool stamp_clean(void)
+{
+	bool clean = !work_busy(&ftp->ptp_tx_work) && !ftp->ptp_tx_skb && !stamp_taken();
+	if (ftp->ptp_tx_work.func) cancel_work_sync(&ftp->ptp_tx_work);
+	kfree_skb(ftp->ptp_tx_skb); ftp->ptp_tx_skb = NULL;
+	clear_bit(__RTL8125_PTP_TX_IN_PROGRESS, &ftp->ptp_state);
+	return clean;
+}
+
+/* A request while timestamping is off, or on for received frames only, must not block the later ones. */
+static void f1(void)
+{
+	u32 i, skipped;
+	for (i = 0; i < 2; i++) {
+		const char *name = i ? "after a request with RX only" : "after a request while off";
+		stamp_set(i ? STAMP_RX : STAMP_OFF);
+		skipped = ftp->tx_hwtstamp_skipped;
+		CHECK(!stamp_send(), "a timestamp is promised while off");
+		complete_tx_done(0, ALL);
+		CHECK(ftp->tx_hwtstamp_skipped == skipped + 1 && !stamps, "tx_hwtstamp_skipped counts %u", ftp->tx_hwtstamp_skipped - skipped);
+		stamp_set(STAMP_ON);
+		stamp_works(name);
+		stamp_works("the next one");
+		stamp_clean(); stamps = 0;
+	}
+}
+
+static void via_reset(void) { rtl8125_tx_timeout(fdev, 0); flush_delayed_work(&ftp->reset_task); }
+static void via_mtu_1400(void) { set_mtu(1400, "MTU"); }
+static void via_reopen(void) { shut(); reopen(); }
+static void via_resume(void) { suspend(); CHECK(!resume(), "resume fails"); }
+
+/* The TX ring is emptied before the NIC has sent the frame. Its timestamp never comes: do not wait for it. */
+static void f2(void)
+{
+	static const struct { const char *name; void (*stop)(void); } t[] = {
+		{ "close", shut }, { "suspend", suspend }, { "reset", via_reset }, { "link-down", link_down }, { "MTU", via_mtu_1400 } };
+	u32 i, seq;
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
+		stamp_restart();
+		seq = tx_sent[0]; stamps = 0;
+		CHECK(stamp_send() && stamp_taken() && ftp->ptp_tx_skb, "setup: %s: no request", t[i].name);
+		t[i].stop();
+		CHECK(tx_log[0][seq] == 1 && !work_busy(&ftp->ptp_tx_work) && !stamp_taken() && !stamps, "%s: frame freed %u times, worker %u, bit %u",
+		      t[i].name, tx_log[0][seq] & ~TX_SENT, work_busy(&ftp->ptp_tx_work), stamp_taken());
+		stamp_clean();
+		if (t[i].stop == suspend) { msleep(20); CHECK(!touched, "register access while the device sleeps"); CHECK(!resume(), "resume fails"); }
+		if (t[i].stop == shut) reopen();
+		settle(); link_up();
+		stamp_restart();
+		stamp_works(t[i].name);
+		CHECK(tx_log[0][seq] == 1, "%s: the frame is sent or freed again", t[i].name);
+	}
+}
+
+/* SIOCGHWTSTAMP tells what the NIC does, and the same SIOCSHWTSTAMP turns timestamping on again. */
+static void f3(void)
+{
+	static const struct { const char *name; void (*restart)(void); bool keeps; } t[] = {
+		{ "reopen", via_reopen }, { "reset", via_reset }, { "resume", via_resume }, { "link flap", link_down, true }, { "MTU", via_mtu_1400, true } };
+	u32 i;
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
+		struct hwtstamp_config c = {};
+		u16 *ctrl = (u16 *)reg32(PTP_CTRL_8125);
+		stamp_restart();
+		CHECK(*ctrl, "setup: SIOCSHWTSTAMP does nothing");
+		t[i].restart(); settle(); link_up();
+		CHECK(!stamp_ioctl(SIOCGHWTSTAMP, &c), "SIOCGHWTSTAMP fails");
+		CHECK(!!c.tx_type == !!*ctrl && !!c.rx_filter == !!*ctrl, "%s: SIOCGHWTSTAMP says %d %d, PTP_CTRL is %04x", t[i].name, c.tx_type, c.rx_filter, *ctrl);
+		if (t[i].keeps) CHECK(*ctrl, "%s: timestamping is off", t[i].name);
+		stamp_set(STAMP_ON);
+		if (CHECK(*ctrl, "%s: SIOCSHWTSTAMP does not turn it on again", t[i].name)) stamp_works(t[i].name);
+	}
+}
+
+/* Without a PTP clock a frame can still ask for a timestamp. The first open after the probe. */
+static void f4(void)
+{
+	shut();
+	memset(&ftp->ptp_tx_work, 0, sizeof(ftp->ptp_tx_work));
+	no_clock = true; reopen(); no_clock = false;
+	CHECK(!ftp->ptp_clock, "setup: there is a clock");
+	settle(); link_up();
+	stamp_set(STAMP_ON);
+	stamp_works("no clock");
+	stamp_clean();
+	stamp_send();
+	shut();
+	CHECK(!left(0), "close: %u skbs left", left(0));
+	CHECK(stamp_clean(), "close: a request is still pending");
+	reopen(); settle(); link_up();
+	stamp_restart();
+	stamp_works("with a clock");
+}
+
+/* A timeout, and the next request as soon as the driver takes one: its timestamp must survive the clean-up. */
+static bool f5_taken, f5_over;
+static void f5_next(void) { f5_taken = stamp_send(); nic_tx(0, ALL); smp_store_release(&f5_over, true); }
+static void f5(void)
+{
+	stamp_set(STAMP_ON);
+	CHECK(stamp_send(), "setup: no request");
+	step[P_PTP_ISR] = f5_next;
+	WRITE_ONCE(ftp->ptp_tx_start, jiffies - 16 * HZ);
+	CHECK(WAIT(smp_load_acquire(&f5_over), 1000) && ftp->tx_hwtstamp_timeouts == 1, "setup: no timeout");
+	if (f5_taken) CHECK(WAIT(READ_ONCE(stamps), 500), "the timeout destroys the timestamp of the next frame");
+	else CHECK(WAIT(!stamp_taken() && !(*(u8 *)reg32(PTP_ISR_8125) & PTP_ISR_TOK), 500), "the timeout leaves the event of the old frame");
+	nic_irq(TX_VEC(0));
+	CHECK(WAIT(!left(0), 500), "%u skbs left", left(0));
+	stamp_clean();
+	stamp_works("after a timeout");
+}
+
+/* ---- Short frames ---- */
+/* The first IP fragment or a whole frame that ends after data bytes of the layer above IPv4. */
+static struct sk_buff *fragment_new(u8 proto, u32 data, u32 flags)
+{
+	struct sk_buff *skb = ip_new(0, UDP | flags, 64, 0, 0, 64);
+	__skb_trim(skb, ETH_HLEN + 20 + data);
+	skb->data[23] = proto;
+	return skb;
+}
+static struct sk_buff *ether_new(u16 type, u32 data)
+{
+	struct sk_buff *skb = fragment_new(0, 0, 0);
+	__skb_trim(skb, ETH_HLEN + data);
+	put_unaligned_be16(type, skb->data + 12); skb->protocol = htons(type);
+	skb->transport_header = (typeof(skb->transport_header))~0U;
+	return skb;
+}
+/* As from an AF_PACKET TX ring: only the Ethernet header is linear. */
+static struct sk_buff *eth_linear(struct sk_buff *skb)
+{
+	struct page *page = alloc_page(GFP_KERNEL | __GFP_NOFAIL);
+	u32 len = skb->len - ETH_HLEN;
+	memset(page_address(page), 0x5a, PAGE_SIZE);
+	skb_copy_bits(skb, ETH_HLEN, page_address(page), len);
+	memset(skb->data + ETH_HLEN, 0x5a, len); /* nobody may look for the headers there */
+	__skb_trim(skb, ETH_HLEN); skb_add_rx_frag(skb, 0, page, 0, len, PAGE_SIZE);
+	return skb;
+}
+/* The NIC gets want bytes with these offload bits: the frame, with zeros behind it. Without the bits the checksum
+ * is that of the software. A clone (tcpdump) sees no change. */
+static void short_frame(const char *name, struct sk_buff *skb, bool clone, u32 want, u32 offload)
+{
+	const u32 at = cur(), len = skb->len, queued = txq_of(0)->dql.num_queued;
+	const ulong bytes = fdev->stats.tx_bytes;
+	const u32 opts2 = offload | (skb_vlan_tag_present(skb) ? TxVlanTag | swab16(skb_vlan_tag_get(skb)) : 0);
+	static u8 before[256], expect[256], sent[256];
+	struct sk_buff *orig = NULL;
+	u32 i, n = 0, other = 0;
+	memset(before, 0, sizeof(before)); memset(sent, 0, sizeof(sent));
+	skb_copy_bits(skb, 0, before, len);
+	memcpy(expect, before, sizeof(expect));
+	if (skb->ip_summed == CHECKSUM_PARTIAL && !offload) {
+		u32 l4 = skb_checksum_start_offset(skb);
+		put_unaligned(csum_fold(skb_checksum(skb, l4, len - l4, 0)) ?: CSUM_MANGLED_0, (__sum16 *)(expect + l4 + skb->csum_offset));
+	}
+	if (clone) { orig = skb; skb = skb_clone(orig, GFP_KERNEL | __GFP_NOFAIL); skb->destructor = tx_free; orig->destructor = NULL; }
+	CHECK(xmit(skb, 0, false) == NETDEV_TX_OK, "%s: BUSY", name);
+	for (i = at; i != cur(); i++) {
+		u32 l = le32_to_cpu(tx_desc(i)->opts1) & 0xffff;
+		if (n + l <= sizeof(sent)) memcpy(sent + n, bus_mem(le64_to_cpu(tx_desc(i)->addr)), l);
+		n += l; other += le32_to_cpu(tx_desc(i)->opts2) != opts2;
+	}
+	if (CHECK(n == want, "%s: %u bytes, want %u", name, n, want)) CHECK(!memcmp(sent, expect, sizeof(sent)), "%s: wrong bytes", name);
+	CHECK(!other, "%s: opts2 %08x, want %08x", name, le32_to_cpu(tx_desc(at)->opts2), opts2);
+	CHECK(txq_of(0)->dql.num_queued == queued + n, "%s: BQL is wrong", name);
+	if (orig) {
+		skb_copy_bits(orig, 0, sent, len);
+		CHECK(orig->len == len && !memcmp(sent, before, len) && (skb_is_nonlinear(orig) || skb_tail_pointer(orig)[0]), "%s: the clone changes", name);
+	}
+	complete_tx_done(0, ALL);
+	CHECK(fdev->stats.tx_bytes == bytes + n, "%s: tx_bytes counts %lu", name, fdev->stats.tx_bytes - bytes);
+	CHECK(!left(0) && !mapped(), "%s: %u skbs and %u mappings left", name, left(0), mapped());
+	kfree_skb(orig);
+}
+
+/* Every frame without checksum offload has at least 60 bytes, not only UDP. */
+static void s1(void)
+{
+	static const char *const how[] = { "", ", clone", ", nonlinear", ", nonlinear clone", ", VLAN" };
+	u32 kind, i;
+	open_bql(0); log_maps = true;
+	for (kind = 0; kind < 6; kind++) for (i = 0; i < ARRAY_SIZE(how); i++) {
+		static const char *const names[] = { "TCP fragment", "ICMP fragment", "UDP fragment", "ARP", "LLDP", "header only" };
+		char name[48];
+		struct sk_buff *skb = kind == 0 ? fragment_new(IPPROTO_TCP, 5, 0) : kind == 1 ? fragment_new(IPPROTO_ICMP, 1, 0) :
+			kind == 2 ? fragment_new(IPPROTO_UDP, 1, 0) : kind == 3 ? ether_new(ETH_P_ARP, 28) : kind == 4 ? ether_new(ETH_P_LLDP, 45) : ether_new(ETH_P_LLDP, 1);
+		snprintf(name, sizeof(name), "%s%s", names[kind], how[i]);
+		if (i == 2 || i == 3) skb = eth_linear(skb);
+		if (i == 4) __vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), 0x123);
+		short_frame(name, skb, i == 1 || i == 3, 60, 0);
+	}
+}
+
+/* PTP ports: 47 bytes from the UDP header on, with the checksum of the software. */
+static void s2(void)
+{
+	static const struct { const char *name; u32 flags, data, frag; bool clone; } t[] = {
+		{ "PTP", 0, 10 }, { "PTP, 46", 0, 38 }, { "PTP, empty", 0, 0 }, { "PTP, odd", 0, 11 }, { "PTP, VLAN", VLAN, 10 }, { "PTP, clone", 0, 10, 0, true },
+		{ "PTP, nonlinear", 0, 0, 20 }, { "PTP, nonlinear clone", 0, 4, 9, true },
+		{ "PTP over IPv6", V6, 10 }, { "PTP over IPv6, 46", V6, 38 }, { "PTP over IPv6, nonlinear, VLAN", V6 | VLAN, 0, 20 }, { "PTP over IPv6, clone", V6, 10, 0, true } };
+	u32 i, k;
+	open_bql(0); log_maps = true;
+	for (i = 0; i < ARRAY_SIZE(t); i++) for (k = 0; k < 3; k++) {
+		static const char *const how[] = { "", ", port 320", ", sum 0" };
+		struct sk_buff *skb = ip_new(0, CSUM | UDP | PTP | t[i].flags, t[i].data, !!t[i].frag, t[i].frag, 64);
+		u32 l4 = skb_checksum_start_offset(skb);
+		__sum16 *sum = (__sum16 *)(skb->data + l4 + 6);
+		char name[64];
+		snprintf(name, sizeof(name), "%s%s", t[i].name, how[k]);
+		if (k == 1) put_unaligned_be16(320, skb->data + l4 + 2);
+		/* The sum of the pseudo header that makes the checksum 0, which means "none": the frame needs 0xffff. */
+		if (k == 2) { *sum = 0; *sum = csum_fold(skb_checksum(skb, l4, skb->len - l4, 0)); }
+		short_frame(name, skb, t[i].clone, l4 + 47, 0);
+	}
+}
+
+/* What the NIC takes as it is, bit by bit as before the change. */
+static void s3(void)
+{
+	static const struct { const char *name; u32 flags, data, frag, want, offload; } t[] = {
+		{ "UDP, 10 bytes", CSUM | UDP, 10, 0, 52, 0xa0880000 }, { "UDP, empty", CSUM | UDP, 0, 0, 42, 0xa0880000 },
+		{ "UDP, nonlinear", CSUM | UDP, 0, 10, 52, 0xa0880000 }, { "UDP, VLAN", CSUM | UDP | VLAN, 10, 0, 52, 0xa0880000 },
+		{ "UDPv6", CSUM | UDP | V6, 1, 0, 63, 0x90d80000 }, { "TCP ACK", CSUM, 0, 0, 54, 0x60880000 }, { "TCP ACK, VLAN", CSUM | VLAN, 0, 0, 54, 0x60880000 },
+		{ "TCPv6 ACK", CSUM | V6, 0, 0, 74, 0x50d80000 }, { "PTP, 47", CSUM | UDP | PTP, 39, 0, 81, 0xa0880000 },
+		{ "PTPv6, 47", CSUM | UDP | PTP | V6, 39, 0, 101, 0x90d80000 }, { "PTP, nonlinear, 47", CSUM | UDP | PTP, 0, 39, 81, 0xa0880000 },
+		{ "UDP, no offload", UDP, 18, 0, 60, 0 }, { "PTP, no offload", UDP | PTP, 39, 0, 81, 0 }, { "TCP, no offload", 0, 6, 0, 60, 0 },
+		{ "TCP, no offload, nonlinear", 0, 0, 6, 60, 0 },
+		/* Only the RTL8125A and B pad these. */
+		{ "PTP, 18", CSUM | UDP | PTP, 10, 0, 52, 0xa0880000 }, { "PTPv6, 18", CSUM | UDP | PTP | V6, 10, 0, 72, 0x90d80000 } };
+	u32 i;
+	if (one) { timer_on = true; link_up(); }
+	open_bql(0); log_maps = true;
+	for (i = 0; i < ARRAY_SIZE(t) - (bp ? 0 : 2); i++)
+		short_frame(t[i].name, ip_new(0, t[i].flags, t[i].data, !!t[i].frag, t[i].frag, 64), i & 1, t[i].want, t[i].offload);
+}
+
+/* A frame from a tunnel can have its transport header outside of the frame. */
+static void s4a(void)
+{
+	static const int off[] = { -16, -8, -4, 50, 200 };
+	u32 i;
+	open_bql(0); log_maps = true;
+	for (i = 0; i < ARRAY_SIZE(off); i++) {
+		struct sk_buff *skb = fragment_new(IPPROTO_UDP, 8, 0);
+		char name[32];
+		snprintf(name, sizeof(name), "UDP header at %d", off[i]);
+		CHECK(!pskb_expand_head(skb, 64, 0, GFP_KERNEL), "setup: no memory");
+		skb_set_transport_header(skb, off[i]);
+		short_frame(name, skb, false, 60, 0);
+	}
+}
+/* The length of a nonlinear frame counts: no byte too much, no byte too few. */
+static void s4b(void)
+{
+	struct sk_buff *skb;
+	int i;
+	open_bql(0); log_maps = true;
+	short_frame("nonlinear PTP, 47", ip_new(0, UDP | PTP, 0, 1, 39, 0), false, 81, 0);
+	short_frame("nonlinear PTP, 60", ip_new(0, UDP | PTP, 0, 1, 52, 0), false, 94, 0);
+	short_frame("nonlinear PTP, 18", ip_new(0, UDP | PTP, 0, 1, 10, 0), false, 81, 0);
+	short_frame("nonlinear UDP, 30", ip_new(0, UDP, 0, 1, 22, 0), false, 64, 0);
+	short_frame("TX ring, PTP, 8", eth_linear(fragment_new(IPPROTO_UDP, 8, PTP)), false, 81, 0);
+	short_frame("TX ring, PTP, 47", eth_linear(fragment_new(IPPROTO_UDP, 47, PTP)), false, 81, 0);
+	short_frame("TX ring, PTP, 30, clone", eth_linear(fragment_new(IPPROTO_UDP, 30, PTP)), true, 81, 0);
+	short_frame("TX ring, UDP, 30", eth_linear(fragment_new(IPPROTO_UDP, 30, 0)), false, 64, 0);
+	/* The IP header is linear, the UDP header is not. */
+	skb = eth_linear(fragment_new(IPPROTO_UDP, 30, PTP));
+	CHECK(__pskb_pull_tail(skb, 20), "setup: no memory");
+	memset(skb_tail_pointer(skb), 0x5a, 8);
+	short_frame("IP header linear, PTP, 30", skb, false, 81, 0);
+	/* Half a UDP header after the IPv6 header, and none */
+	for (i = 4; i >= 0; i -= 4) {
+		skb = ip_new(0, UDP | V6, 10, 0, 0, 64); __skb_trim(skb, 54 + i);
+		short_frame(i ? "UDPv6, 4" : "UDPv6, 0", skb, false, 62, 0);
+	}
+	if (!failed()) tx_traffic("after");
+}
+
+/* No memory for the padding or for the checksum: like E1 and E5. */
+static void s5(void)
+{
+	static const struct { const char *name; int what; } t[] = { { "checksum", SUM }, { "padding after the checksum", PAD_SUM }, { "padding of ICMP", PAD_ICMP } };
+	u32 i;
+	open_bql(0);
+	for (i = bp ? 2 : 0; i < ARRAY_SIZE(t); i++) { /* the RTL8125BP has no software checksum */
+		lose_cleanly(t[i].name, t[i].what);
+		if (failed()) return;
+		lose_in_batch(t[i].name, t[i].what);
+		complete_tx_done(0, ALL);
+		CHECK(!left(0), "%u skbs left", left(0));
+	}
+	if (!failed()) tx_traffic("after");
+}
+
+/* ---- DMA addresses ---- */
+/* The driver reads the buffer the NIC wrote, also a second time and with a timestamp in the next descriptor, and gives back
+ * every mapping. B1b: DMA address = physical address - 16 MB. B1c: bounce buffers. */
+static void b1(void)
+{
+	struct rtl8125_rx_ring *ring = &ftp->rx_ring[0];
+	u32 i, k, bounced = 0;
+	log_maps = strict = true;
+	for (i = 0; i < NUM_RX_DESC; i++) bounced += is_swiotlb_buffer(&pdev->dev, dma_to_phys(&pdev->dev, GetRxBufferDmaPhyAddr(ring, i)));
+	CHECK(bounced == (pdev->dev.bus_dma_limit ? NUM_RX_DESC : 0), "setup: %u bounce buffers", bounced);
+	traffic("open");
+	for (k = 0; k < 2; k++) {
+		*(k ? &ptp_frames : &late_tails) = true;
+		for (i = 0; i < 600 && !failed(); i++) {
+			u32 ok = rx_ok[0] + 1;
+			CHECK(nic_rx(0), "RX queue 0 is stuck");
+			nic_irq(0);
+			CHECK(WAIT(READ_ONCE(rx_ok[0]) == ok && !atomic_read(&polls), 200), "a frame with a %s is lost", k ? "timestamp" : "late tail");
+			/* The driver does not count the descriptor of the timestamp in cur_rx, which stalls the queue. That is
+			 * another defect, as old as the driver. Once it is fixed, check here that the two are equal. */
+			if (k) ring->cur_rx = nic.rx_pos[0];
+		}
+		late_tails = ptp_frames = false;
+	}
+	CHECK(failed() || atomic64_read(&ftp->rx_tail_late) == 600, "setup: %lld late tails", atomic64_read(&ftp->rx_tail_late));
+	shut(); rx_books("close"); reopen(); revive("reopen");
+	suspend(); CHECK(!resume(), "resume fails"); revive("resume");
+}
+
+/* The descriptors are at DMA address 0. */
+static dma_addr_t b2_dma;
+static void b2_back(void) { ftp->DescArrayPhyAddr = b2_dma; }
+static void b2(void)
+{
+	b2_dma = ftp->DescArrayPhyAddr; ftp->DescArrayPhyAddr = 0; step[P_CARRIER_OFF] = b2_back;
+	shut();
+	CHECK(!step[P_CARRIER_OFF] && !atomic_read(&rx_pages) && !irqs_held, "close does nothing: %d RX buffers, vectors %08lx", atomic_read(&rx_pages), irqs_held);
+	if (step[P_CARRIER_OFF]) { step[P_CARRIER_OFF] = NULL; b2_back(); rtnl_lock(); rtl8125_close(fdev); rtnl_unlock(); }
+	reopen(); revive("after");
+}
+
+/* When the reset times out the NIC still writes, until it is no bus master any more. */
+static void b3(void)
+{
+	shut();
+	CHECK(!early_frees, "close frees %u RX buffers while the NIC is bus master", early_frees);
+	reopen(); revive("after");
+}
+
+/* ---- Open and probe that fail ---- */
+static int try_open(void) { int rc; rtnl_lock(); rc = dev_open(fdev, NULL); rtnl_unlock(); return rc; }
+/* Nothing is left of the open that has failed, and the next one works. */
+static void open_failed(const char *name, u32 n, int rc, int want)
+{
+	u32 i, on = 0;
+	for (i = 0; i < ftp->irq_nvecs; i++) on += !napi_off[i];
+	CHECK(rc == want && !atomic_read(&rx_pages) && !on && !irqs_held && !master, "%s %u: open returns %d, %d RX buffers, %u NAPIs, vectors %08lx left",
+	      name, n, rc, atomic_read(&rx_pages), on, irqs_held);
+	rx_books(name);
+	if (on) { rtnl_lock(); rtl8125_close(fdev); rtnl_unlock(); }
+	if (failed()) return;
+	reopen(); revive(name);
+}
+/* A vector is refused: after a good open, when the driver knows the vectors of that one, and at the first. */
+static void o1(void)
+{
+	const u32 n = ftp->irq_nvecs, at[] = { 0, n / 2, n - 1 };
+	u32 i;
+	int rc;
+	timer_on = one;
+	for (i = 0; i < 6 && !failed(); i++) {
+		shut();
+		if (i & 1) memset(ftp->irq, 0, sizeof(ftp->irq));
+		fail_irq = at[i / 2]; rc = try_open(); fail_irq = ALL;
+		open_failed(i & 1 ? "first open, vector" : "vector", at[i / 2], rc, -EBUSY);
+	}
+}
+/* No memory or no mapping for a buffer of the first ring, or of a later one: the driver has to free the rings before it. */
+static void no_buffer(u32 n)
+{
+	u32 i;
+	int rc;
+	for (i = 0; i < 2 && !failed(); i++) {
+		shut();
+		*(i ? &fail_rx_map : &fail_page) = n; rc = try_open(); fail_rx_map = fail_page = 0;
+		open_failed(i ? "mapping" : "page", n, rc, -ENOMEM);
+	}
+}
+static void o2a(void) { no_buffer(1); no_buffer(RX_PER_RING / 2 + 1); }
+static void o2b(void) { no_buffer(RX_PER_RING + 1); no_buffer(3 * RX_PER_RING + RX_PER_RING / 2 + 1); }
+
+/* A chip the driver does not know, and no memory for the statistics: the probe fails and gives back everything once. */
+static void o3(void)
+{
+	const struct pci_device_id id = {};
+	struct net_device *dev = (void *)1;
+	void __iomem *io = (void __iomem *)1;
+	u32 i, old;
+	shut();
+	old = *reg32(TxConfig);
+	device_initialize(&pci->dev);
+	pci->resource[2] = (struct resource){ .start = SZ_1M, .end = SZ_1M + SZ_64K - 1, .flags = IORESOURCE_MEM };
+	bar = ftp->mmio_addr;
+	for (i = 0; i < 2; i++) {
+		int rc;
+		memset(&board, 0, sizeof(board)); netdevs_freed = 0;
+		*reg32(TxConfig) = i ? 0x64100000 : 0x7c800000;
+		/* Before the fix the whole probe of an unknown chip went on with a NULL device. */
+		rc = i ? rtl8125_probe(pci, &id) : rtl8125_init_board(pci, &dev, &io);
+		CHECK(rc == (i ? -ENOMEM : -ENODEV), "%s: the probe returns %d", i ? "no memory" : "unknown chip", rc);
+		CHECK(!board.enabled && !board.regions && !board.bars && netdevs_freed == 1, "%s: enabled %d, regions %d, mappings %d, %u net_devices freed",
+		      i ? "no memory" : "unknown chip", board.enabled, board.regions, board.bars, netdevs_freed);
+	}
+	*reg32(TxConfig) = old;
+	pci_set_drvdata(pci, fdev);
+	if (!failed()) { reopen(); revive("after"); }
+}
+
+/* ---- A shared interrupt line, and a NIC that sleeps ---- */
+/* Another device on the line interrupts. */
+static void foreign(u32 n, const char *when)
+{
+	u32 i, claimed = 0, writes = reg_writes;
+	unsigned long fl;
+	for (i = 0; i < n; i++) { local_irq_save(fl); claimed += irq_fn[0](1, irq_arg[0]) != IRQ_NONE; local_irq_restore(fl); }
+	CHECK(!claimed && reg_writes == writes, "%s: %u of %u foreign interrupts claimed, %u register writes", when, claimed, n, reg_writes - writes);
+}
+/* An idle NIC, and one that is off the bus */
+static void n1a(void)
+{
+	timer_on = true; link_up(); wait_idle();
+	foreign(24, "idle");
+	settle(); wait_idle();
+	WRITE_ONCE(dead, true); foreign(24, "dead"); WRITE_ONCE(dead, false);
+	if (failed()) { settle(); wait_idle(); }
+	traffic("after");
+}
+/* Asleep: a link change is latched, but the NIC is masked and must stay so. */
+static void n1_latch(void) { *reg32(ISR0_8125) = LinkChg; foreign(1, "going to sleep"); }
+static void n1b(void)
+{
+	timer_on = true; link_up(); wait_idle();
+	step[P_SLEEP] = n1_latch;
+	suspend(); msleep(30);
+	CHECK(!touched, "register access after a foreign interrupt while asleep");
+	touched = false; foreign(24, "asleep"); msleep(30);
+	CHECK(!touched && !*reg32(IMR0_8125), "asleep: registers touched %u, IMR0 %08x", touched, *reg32(IMR0_8125));
+	CHECK(!resume(), "resume fails"); revive("resume");
+	/* The same with the interface down */
+	shut(); suspend();
+	CHECK(!irqs_held, "setup: the vector is still requested");
+	CHECK(!resume(), "resume fails"); reopen(); revive("reopen");
+}
+static void nic_shutdown(void)
+{
+	const u32 flags = ftp->flags; /* the interrupt mode, which shutdown gives up */
+	rtl8125_shutdown(pci);
+	ftp->flags = flags;
+}
+static void shutdown_over(void) { rtnl_lock(); netif_device_attach(fdev); dev_close(fdev); rtnl_unlock(); }
+/* While suspend or shutdown runs, frames still arrive. The line stays asserted until the driver masks or acknowledges: refusing
+ * it is a storm. */
+static u32 n1_own, n1_none;
+static void n1_frame(void)
+{
+	unsigned long fl;
+	u32 n = 0;
+	spin_lock_irqsave(&nic.lock, fl); *reg32(ISR0_8125) |= RxOK; spin_unlock_irqrestore(&nic.lock, fl);
+	while (*reg32(ISR0_8125) & *reg32(IMR0_8125) && n++ < 1000) {
+		local_irq_save(fl); n1_own++; n1_none += irq_fn[0](1, irq_arg[0]) == IRQ_NONE; local_irq_restore(fl);
+	}
+}
+static void n1c(void)
+{
+	static const struct { enum point at; void (*stop)(void); } t[] = {
+		{ P_CARRIER_OFF, suspend }, { P_NAPI_OFF, suspend }, { P_DETACH, suspend }, { P_CARRIER_OFF, nic_shutdown } };
+	u32 i;
+	timer_on = true;
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
+		link_up(); traffic("before");
+		n1_own = n1_none = 0;
+		step[t[i].at] = n1_frame;
+		t[i].stop();
+		CHECK(!step[t[i].at] && (n1_own || t[i].at != P_CARRIER_OFF), "setup: no interrupt meanwhile");
+		CHECK(!n1_none, "%s: %u of %u interrupts of the NIC itself refused", t[i].stop == suspend ? "suspend" : "shutdown", n1_none, n1_own);
+		CHECK(n1_own < 1000, "the handler claims an interrupt and leaves it asserted");
+		msleep(30);
+		CHECK(!touched && !*reg32(IMR0_8125), "asleep: registers touched %u, IMR0 %08x", touched, *reg32(IMR0_8125));
+		if (t[i].stop == suspend) CHECK(!resume(), "resume fails"); else { shutdown_over(); reopen(); }
+		revive("after");
+	}
+}
+
+/* The NIC is stopped, and another device interrupts just before the detach. The handler finds a late timer event, which
+ * makes it unmask the NIC, and a link change comes. After the detach nobody would take that interrupt. */
+static bool n1_in;
+static void n1_link(void) { *reg32(ISR0_8125) |= LinkChg; }
+static void n1_hold(void) { smp_store_release(&n1_in, true); WAIT(!netif_device_present(fdev), 200); udelay(200); }
+static void n1_enter(u32 event)
+{
+	unsigned long fl;
+	spin_lock_irqsave(&nic.lock, fl); *reg32(ISR0_8125) |= event; spin_unlock_irqrestore(&nic.lock, fl);
+	irq_raise(1);
+	CHECK(WAIT(smp_load_acquire(&n1_in), 500), "setup: no handler");
+}
+static void n1_timer(void) { ftp->keep_intr_cnt = 0; step[P_HANDLER] = n1_hold; step[P_IRQ_OFF] = n1_link; n1_enter(PCSTimeout); }
+static void n1d(void)
+{
+	timer_on = true; link_up(); traffic("before");
+	step[P_PTP_CTRL] = n1_timer; /* between the stop and the detach */
+	suspend();
+	CHECK(!step[P_PTP_CTRL] && !step[P_HANDLER] && !step[P_IRQ_OFF], "setup: no interrupt");
+	CHECK(!*reg32(IMR0_8125), "asleep with IMR0 %08x", *reg32(IMR0_8125));
+	CHECK(!refused, "an interrupt after the detach is refused");
+	msleep(30);
+	CHECK(!touched, "register access while asleep");
+	CHECK(!resume(), "resume fails"); revive("resume");
+}
+/* The same while open still has the NIC marked as down, or just after open has waited for the handler: it must not leave the
+ * link interrupt masked that open arms next. */
+static void n1_armed(void) { smp_store_release(&n1_in, true); WAIT(*reg32(IMR0_8125) & LinkChg, 100); }
+static void n1_open(void) { step[P_IRQ_OFF] = n1_armed; n1_enter(LinkChg); }
+static void n1e(void)
+{
+	static const enum point p[] = { P_PTP_CTRL, P_SYNCED };
+	u32 i;
+	timer_on = true; link_up();
+	for (i = 0; i < ARRAY_SIZE(p); i++) {
+		shut();
+		n1_in = false; step[p[i]] = n1_open;
+		reopen();
+		CHECK(n1_in || i, "setup: no interrupt");
+		step[p[i]] = NULL; h_synchronize_irq(0);
+		CHECK(WAIT(*reg32(IMR0_8125) & LinkChg, 200), "open leaves the link interrupt masked: IMR0 %08x", *reg32(IMR0_8125));
+		revive("after");
+	}
+}
+
+/* netconsole with no_console_suspend sends, and polls the NIC, only while the device is present. So detach before NAPI
+ * stops. But the handler of a shared interrupt refuses all interrupts from the detach on, so there the NIC must be
+ * quiet first. */
+static void n4_stopping(void) { CHECK(!netif_device_present(fdev), "netpoll may poll a NIC that suspend is stopping"); }
+static void n4_detach(void)
+{
+	CHECK(napi_off[0] && !*reg32(IMR0_8125) && !nic.cmd, "detached with NAPI %s, IMR0 %08x, ChipCmd %02x", napi_off[0] ? "off" : "on", *reg32(IMR0_8125), nic.cmd);
+}
+static void n4_queues(void) { CHECK(!stopped(0), "the queues are stopped before NAPI, which makes netpoll poll"); }
+static void n4(void)
+{
+	const bool shared = !(ftp->flags & (RTL_MSI | RTL_MSIX));
+	timer_on = one; link_up(); traffic("before");
+	step[P_NAPI_OFF] = shared ? n4_queues : n4_stopping;
+	if (shared) step[P_DETACH] = n4_detach;
+	suspend();
+	CHECK(!step[P_NAPI_OFF] && !step[P_DETACH] && !netif_device_present(fdev), "setup: no suspend");
+	CHECK(!resume() && netif_device_present(fdev), "resume fails");
+	revive("resume");
+}
+
+/* Suspend turns timestamping off with NAPI stopped, because the messages of that can end in netpoll too, and before the
+ * rings are rebuilt, because that takes the frame that waits for its timestamp. */
+static void n5_off(void)
+{
+	u32 i, on = 0;
+	for (i = 0; i < ftp->irq_nvecs; i++) on += !napi_off[i];
+	CHECK(!on && left(0) == 1, "timestamping goes off with %u NAPIs on and %u frames in the ring", on, left(0));
+}
+static void n5(void)
+{
+	timer_on = one; link_up(); traffic("before");
+	stamp_set(STAMP_ON);
+	CHECK(stamp_send(), "setup: no request");
+	step[P_PTP_CTRL] = n5_off;
+	suspend();
+	CHECK(!step[P_PTP_CTRL] && !*(u16 *)reg32(PTP_CTRL_8125), "suspend leaves timestamping on");
+	CHECK(!left(0), "asleep with %u skbs", left(0));
+	CHECK(!resume(), "resume fails"); revive("resume");
+}
+
+/* Reading the statistics asks the NIC for its counters, but not while it sleeps or after shutdown. */
+static struct rtl8125_counters *n3_tally;
+static bool n3_setup(void)
+{
+	timer_on = one;
+	if (one) link_up();
+	n3_tally = dma_alloc_coherent(&pdev->dev, sizeof(*n3_tally), &ftp->tally_paddr, GFP_KERNEL);
+	fdev->tstats = netdev_alloc_pcpu_stats(struct pcpu_sw_netstats);
+	if (!CHECK(n3_tally && fdev->tstats, "setup: no memory")) return false;
+	n3_tally->tx_errors = cpu_to_le64(7);
+	WRITE_ONCE(ftp->tally_vaddr, n3_tally);
+	return true;
+}
+static void n3_done(void)
+{
+	WRITE_ONCE(ftp->tally_vaddr, NULL); msleep(20); synchronize_net();
+	free_percpu(fdev->tstats); fdev->tstats = NULL;
+	dma_free_coherent(&pdev->dev, sizeof(*n3_tally), n3_tally, ftp->tally_paddr);
+}
+static void n3_read(const char *when, bool awake)
+{
+	struct rtnl_link_stats64 st;
+	u32 n = reg_reads + reg_writes;
+	dev_get_stats(fdev, &st);
+	n = reg_reads + reg_writes - n;
+	CHECK(awake ? n : !n, "%s: %u register accesses", when, n);
+	CHECK(st.tx_errors == 7, "%s: tx_errors is %llu", when, st.tx_errors);
+}
+static void n3a(void)
+{
+	if (!n3_setup()) return;
+	wait_idle();
+	n3_read("up", true);
+	suspend(); n3_read("up, suspended", false); CHECK(!resume(), "resume fails"); revive("resume");
+	wait_idle(); n3_read("resumed", true);
+	shut(); n3_read("down", true);
+	suspend(); n3_read("down, suspended", false); CHECK(!resume() && netif_device_present(fdev), "resume fails");
+	nic_shutdown(); n3_read("down, shut down", false); shutdown_over();
+	reopen(); revive("reopen"); wait_idle();
+	nic_shutdown(); n3_read("up, shut down", false); shutdown_over();
+	reopen(); revive("after");
+	n3_done();
+}
+/* A reader is in the middle of it when the NIC goes to sleep. */
+static DECLARE_COMPLETION(n3_in);
+static DECLARE_COMPLETION(n3_out);
+static bool n3_go;
+static void n3_stall(void)
+{
+	u32 i;
+	complete(&n3_in);
+	for (i = 0; i < 1500 && !READ_ONCE(n3_go); i++) mdelay(1);
+}
+static int n3_reader(void *unused) { struct rtnl_link_stats64 st; dev_get_stats(fdev, &st); kthread_complete_and_exit(&n3_out, 0); }
+static void n3_race(const char *when, void (*sleep)(void))
+{
+	u32 n;
+	reinit_completion(&n3_in); reinit_completion(&n3_out); n3_go = false;
+	step[P_DUMP] = n3_stall;
+	if (!CHECK(!IS_ERR(kthread_run_on_cpu(n3_reader, NULL, NIC_CPU, "reader%u")), "setup: no thread")) return;
+	if (!CHECK(wait_for_completion_timeout(&n3_in, HZ), "%s: the statistics do not ask the NIC", when)) step[P_DUMP] = NULL;
+	sleep();
+	n = reg_reads + reg_writes;
+	WRITE_ONCE(n3_go, true);
+	wait_for_completion(&n3_out);
+	n = reg_reads + reg_writes - n;
+	CHECK(!n, "%s: a reader goes on with %u register accesses", when, n);
+}
+static void n3b(void)
+{
+	if (!n3_setup()) return;
+	n3_race("suspend", suspend); CHECK(!resume(), "resume fails"); revive("resume");
+	shut();
+	n3_race("suspend while down", suspend); CHECK(!resume(), "resume fails");
+	n3_race("shutdown while down", nic_shutdown); shutdown_over();
+	reopen(); revive("reopen");
+	n3_race("shutdown", nic_shutdown); shutdown_over();
+	reopen(); revive("after");
+	n3_done();
+}
+
+/* The interrupt handlers of MSI and MSI-X write the same registers as before, for a received frame and a sent one. */
+static void n2(void)
+{
+	timer_on = one; link_up(); wait_idle();
+	trace_start();
+	nic_rx(0); nic_irq(0);
+	CHECK(WAIT(READ_ONCE(rx_ok[0]) == 1 && idle(), 1000), "setup: no frame");
+	trace_end("receive", one ? 59 : 3, one ? 0xb63966a9 : 0x884aca9d);
+	trace_start();
+	send(0, false, false); complete_tx_done(0, ALL); wait_idle();
+	trace_end("send", one ? 60 : 4, one ? 0x39459cd2 : 0x20695197);
+}
+
+/* ---- Wake-on-LAN ---- */
+/* The magic packet works on every chip. RSS, PTP, the RX descriptors (see setup) and the queues stay those of the chip. */
+#define MAGIC (nic.mac[0xC0B6 / 2] & 1)
+static void m2_set(u32 opts)
+{
+	struct ethtool_wolinfo wol = { .wolopts = opts };
+	rtnl_lock(); CHECK(!rtl8125_ethtool_ops.set_wol(fdev, &wol), "ethtool -s wol fails"); rtnl_unlock();
+}
+static void m2(void)
+{
+	const bool ab = ftp->mcfg <= CFG_METHOD_5;
+	struct hwtstamp_config c = {};
+	struct ethtool_wolinfo wol = {};
+	u32 i;
+	CHECK(!!(ftp->flags & EnablePtp) == ab && !!(ftp->flags & EnableRss) == !one, "flags %08x", ftp->flags);
+	CHECK(!!ftp->ptp_clock == ab && (stamp_ioctl(SIOCGHWTSTAMP, &c) == (ab ? 0 : -EOPNOTSUPP)), "the PTP clock is wrong");
+	CHECK(ftp->wol_opts & WAKE_MAGIC, "the driver does not see that the firmware left the magic packet on");
+	CHECK(!MAGIC, "the magic packet is on while the interface is up");
+	for (i = 0; i < 2; i++) {
+		m2_set(i ? WAKE_MAGIC : 0);
+		rtl8125_ethtool_ops.get_wol(fdev, &wol);
+		CHECK(wol.wolopts == (i ? WAKE_MAGIC : 0), "ethtool shows wol %x", wol.wolopts);
+		shut(); CHECK(MAGIC == i, "closed with wol %s: the magic packet is %s", i ? "g" : "d", MAGIC ? "on" : "off");
+		reopen(); CHECK(!MAGIC, "reopen leaves the magic packet on");
+		suspend(); CHECK(MAGIC == i, "suspended with wol %s: the magic packet is %s", i ? "g" : "d", MAGIC ? "on" : "off");
+		CHECK(!resume(), "resume fails");
+	}
+}
+
+/* A closed NIC follows every change of wol from one suspend to the next. The other bits of the register stay. */
+static void m3(void)
+{
+	static const u32 opts[] = { WAKE_MAGIC, WAKE_MAGIC | WAKE_PHY, WAKE_PHY, WAKE_MAGIC, 0 };
+	u16 *reg = &nic.mac[0xC0B6 / 2], want;
+	u32 i;
+	CHECK(ftp->wol_opts & WAKE_MAGIC, "the driver does not see that the firmware left the magic packet on");
+	shut();
+	*reg = 0xa5a4; /* as after the probe */
+	for (i = 0; i < ARRAY_SIZE(opts); i++) {
+		if (i) m2_set(opts[i]); /* the first time it is what the probe found */
+		suspend();
+		want = 0xa5a4 | !!(opts[i] & WAKE_MAGIC);
+		CHECK(*reg == want, "suspend %u while closed, wol %x: 0xC0B6 is %04x, want %04x", i, ftp->wol_opts, *reg, want);
+		CHECK(!resume(), "resume fails");
+	}
+	reopen(); CHECK(!MAGIC, "open leaves the magic packet on");
+}
+
+/* By default a RTL8125B with 32 vectors and MSI-X, on a system where the DMA address is the physical one. */
+enum { INTX = 1, OFFSET = 2, BOUNCE = 4 };
+static const struct test_case { const char *name; void (*run)(void); u32 mcfg, nvecs, how; } cases[] = {
 	{ "L1", l1 }, { "L2", l2 }, { "L3", l3 }, { "L4a", l4a }, { "L4b", l4b }, { "L4c", l4c }, { "L5", l5 }, { "L6", l6 }, { "L6b", l6b }, { "L7", l7 },
 	{ "L8", l8 }, { "L9", l9 }, { "L10", l10 }, { "L11", l11 }, { "L12", l12 }, { "L13", l13, CFG_METHOD_3, 1 }, { "L14", l14 },
 	{ "T1", t1 }, { "T2", t2 }, { "T3", t3 }, { "T4", t4 }, { "T5", t5 }, { "T6", t6 },
@@ -1920,6 +2899,21 @@ static const struct test_case { const char *name; void (*run)(void); u32 mcfg, n
 	{ "W1", w1 }, { "W2", w2 }, { "W3", w3 }, { "W4", w4 }, { "W5", w5 }, { "M1", m1 },
 	{ "I1", i1, CFG_METHOD_5, 1 }, { "I2", i2, CFG_METHOD_3, 1 }, { "I3", i3, CFG_METHOD_8, 1 }, { "I4", i4, CFG_METHOD_3, 1 },
 	{ "I5a", i5 }, { "I5b", i5, CFG_METHOD_5, 22 }, { "I6a", i6, CFG_METHOD_3, 1 }, { "I6b", i6, CFG_METHOD_5, 1 },
+	/* x: with INTx, which has code of its own */
+	{ "L13x", l13, CFG_METHOD_3, 1, INTX }, { "I1x", i1, CFG_METHOD_5, 1, INTX }, { "I2x", i2, CFG_METHOD_3, 1, INTX },
+	{ "I3x", i3, CFG_METHOD_8, 1, INTX }, { "I4x", i4, CFG_METHOD_3, 1, INTX }, { "I6x", i6, CFG_METHOD_5, 1, INTX },
+	{ "F1", f1 }, { "F2", f2 }, { "F3", f3 }, { "F4", f4 }, { "F5", f5 },
+	{ "S1", s1 }, { "S2", s2 }, { "S3", s3 }, { "S3b", s3, CFG_METHOD_8 }, { "S3c", s3, CFG_METHOD_10, 1 }, { "S4a", s4a }, { "S4b", s4b }, { "S5", s5 }, { "S5b", s5, CFG_METHOD_8 },
+	{ "B1", b1 }, { "B1b", b1, 0, 0, OFFSET }, { "B1c", b1, 0, 0, BOUNCE }, { "B2", b2 }, { "B3", b3 },
+	{ "O1", o1 }, { "O1b", o1, CFG_METHOD_5, 1 }, { "O2a", o2a }, { "O2b", o2b }, { "O3", o3 },
+	{ "N1a", n1a, CFG_METHOD_5, 1, INTX }, { "N1b", n1b, CFG_METHOD_5, 1, INTX }, { "N1c", n1c, CFG_METHOD_5, 1, INTX },
+	{ "N1c1", n1c, CFG_METHOD_5, 1 }, { "N1d", n1d, CFG_METHOD_5, 1, INTX }, { "N1e", n1e, CFG_METHOD_5, 1, INTX },
+	{ "N2", n2 }, { "N2b", n2, CFG_METHOD_5, 22 }, { "N2c", n2, CFG_METHOD_5, 1 },
+	{ "N3a", n3a }, { "N3ax", n3a, CFG_METHOD_5, 1, INTX }, { "N3b", n3b }, { "N3bx", n3b, CFG_METHOD_5, 1, INTX },
+	{ "N4", n4 }, { "N4b", n4, CFG_METHOD_5, 1 }, { "N4x", n4, CFG_METHOD_5, 1, INTX },
+	{ "N5", n5 }, { "N5b", n5, CFG_METHOD_5, 1 }, { "N5x", n5, CFG_METHOD_5, 1, INTX },
+	{ "M2", m2 }, { "M2b", m2, CFG_METHOD_2, 1 }, { "M2c", m2, CFG_METHOD_8 }, { "M2d", m2, CFG_METHOD_8, 1 }, { "M2e", m2, CFG_METHOD_10, 1 },
+	{ "M3", m3 }, { "M3b", m3, CFG_METHOD_2, 1 }, { "M3c", m3, CFG_METHOD_10, 1 },
 };
 
 /* What rtl8125_init_board() and rtl8125_probe() do, without PCI. */
@@ -1928,7 +2922,7 @@ static int setup(const struct test_case *c)
 	const u32 mcfg = c->mcfg ?: CFG_METHOD_5, nvecs = c->nvecs ?: 32;
 	u32 i, q;
 	int rc;
-	one = nvecs == 1; bp = mcfg == CFG_METHOD_8;
+	one = nvecs == 1; bp = mcfg >= CFG_METHOD_8;
 	if (one) nrx = ntx = 1;
 	ptr_mask = bp ? ALL : U16_MAX;
 	rxfmt = !bp ? 3 : one ? 1 : 4;
@@ -1942,6 +2936,13 @@ static int setup(const struct test_case *c)
 	pdev->dev.dma_mask = &pdev->dev.coherent_dma_mask;
 	dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
 	pdev->dev.dma_coherent = true; /* the model writes through the cache */
+	if (c->how == OFFSET) { /* the RAM starts at 1 GB. The device frees the map. */
+		struct bus_dma_region *m = kcalloc(2, sizeof(*m), GFP_KERNEL);
+		if (!m) return -ENOMEM;
+		m->cpu_start = SZ_1G; m->size = 1ull << 40; m->offset = SZ_16M; m->dma_start = m->cpu_start - m->offset;
+		pdev->dev.dma_range_map = m;
+	}
+	if (c->how == BOUNCE) pdev->dev.bus_dma_limit = pdev->dev.dma_io_tlb_mem->end - 1;
 	if (!(fdev = alloc_etherdev_mq(sizeof(*ftp), R8125_MAX_QUEUES))) return -ENOMEM;
 	SET_NETDEV_DEV(fdev, &pdev->dev);
 	ftp = netdev_priv(fdev);
@@ -1952,6 +2953,8 @@ static int setup(const struct test_case *c)
 	ftp->irq_nvecs = nvecs;
 	pci_set_drvdata(pci, fdev);
 	spin_lock_init(&ftp->phy_lock);
+	if (c->how != INTX) rtl8125_set_flag(ftp, one ? RTL_MSI : RTL_MSIX); /* as rtl8125_msi_allocate_interrupts() */
+	if (c->run == m2 || c->run == m3) { nic.mac[0xC0B6 / 2] = 1; *(u8 *)reg32(Config1) = PMEnable; } /* the firmware left it on */
 	rtl8125_init_software_variable(fdev);
 	if (ftp->HwCurrIsrVer != (one ? 1 : bp ? 4 : 2) || ftp->num_rx_rings != nrx || ftp->num_tx_rings != ntx ||
 	    ftp->RxDescType != (rxfmt == 1 ? RX_DESC_RING_TYPE_1 : rxfmt == 3 ? RX_DESC_RING_TYPE_3 : RX_DESC_RING_TYPE_4) ||
@@ -1989,12 +2992,17 @@ static void teardown(void)
 		rtnl_lock(); dev_close(fdev); netdev_rx_handler_unregister(fdev); rtnl_unlock();
 		for (q = 0; q < TXQ; q++) CHECK(!left(q), "close: TX queue %u leaks %u skbs", q, left(q));
 		CHECK(!atomic_read(&rx_pages), "close: %d RX buffers leak", atomic_read(&rx_pages));
+		CHECK(!irqs_held, "close: the vectors %08lx are still requested", irqs_held);
+		if (strict) rx_books("last close");
+		CHECK(stamp_clean(), "close: a timestamp is still pending");
+		CHECK(!refused, "%u interrupts of the NIC itself refused", refused);
 		unregister_netdev(fdev);
 		rtl8125_cancel_all_schedule_work(ftp);
 		for (q = 0; q < 32; q++) h_synchronize_irq(q);
 	}
 	hrtimer_cancel(&nic_timer);
 	CHECK(!log_maps || !mapped(), "close: %u TX buffers stay mapped", mapped());
+	rx_sweep();
 	if (fdev) { kfree((void __force *)ftp->mmio_addr); free_netdev(fdev); }
 	if (pdev) platform_device_unregister(pdev);
 	kfree(pci);

@@ -1,0 +1,140 @@
+From a746f81a13e325ee827062d33b39e21b752a3868 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Tue, 29 Dec 2026 02:08:32 +0900
+Subject: [PATCH] r8125: pad every short frame that the NIC can choke on
+
+The transmitter of the RTL8125 can hang on a frame that ends inside the
+headers it parses (https://bugzilla.kernel.org/show_bug.cgi?id=209839,
+confirmed by Realtek there). The captures in that report hold a 39-byte
+TCP fragment and a short fragment whose data looks like UDP port 319.
+r8169 and Realtek's driver work around it. This driver does so only in
+part:
+
+- It pads only UDP. Pad all frames without checksum offload to 60 bytes.
+- A UDP frame with checksum offload is not padded at all. For the PTP
+  ports 319 and 320, compute the checksum in software and pad to 47 bytes
+  from the UDP header on. Like Realtek's driver, do this only on the
+  RTL8125A and B. Without offload the rule stays on every chip, as before.
+- The length of the UDP part covers only the linear part of the skb. A
+  frame with page fragments gets too much padding, or too little if its
+  UDP header is in a fragment, as for a packet socket with a TX ring.
+
+Offloaded frames under 60 bytes to other ports stay as they are: their
+headers are complete and no failure is known. TCP and TSO frames run the
+same code as before.
+---
+ src/r8125_n.c | 76 +++++++++++++++++++++++++++++++++++----------------
+ 1 file changed, 53 insertions(+), 23 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 4879dbb..9c26ec7 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -12798,7 +12798,7 @@ static __always_inline bool rtl8125_require_pad_ptp_pkt(struct rtl8125_private *
+ }
+ */
+ 
+-static inline bool rtl8125_skb_is_udp(struct sk_buff * const skb)
++static __always_inline bool rtl8125_skb_is_udp(struct sk_buff * const skb)
+ {
+         int no = skb_network_offset(skb);
+         struct ipv6hdr *i6h, _i6h;
+@@ -12818,27 +12818,39 @@ static inline bool rtl8125_skb_is_udp(struct sk_buff * const skb)
+ 
+ /* Patch to work around HW defect on (certain) 8125 chips: break under heavy UDP laod */
+ #define MIN_PATCH_LEN (47)
+-static unsigned int
+-rtl8125_udp_padto(struct sk_buff * const skb, const u32 len)
++#define skb_transport_offset(skb) (skb->head + skb->transport_header - skb->data)
++
++/* A PTP event or general port */
++static __always_inline bool rtl8125_is_ptp_port(const __be16 dest)
+ {
+-        unsigned int padto = 0; //, len = skb->len;
+-        const unsigned int trans_data_len = skb_tail_pointer(skb) - skb_transport_header(skb);
++        return dest == htons(319) || dest == htons(320);
++}
+ 
+-        if (trans_data_len >= offsetof(struct udphdr, len) &&
+-                trans_data_len < MIN_PATCH_LEN) {
+-                u16 dest = ntohs(udp_hdr(skb)->dest);
++/*
++ * The transmitter can hang on a frame that ends inside the headers it parses (kernel bug 209839, with IP
++ * fragments): pad to ETH_ZLEN, a complete UDP header, and MIN_PATCH_LEN bytes from it on for a PTP port.
++ * udp_offset: of the UDP header, 0 for other frames. Out of line for the hot path.
++ */
++static noinline bool
++rtl8125_pad_short_frame(struct sk_buff * const skb, const u32 udp_offset)
++{
++        u32 padto = ETH_ZLEN;
+ 
+-                /* dest is a standard PTP port */
+-                if (dest == 319 || dest == 320)
+-                        padto = len + MIN_PATCH_LEN - trans_data_len;
+-        }
++        /* The NIC may include the padding in the checksum. */
++        if (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))
++                return true;
+ 
+-        if (trans_data_len < sizeof(struct udphdr))
+-                padto = max_t(unsigned int, padto, (len + sizeof(struct udphdr) - trans_data_len));
+-        return max_t(unsigned int, padto, ETH_ZLEN);
+-}
++        /* A frame from a tunnel can have a transport header before its start: a huge offset. */
++        if (udp_offset && udp_offset <= skb->len) {
++                __be16 _dest;
++                const __be16 * const dest = skb_header_pointer(skb, udp_offset + offsetof(struct udphdr, dest),
++                                                               sizeof(_dest), &_dest);
+ 
+-#define skb_transport_offset(skb) (skb->head + skb->transport_header - skb->data)
++                padto = max_t(u32, padto, udp_offset +
++                              (dest && rtl8125_is_ptp_port(*dest) ? MIN_PATCH_LEN : sizeof(struct udphdr)));
++        }
++        return __skb_put_padto(skb, padto, false);
++}
+ 
+ static __always_inline bool
+ rtl8125_tso_csum_v2(const struct rtl8125_private *tp, struct sk_buff * const skb,
+@@ -12884,18 +12896,36 @@ rtl8125_tso_csum_v2(const struct rtl8125_private *tp, struct sk_buff * const skb
+ 
+                 if (likely(ip_protocol == IPPROTO_TCP))
+                         opts[1] |= TxTCPCS_C;
+-                else if (ip_protocol == IPPROTO_UDP)
+-                        opts[1] |= TxUDPCS_C;
+-                else
++                else if (ip_protocol == IPPROTO_UDP) {
++                        const u32 offset = skb_transport_offset(skb);
++
++                        /* Realtek's driver does this only on the RTL8125A and B. Without checksum
++                         * offload, below, this driver has always done it on every chip.
++                         */
++                        if (unlikely(skb->len - offset < MIN_PATCH_LEN) &&
++                            rtl8125_is_ptp_port(udp_hdr(skb)->dest) && is_8125AB(tp)) {
++                                opts[1] &= ~(TxIPCS_C | TxIPV6F_C);
++                                return rtl8125_pad_short_frame(skb, offset);
++                        }
++                        opts[1] |= TxUDPCS_C | offset << TCPHO_SHIFT;
++                        return 0;
++                } else
+                         WARN_ON_ONCE(1);
+ 
+                 opts[1] |= (skb_transport_offset(skb) << TCPHO_SHIFT);
+                 return 0;
+         }
+         len = skb->len;
+-        if (unlikely(len < 128 + MIN_PATCH_LEN && //is_8125AB(tp) &&
+-                rtl8125_skb_is_udp(skb) && skb_transport_header_was_set(skb)))
+-                return __skb_put_padto(skb, rtl8125_udp_padto(skb, len), false);
++        if (unlikely(len < 128 + MIN_PATCH_LEN)) {
++                const u32 offset = rtl8125_skb_is_udp(skb) && skb_transport_header_was_set(skb) ?
++                                   skb_transport_offset(skb) : 0;
++
++                /* Without a linear UDP header, rtl8125_pad_short_frame() looks at the port. */
++                if (len < ETH_ZLEN ||
++                    (offset && len - offset < MIN_PATCH_LEN &&
++                     (skb_headlen(skb) < offset + sizeof(struct udphdr) || rtl8125_is_ptp_port(udp_hdr(skb)->dest))))
++                        return rtl8125_pad_short_frame(skb, offset);
++        }
+         return 0;
+ }
+ 

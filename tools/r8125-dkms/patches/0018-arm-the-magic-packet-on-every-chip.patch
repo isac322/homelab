@@ -1,0 +1,115 @@
+From ad83128efcd991f6d411d4e671644007f33c3c37 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Tue, 29 Dec 2026 02:08:39 +0900
+Subject: [PATCH] r8125: arm the magic packet on every chip
+
+WAKEUP_MAGIC_PACKET_V3 is a flag, 1 << 5, and further down in r8125.h a
+macro with the value 3. The macro wins, so setting the flag turns on
+EnableRss and EnablePtp, and testing it asks whether RSS or PTP is on. On
+an RTL8125D, and on an RTL8125BP without RSS, that is not the case:
+"ethtool -s ... wol g" is accepted and shown, but the NIC is never armed.
+
+Remove the flag and always write the register, as r8169 does. (Realtek's
+driver leaves out the RTL8125BP. This one wrote it there with RSS on.) Set
+EnablePtp for the RTL8125A openly, which had it through this accident, so
+that nothing changes for the RTL8125A and B.
+
+A closed interface sets the bit only in close. If it was never open since
+the probe, or "wol" changed since, the bit is wrong when the system goes to
+sleep. Set it in suspend.
+---
+ src/r8125.h   |  8 --------
+ src/r8125_n.c | 15 +++++----------
+ 2 files changed, 5 insertions(+), 18 deletions(-)
+
+diff --git a/src/r8125.h b/src/r8125.h
+index a2e55ce..a7b5e40 100755
+--- a/src/r8125.h
++++ b/src/r8125.h
+@@ -1417,7 +1417,6 @@ enum r8125_flag {
+ 
+ #define MSI_ATTR RTL_MSI
+ #define MSIX_ATTR RTL_MSIX
+-#define WAKEUP_MAGIC_PACKET_V3_ATTR WAKEUP_MAGIC_PACKET_V3
+ 
+ enum rtl_flags {
+         EnableRss                       = (1 << 0),
+@@ -1425,7 +1424,6 @@ enum rtl_flags {
+         PtpMasterMode                   = (1 << 2),
+         RTL_MSI                         = (1 << 3),
+         RTL_MSIX                        = (1 << 4),
+-        WAKEUP_MAGIC_PACKET_V3          = (1 << 5),
+         HwHasWrRamCodeToMicroP          = (1 << 6),
+         EEPROM_TYPE_93C46               = (1 << 7),     // 128 is also length of EEPROM
+         EEPROM_TYPE_93C56               = (1 << 8),     // 256 is also length of EEPROM
+@@ -2122,11 +2120,6 @@ enum mcfg {
+ #define OOB_CMD_DRIVER_STOP 0x06
+ #define OOB_CMD_SET_IPMAC   0x41
+ 
+-#define WAKEUP_MAGIC_PACKET_NOT_SUPPORT (0)
+-#define WAKEUP_MAGIC_PACKET_V1 (1)
+-#define WAKEUP_MAGIC_PACKET_V2 (2)
+-#define WAKEUP_MAGIC_PACKET_V3 (3)
+-
+ //Ram Code Version
+ #define NIC_RAMCODE_VERSION_CFG_METHOD_2 (0x0b11)
+ #define NIC_RAMCODE_VERSION_CFG_METHOD_3 (0x0b33)
+@@ -2180,7 +2173,6 @@ void rtl8125_clear_set_mac_ocp_bit(const struct rtl8125_private * const, const u
+ 
+ #define is_8125A(tp) ((tp->mcfg & CFG_METHOD_2) == CFG_METHOD_2)
+ #define is_8125B(tp) ((tp->mcfg & CFG_METHOD_4) == CFG_METHOD_4)
+-#define is_8125BP(tp) ((tp->mcfg & CFG_METHOD_8) == CFG_METHOD_8)
+ #define is_8125D(tp) ((tp->mcfg & CFG_METHOD_10) == CFG_METHOD_10)
+ #define is_8125AB(tp) (tp->mcfg <= CFG_METHOD_5)
+ #define is_8125BPD(tp) (tp->mcfg >= CFG_METHOD_8)
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index af7f80e..d3d7325 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -2431,9 +2431,6 @@ rtl8125_hw_d3_para(struct rtl8125_private *tp)
+ static void
+ rtl8125_set_magic_packet(const struct rtl8125_private *tp, const bool enable)
+ {
+-        //if (tp->mcfg == CFG_METHOD_8 || tp->mcfg == CFG_METHOD_9)
+-        if (! rtl8125_flag_is_set(tp, WAKEUP_MAGIC_PACKET_V3))
+-                return;
+         if (enable)
+                 rtl8125_set_mac_ocp_bit(tp, 0xC0B6, BIT_0);
+         else
+@@ -2469,8 +2466,7 @@ rtl8125_get_hw_wol(struct rtl8125_private *tp)
+         if (options & LinkUp)
+                 wol_opts |= WAKE_PHY;
+ 
+-        if (rtl8125_flag_is_set(tp, WAKEUP_MAGIC_PACKET_V3)
+-                && (rtl8125_mac_ocp_read(tp, 0xC0B6) & BIT_0))
++        if (rtl8125_mac_ocp_read(tp, 0xC0B6) & BIT_0)
+                 wol_opts |= WAKE_MAGIC;
+ 
+         options = RTL_R8(tp, Config5);
+@@ -9837,15 +9833,12 @@ rtl8125_init_software_variable(struct net_device *dev)
+         if (timer_count)
+                 rtl8125_set_flag(tp, UseIntrTimer);
+ 
+-        //if (tp->mcfg != CFG_METHOD_8 && tp->mcfg != CFG_METHOD_9)
+-        if (!is_8125BP(tp))
+-                rtl8125_set_flag(tp, WAKEUP_MAGIC_PACKET_V3);
+-
+         tp->sw_ram_code_ver = rtl_chip_info[chipset].sw_ram_code_ver;
+         rtl8125_check_hw_phy_mcu_code_ver(tp);
+ 
+ #ifdef ENABLE_PTP_SUPPORT
+-        if (is_8125B(tp))
++        /* Realtek's driver has no PTP for the RTL8125A. This one always turned it on, by accident. */
++        if (is_8125AB(tp))
+                 rtl8125_set_flag(tp, EnablePtp);
+ 
+         if (enable_ptp_master_mode)
+@@ -13831,6 +13824,8 @@ rtl8125_suspend(struct device *device)
+         /* Wait for rtl8125_get_stats64(). */
+         synchronize_net();
+         if (!netif_running(dev)) {
++                /* Only close sets it, and the probe clears it. */
++                rtl8125_set_magic_packet(tp, tp->wol_opts & WAKE_MAGIC);
+                 rtnl_unlock();
+                 goto out;
+         }

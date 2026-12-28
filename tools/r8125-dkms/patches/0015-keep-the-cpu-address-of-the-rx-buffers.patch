@@ -1,0 +1,237 @@
+From 311ce0396f5e00444b4c93798473f9079821929f Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Tue, 29 Dec 2026 02:08:33 +0900
+Subject: [PATCH] r8125: keep the CPU address of the RX buffers
+
+The driver stores only the DMA address of an RX buffer and turns it into a
+CPU address and a page with phys_to_virt() and phys_to_page(). It also
+passes the page pointer to dma_unmap_page(). This works only where a DMA
+address is the physical address. Behind an IOMMU, a bounce buffer
+(swiotlb) or a bus with an offset the driver reads and frees foreign
+memory and never unmaps anything.
+
+Store both addresses next to each other. Copy and free by the CPU address,
+unmap by the DMA address. Now that the unmap is real:
+
+- Turn bus mastering off before the buffers are freed, in case the reset
+  of the NIC timed out.
+- Do not take a DMA address of 0 for "already closed".
+- ENABLE_LARGE_PAGES: check the result of the allocation.
+
+rtl8125_rx_copy() reads the descriptor and rx_fcs_check only when it needs
+them. With that a received frame costs 5 instructions less than before.
+---
+ src/r8125.h   | 15 +++++----------
+ src/r8125_n.c | 51 +++++++++++++++++++++++++++++----------------------
+ 2 files changed, 34 insertions(+), 32 deletions(-)
+
+diff --git a/src/r8125.h b/src/r8125.h
+index 80eae6b..a2e55ce 100755
+--- a/src/r8125.h
++++ b/src/r8125.h
+@@ -1879,9 +1879,7 @@ struct rtl8125_tx_ring {
+ #define RX_DESC_ALLOC_SIZE(tp) (NUM_RX_DESC * (tp->RxDescType & 0x3F))
+ 
+ #define rtl8125_rx_config rx_config
+-#define RxDescDmaPhyAddr RxBufferDmaPhyAddr
+ //#define RxPhyAddr RxDescArrayPhyAddr
+-//#define RxDescPhyAddr RxBufferDmaPhyAddr
+ 
+ #ifdef ENABLE_LARGE_PAGES
+ /*
+@@ -1891,13 +1889,11 @@ struct rtl8125_tx_ring {
+ #define GetRxBufferDmaPhyAddr(ring, entry) (ring->RxBufferPhyAddr + entry * (RX_BUF_SIZE + 1))
+ //#define GetRxBufferDmaPhyAddr(tp,ring,ring_index,entry) (ring->RxBufferPhyAddr + entry * (RX_BUF_SIZE + 1))
+ 
+-#define GetRxBufferDmaVirtAddr(tp,ring,ring_index,entry) \
+-        (tp->RxBufferVirtAddr + (RX_BUF_SIZE + 1) * (NUM_RX_DESC * ring_index + entry))
++#define GetRxBufferAddr(ring, entry) ((ring)->RxBufferAddr + (entry) * (RX_BUF_SIZE + 1))
+ //#define SetRxBufferDmaPhyAddr(ring,entry,mapping)
+ #else
+-#define GetRxBufferDmaPhyAddr(ring, entry) ring->RxBufferDmaPhyAddr[entry]
+-//define GetRxBufferDmaPhyAddr(tp,ring,ring_index,entry) ring->RxBufferDmaPhyAddr[entry]
+-//#define SetRxBufferDmaPhyAddr(ring,entry,mapping) ring->RxBufferDmaPhyAddr[entry] = mapping
++#define GetRxBufferDmaPhyAddr(ring, entry) ((ring)->RxBuffer[entry].dma)
++#define GetRxBufferAddr(ring, entry) ((ring)->RxBuffer[entry].addr)
+ #endif
+ 
+ struct rtl8125_rx_ring {
+@@ -1913,11 +1909,10 @@ struct rtl8125_rx_ring {
+ #endif
+ 
+ #ifndef ENABLE_LARGE_PAGES
+-        phys_addr_t RxBufferDmaPhyAddr[NUM_RX_DESC]; // Physical DMA Addresses of RX Ring Buffers
+-        //struct page *RxBufferPageAddr[NUM_RX_DESC];
++        struct { dma_addr_t dma; void *addr; } RxBuffer[NUM_RX_DESC]; /* for the NIC, for the CPU */
+ #else
+         dma_addr_t RxBufferPhyAddr; // Physical DMA Address of single (large) RX Ring Buffer
+-        u32 RxBufferOffset;
++        void *RxBufferAddr; // the same for the CPU
+ #endif
+ /*
+ #ifdef ENABLE_PAGE_REUSE
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 9c26ec7..649a677 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -11704,6 +11704,7 @@ rtl8125_alloc_rx_buffer(struct rtl8125_private * const tp, struct rtl8125_rx_rin
+         netdev_info(tp->dev, "RX buffer alloc (Large Pages, order %d, %d bytes)\n", order, size);
+         //ring->RxBufferPageAddr = page;
+         ring->RxBufferPhyAddr = mapping;
++        ring->RxBufferAddr = page_address(page);
+         return 0;
+ }
+ #endif
+@@ -12304,9 +12305,8 @@ rtl8125_alloc_rx_buffer_page(struct rtl8125_private *const tp, const u8 ring_ind
+                 __free_pages(page, get_order(RX_BUF_SIZE));
+                 return -ENOMEM;
+         }
+-        ring->RxBufferDmaPhyAddr[entry] = mapping;
+-        // No longer required to store the page, using phys_to_virt
+-        //ring->RxBufferPageAddr[entry] = page;
++        ring->RxBuffer[entry].dma = mapping;
++        ring->RxBuffer[entry].addr = page_address(page);
+ #endif
+         /*
+         if (entry < 10)
+@@ -12328,21 +12328,24 @@ rtl8125_rx_clear_ring(const struct rtl8125_private *const tp, struct rtl8125_rx_
+                 //struct RxDesc* desc = rtl8125_get_rxdesc2(tp, ring_index, i);
+ 
+ #ifndef ENABLE_LARGE_PAGES
+-                if (!ring->RxBufferDmaPhyAddr[i])
++                if (!ring->RxBuffer[i].addr)
+                         continue;
+-                page = phys_to_page(ring->RxBufferDmaPhyAddr[i]);
+-                dma_unmap_page_attrs(tp->device, le64_to_cpu(page), RX_BUF_SIZE,
++                page = virt_to_page(ring->RxBuffer[i].addr);
++                dma_unmap_page_attrs(tp->device, GetRxBufferDmaPhyAddr(ring, i), RX_BUF_SIZE,
+                         DMA_FROM_DEVICE, (DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING));
+                 __free_pages(page, get_order(RX_BUF_SIZE));
+-                ring->RxBufferDmaPhyAddr[i] = 0;
++                ring->RxBuffer[i].addr = NULL;
+ #endif
+                 rtl8125_make_unusable_by_asic(tp, desc);
+         }
+ #ifdef ENABLE_LARGE_PAGES
+-        page = phys_to_page(ring->RxBufferPhyAddr);
+-        dma_unmap_page_attrs(tp->device, le64_to_cpu(page), RX_BUFFER_ALLOC_SIZE(tp),
++        if (!ring->RxBufferAddr)
++                return;
++        page = virt_to_page(ring->RxBufferAddr);
++        dma_unmap_page_attrs(tp->device, ring->RxBufferPhyAddr, RX_BUFFER_ALLOC_SIZE(tp),
+                         DMA_FROM_DEVICE, (DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING));
+         __free_pages(page, get_order(RX_BUFFER_ALLOC_SIZE(tp)));
++        ring->RxBufferAddr = NULL;
+ #endif
+ }
+ 
+@@ -12351,7 +12354,8 @@ rtl8125_rx_fill(struct rtl8125_private * const tp, const u8 ring_index)
+ {
+         struct rtl8125_rx_ring * const ring = tp->rx_ring + ring_index;
+ #ifdef ENABLE_LARGE_PAGES
+-        rtl8125_alloc_rx_buffer(tp, ring);
++        if (rtl8125_alloc_rx_buffer(tp, ring))
++                return -ENOMEM;
+ #endif
+ 
+         for (u32 i = 0; i < NUM_RX_DESC; i++) {
+@@ -12444,7 +12448,7 @@ static int rtl8125_init_rings(struct rtl8125_private *const tp)
+         for (i = 0; i < tp->num_rx_rings; i++) {
+                 struct rtl8125_rx_ring *ring = tp->rx_ring + i;
+ #ifndef ENABLE_LARGE_PAGES
+-                      memset(ring->RxBufferDmaPhyAddr, 0, sizeof(ring->RxBufferDmaPhyAddr));
++                      memset(ring->RxBuffer, 0, sizeof(ring->RxBuffer));
+ #endif
+                 if (rtl8125_rx_fill(tp, i))
+                         return -ENOMEM;
+@@ -13278,21 +13282,21 @@ rtl8125_rx_desc_type(u32 status)
+  */
+ static bool
+ rtl8125_rx_copy(struct rtl8125_private *tp, u8 ring_index, struct sk_buff *skb,
+-                dma_addr_t addr, u32 len, u32 opts2, u32 *retries)
++                const u8 *buf, dma_addr_t addr, u32 len, struct RxDesc *desc, u32 *retries)
+ {
+-        const u8 *buf = phys_to_virt(addr);
+-        const unsigned int mode = READ_ONCE(rx_fcs_check);
+         u32 first = len, last = 0, tries = 0, i;
++        unsigned int mode;
+ 
+         dma_sync_single_for_cpu(tp->device, addr, len, DMA_FROM_DEVICE);
+         prefetch(buf);
+         skb_copy_to_linear_data(skb, buf, len);
+ 
++        mode = READ_ONCE(rx_fcs_check);
+         if (!mode)
+                 return true;
+ 
+         /* RXALL asks for broken frames. The FCS covers a stripped VLAN tag. */
+-        if (unlikely((tp->dev->features & NETIF_F_RXALL) || (opts2 & RxVlanTag))) {
++        if (unlikely((tp->dev->features & NETIF_F_RXALL) || (le32_to_cpu(rtl8125_rx_desc_opts2(tp, desc)) & RxVlanTag))) {
+                 atomic64_inc(&tp->rx_fcs_unchecked);
+                 return true;
+         }
+@@ -13329,7 +13333,8 @@ rtl8125_rx_copy(struct rtl8125_private *tp, u8 ring_index, struct sk_buff *skb,
+                         atomic64_inc(&tp->rx_tail_late_fcs);
+                 if (net_ratelimit())
+                         netdev_info(tp->dev, "late RX tail: queue %u len %u bytes %u-%u reads %u opts2 %08x\n",
+-                                    ring_index, len, first, last, tries + 1, opts2);
++                                    ring_index, len, first, last, tries + 1,
++                                    le32_to_cpu(rtl8125_rx_desc_opts2(tp, desc)));
+         }
+         return true;
+ }
+@@ -13378,7 +13383,8 @@ rtl8125_rx_interrupt(struct rtl8125_private * const tp, const u8 ring_index, int
+         struct rtl8125_rx_ring * const ring = &tp->rx_ring[ring_index];
+         struct net_device * const dev = tp->dev;
+         struct device * const device = tp->device;
+-        u64 rx_buf_phy_addr;
++        dma_addr_t rx_buf_phy_addr;
++        const void *rx_buf;
+         u32 rx_bytes = 0, rx_packets = 0, pkt_size;
+         u32 fcs_retries = RTL8125_FCS_POLL_BUDGET;
+         u16 entry = ring->cur_rx % NUM_RX_DESC;
+@@ -13414,6 +13420,7 @@ desc_released:
+ #else
+                 rx_buf_phy_addr = le64_to_cpu(desc->addr);
+ #endif
++                rx_buf = GetRxBufferAddr(ring, entry);
+ 
+                 if (unlikely(rtl8125_check_rx_desc_error(dev, tp, status) < 0)) {
+                         if (netif_msg_rx_err(tp))
+@@ -13531,9 +13538,8 @@ ptp_done:
+                 }
+ #endif //ENABLE_PTP_SUPPORT
+ 
+-                if (unlikely(!rtl8125_rx_copy(tp, ring_index, skb, rx_buf_phy_addr, frame_len,
+-                                              le32_to_cpu(rtl8125_rx_desc_opts2(tp, desc)),
+-                                              &fcs_retries))) {
++                if (unlikely(!rtl8125_rx_copy(tp, ring_index, skb, rx_buf, rx_buf_phy_addr, frame_len,
++                                              desc, &fcs_retries))) {
+                         dev_kfree_skb_any(skb);
+                         goto drop_packet;
+                 }
+@@ -13691,13 +13697,15 @@ static void rtl8125_down(struct rtl8125_private * const tp, struct net_device *
+         /* After NAPI, because a TX poll can restart a queue. */
+         netif_tx_disable(dev);
+         rtl8125_hw_reset(tp);
++        /* Before the buffers go, in case the reset timed out. */
++        pci_clear_master(tp->pci_dev);
+         rtl8125_tx_clear_rings(tp);
+         rtl8125_rx_clear_rings(tp);
+ }
+ 
+ static int rtl8125_resource_freed(const struct rtl8125_private * const tp)
+ {
+-        return (tp->DescArrayPhyAddr == 0);
++        return !tp->tx_ring[0].TxDescArray;
+         /*
+         int i;
+         for (i = 0; i < tp->num_tx_rings; i++)
+@@ -13719,7 +13727,6 @@ static int rtl8125_close(struct net_device * const dev)
+         if (!rtl8125_resource_freed(tp)) {
+                 set_bit(R8125_FLAG_DOWN, tp->task_flags);
+                 rtl8125_down(tp, dev);
+-                pci_clear_master(tp->pci_dev);
+ 
+ #ifdef ENABLE_PTP_SUPPORT
+                 rtl8125_ptp_stop(tp);
