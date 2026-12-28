@@ -1,0 +1,178 @@
+From 838de903393dce36cf7839edd34c172d7982edd7 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 22:20:40 +0900
+Subject: [PATCH] r8125: do not lose hardware TX timestamps for good
+
+One bit guards the only pending TX timestamp. rtl8125_start_xmit() takes
+it before it checks whether timestamping is on, and gives it back only in
+the worker. A frame that asks for a timestamp while timestamping is off,
+which any process can send, therefore ends all timestamps until the module
+is loaded again. Check first.
+
+Suspend and close cancel the worker while a frame waits for its timestamp:
+the bit stays set and the skb leaks. After a reset the worker spins for up
+to 15 s for a timestamp that never comes. Drop the waiting frame where the
+TX rings are emptied; the queues are stopped there on every path.
+
+Also:
+- rtl8125_configure_hwtstamp(false) keeps hwtstamp_config. After a reopen,
+  a reset or a resume SIOCGHWTSTAMP says "on" while the hardware is off,
+  and the same SIOCSHWTSTAMP does nothing. Clear the config with the
+  register.
+- The timeout clears the event bit of the NIC after it has released the
+  guard, and can wipe out the timestamp of the next frame. Swap them.
+- Without a PTP clock the worker is never initialised, but frames can
+  still ask for a timestamp. Initialise it first.
+---
+ src/r8125_n.c   | 18 ++++++++++--------
+ src/r8125_ptp.c | 46 ++++++++++++++++++++++++++++++----------------
+ src/r8125_ptp.h |  1 +
+ 3 files changed, 41 insertions(+), 24 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 8f8ae14..4879dbb 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -12494,6 +12494,9 @@ rtl8125_tx_clear_rings(struct rtl8125_private * const tp)
+                 netdev_tx_reset_queue(netdev_get_tx_queue(tp->dev, i));
+                 ring->cur_tx = ring->dirty_tx = 0;
+         }
++#ifdef ENABLE_PTP_SUPPORT
++        rtl8125_ptp_clear_tx(tp);
++#endif
+ }
+ 
+ static void rtl8125_schedule_reset_work(struct rtl8125_private * const tp)
+@@ -13041,14 +13044,13 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+ 		//unsigned long flags;
+                 netif_info(tp, drv, tp->dev, "PTP: start TX:%d\n", ring_index);
+ 		//spin_lock_irqsave(&tp->ptp_tx_lock, flags);
+-                if (!test_and_set_bit_lock(__RTL8125_PTP_TX_IN_PROGRESS, &tp->ptp_state)) {
+-                        if (likely(tp->hwtstamp_config.tx_type == HWTSTAMP_TX_ON && !tp->ptp_tx_skb)) {
+-                                tp->ptp_tx_skb = skb_get(skb);
+-                                tp->ptp_tx_start = jiffies;
+-                                info->tx_flags |= SKBTX_IN_PROGRESS;
+-                                schedule_work(&tp->ptp_tx_work);
+-                        } else
+-                                tp->tx_hwtstamp_skipped++;
++                if (tp->hwtstamp_config.tx_type != HWTSTAMP_TX_ON)
++                        tp->tx_hwtstamp_skipped++;
++                else if (!test_and_set_bit_lock(__RTL8125_PTP_TX_IN_PROGRESS, &tp->ptp_state)) {
++                        tp->ptp_tx_skb = skb_get(skb);
++                        tp->ptp_tx_start = jiffies;
++                        info->tx_flags |= SKBTX_IN_PROGRESS;
++                        schedule_work(&tp->ptp_tx_work);
+                 } else
+                         netif_info(tp, drv, tp->dev, "PTP: start xmit -> unable to set lock\n");
+         	//spin_unlock_irqrestore(&tp->ptp_tx_lock, flags);
+diff --git a/src/r8125_ptp.c b/src/r8125_ptp.c
+index 703b1f9..9c27f8b 100644
+--- a/src/r8125_ptp.c
++++ b/src/r8125_ptp.c
+@@ -390,6 +390,16 @@ static void rtl8125_ptp_tx_hwtstamp(struct rtl8125_private *tp, struct sk_buff *
+         netif_info(tp, drv, tp->dev, "PTP: TX hwtstamp %lld:%ld, %d\n", ts64.tv_sec, ts64.tv_nsec, reg);
+ }
+ 
++/* Give up on the timestamp of the pending frame. */
++static void rtl8125_ptp_abort_tx(struct rtl8125_private *tp)
++{
++        dev_kfree_skb_any(tp->ptp_tx_skb);
++        tp->ptp_tx_skb = NULL;
++        /* Before the bit is released, or this could clear the timestamp of the next frame. */
++        RTL_W8(tp, PTP_ISR_8125, PTP_ISR_TOK | PTP_ISR_TER);
++        clear_bit_unlock(__RTL8125_PTP_TX_IN_PROGRESS, &tp->ptp_state);
++}
++
+ #define RTL8125_PTP_TX_TIMEOUT      (HZ * 15)
+ static void rtl8125_ptp_tx_work(struct work_struct *work)
+ {
+@@ -406,17 +416,10 @@ static void rtl8125_ptp_tx_work(struct work_struct *work)
+         
+         if (unlikely(time_is_before_jiffies(tp->ptp_tx_start + RTL8125_PTP_TX_TIMEOUT))) {
+         //if (time_is_after_jiffies(tp->ptp_tx_start + RTL8125_PTP_TX_TIMEOUT)) {
+-                //unsigned long flags;
+-        	netif_info(tp, drv, tp->dev, "PTP: TX work hwtstamp timeout\n");
+-                dev_kfree_skb_any(tp->ptp_tx_skb);
+-                tp->ptp_tx_skb = NULL;
+-                clear_bit_unlock(__RTL8125_PTP_TX_IN_PROGRESS, &tp->ptp_state);
++                netif_info(tp, drv, tp->dev, "PTP: TX work hwtstamp timeout\n");
+                 tp->tx_hwtstamp_timeouts++;
+-                // Clear the tx valid bit in TSYNCTXCTL register to enable interrupt
+-                //spin_lock_irqsave(&tp->phy_lock, flags);
+-                RTL_W8(tp, PTP_ISR_8125, PTP_ISR_TOK | PTP_ISR_TER); // PTP_ISR_TOK ?
+-                //spin_unlock_irqrestore(&tp->phy_lock, flags);
+-              	return;
++                rtl8125_ptp_abort_tx(tp);
++                return;
+         }
+         //*/
+ 
+@@ -450,6 +453,18 @@ static void rtl8125_ptp_tx_work(struct work_struct *work)
+         schedule_work(&tp->ptp_tx_work); // reschedule to check later
+ }
+ 
++/* For a TX ring that is emptied, with the TX queues stopped: its frames get no timestamp any more. */
++void rtl8125_ptp_clear_tx(struct rtl8125_private *tp)
++{
++        /* Not initialised: no PTP, or no open since the probe */
++        if (!tp->ptp_tx_work.func)
++                return;
++
++        cancel_work_sync(&tp->ptp_tx_work);
++        if (tp->ptp_tx_skb)
++                rtl8125_ptp_abort_tx(tp);
++}
++
+ static void rtl8125_configure_hwtstamp(struct rtl8125_private *tp, bool enable)
+ {
+         unsigned long flags;
+@@ -491,6 +506,8 @@ static void rtl8125_configure_hwtstamp(struct rtl8125_private *tp, bool enable)
+ #endif
+         } else {
+                 RTL_W16(tp, PTP_CTRL_8125, 0);
++                /* SIOCGHWTSTAMP must say so, and the same SIOCSHWTSTAMP must be able to turn it on again. */
++                memset(&tp->hwtstamp_config, 0, sizeof(tp->hwtstamp_config));
+                 udelay(50);
+         }
+         spin_unlock_irqrestore(&tp->phy_lock, flags);
+@@ -530,15 +547,15 @@ void rtl8125_ptp_reset(struct rtl8125_private *tp, struct net_device *netdev)
+ 
+ void rtl8125_ptp_init(struct rtl8125_private *tp, struct net_device *netdev)
+ {
++        /* Before the clock: without one, frames can still ask for a timestamp. */
++        INIT_WORK(&tp->ptp_tx_work, rtl8125_ptp_tx_work);
++
+         /* obtain a PTP device, or re-use an existing device */
+         if (rtl8125_ptp_create_clock(tp, netdev))
+                 return;
+ 
+         //spin_lock_init(&tp->ptp_tx_lock);
+ 
+-        /* we have a clock so we can initialize work now */
+-        INIT_WORK(&tp->ptp_tx_work, rtl8125_ptp_tx_work);
+-
+         /* reset the PTP related hardware bits */
+         rtl8125_ptp_reset(tp, netdev);
+         netif_info(tp, drv, tp->dev, "PTP: initialized (%s)\n", 
+@@ -553,9 +570,6 @@ void rtl8125_ptp_suspend(struct rtl8125_private *tp)
+ 
+         netif_info(tp, drv, tp->dev, "PTP: suspend PHC clock\n");
+         rtl8125_configure_hwtstamp(tp, false);
+-
+-        /* ensure that we cancel any pending PTP Tx work item in progress */
+-        cancel_work_sync(&tp->ptp_tx_work);
+ }
+ 
+ void rtl8125_ptp_stop(struct rtl8125_private *tp)
+diff --git a/src/r8125_ptp.h b/src/r8125_ptp.h
+index 2ac19bf..6324969 100644
+--- a/src/r8125_ptp.h
++++ b/src/r8125_ptp.h
+@@ -74,6 +74,7 @@ int rtl8125_get_ts_info(struct net_device *netdev, struct ethtool_ts_info *info)
+ #endif
+ void rtl8125_ptp_reset(struct rtl8125_private *tp,  struct net_device *netdev);
+ void rtl8125_ptp_init(struct rtl8125_private *tp, struct net_device *netdev);
++void rtl8125_ptp_clear_tx(struct rtl8125_private *tp);
+ void rtl8125_ptp_suspend(struct rtl8125_private *tp);
+ void rtl8125_ptp_stop(struct rtl8125_private *tp);
+ int rtl8125_get_tstamp(struct rtl8125_private *tp, struct ifreq *ifr);

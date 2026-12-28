@@ -290,6 +290,7 @@ static int __init h_init(void)
         if (gate) { t_own = vzalloc(8ul * frames * queues); t_tail = vzalloc(8ul * frames * queues); }
         for (k = 0; k < queues; k++) {
                 struct queue *q = &qs[k];
+                struct rtl8125_rx_ring *ring = &ftp->rx_ring[k];
 
                 q->idx = k; q->next = k * frames;
                 q->descs = dma_alloc_coherent(&pdev->dev, NUM_RX_DESC * sizeof(*q->descs), &q->descs_dma, GFP_KERNEL);
@@ -299,7 +300,7 @@ static int __init h_init(void)
                         struct page *pg[1];
 
                         if (rtl8125_alloc_rx_buffer_page(ftp, k, i)) return -ENOMEM;
-                        pg[0] = pfn_to_page(PHYS_PFN(ftp->rx_ring[k].RxBufferDmaPhyAddr[i]));
+                        pg[0] = pfn_to_page(PHYS_PFN(GetRxBufferDmaPhyAddr(ring, i)));
                         q->nc[i] = vmap(pg, 1, VM_MAP, pgprot_writecombine(PAGE_KERNEL));
                 }
         }
@@ -326,7 +327,8 @@ static void __exit h_exit(void)
         unregister_netdev(fdev);
         for (k = 0; k < queues; k++) {
                 for (i = 0; i < NUM_RX_DESC; i++) {
-                        dma_addr_t a = ftp->rx_ring[k].RxBufferDmaPhyAddr[i];
+                        struct rtl8125_rx_ring *ring = &ftp->rx_ring[k];
+                        dma_addr_t a = GetRxBufferDmaPhyAddr(ring, i);
 
                         vunmap(qs[k].nc[i]);
                         dma_unmap_page_attrs(&pdev->dev, a, RX_BUF_SIZE, DMA_FROM_DEVICE, DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING);

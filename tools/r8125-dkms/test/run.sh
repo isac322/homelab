@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test the driver against a fake NIC. harness.c: the RX path with injected late and lost
-# frame tails (#385), and that every receive mode accepts multicast. rings.c: link changes,
-# resets, the TX queues, polling, suspend, removal and the interrupts of other chips.
+# frame tails (#385), and that every receive mode accepts multicast. rings.c: open, link changes,
+# resets, the TX queues, timestamps, short frames, DMA addresses, polling, suspend, removal and
+# the interrupts of other chips.
 # Run as root in a throwaway arm64 VM (at least 4 CPUs, kernel headers for the running
 # kernel, ethtool; for rings.c CONFIG_NET_POLL_CONTROLLER and CONFIG_BQL, as Debian has).
 # It loads a test module. NEVER run it on rock5bp.
@@ -27,6 +28,8 @@ build() {
   cp -R "$tree/." "$d"
   mv "$d/src/r8125_n.c" "$d/src/r8125_real.c"
   cp "$here/$1.c" "$d/src/r8125_n.c"
+  # rings.c includes this file too, or its macros would not reach it.
+  [ "$1" != rings ] || { mv "$d/src/r8125_ptp.c" "$d/src/r8125_ptp_real.c"; : > "$d/src/r8125_ptp.c"; }
   k=$(uname -r)
   make -C "$d" KVER="$k" BSRC="/lib/modules/$k" KCFLAGS=-Wno-error modules > "$d/build.log" 2>&1 || { tail -30 "$d/build.log"; exit 1; }
 }
@@ -101,9 +104,13 @@ trap 'sysctl -qw net.core.default_qdisc="$qdisc"; rm -rf "$work"' EXIT
 sysctl -qw net.core.default_qdisc=pfifo_fast
 # What each case checks is written above its function in rings.c.
 for c in L1 L2 L3 L4a L4b L4c L5 L6 L6b L7 L8 L9 L10 L11 L12 L13 L14 T1 T2 T3 T4 T5 T6 P1 P2 P3 \
-  E1 E2 E3 E4 E5 E5b E6 E6b E7 E8 C1 C2 C3 C4 D1 D2a D2b W1 W2 W3 W4 W5 M1 I1 I2 I3 I4 I5a I5b I6a I6b; do
+  E1 E2 E3 E4 E5 E5b E6 E6b E7 E8 C1 C2 C3 C4 D1 D2a D2b W1 W2 W3 W4 W5 M1 I1 I2 I3 I4 I5a I5b I6a I6b \
+  L13x I1x I2x I3x I4x I6x F1 F2 F3 F4 F5 S1 S2 S3 S4a S4b S5 S5b B1 B1b B1c B2 B3 O1 O1b O2a O2b O3 \
+  N1a N1b N1c N1c1 N1d N2 N2b N2c N3a N3ax N3b N3bx N4 N4b N4x N5 N5b N5x M2 M2b M2c M2d M2e M3 M3b M3c; do
   selected "$c" || continue
   build rings
+  # Or a WARN_ONCE of the kernel would show in one case per boot only.
+  [ ! -w /sys/kernel/debug/clear_warn_once ] || echo 1 > /sys/kernel/debug/clear_warn_once
   dmesg -C
   insmod "$ko" test="$c"
   out=$(dmesg)

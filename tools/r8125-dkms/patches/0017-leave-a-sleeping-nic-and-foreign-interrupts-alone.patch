@@ -1,0 +1,113 @@
+From 3b0934c1a2b7c3f2f9deb828db8711a544003443 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 22:20:46 +0900
+Subject: [PATCH] r8125: leave a sleeping NIC and foreign interrupts alone
+
+The handler for a single vector looks for foreign interrupts only if
+irq_nvecs is 0, but a legacy interrupt counts as one vector. It claims
+every interrupt of the other devices on the line, and masks and polls the
+NIC for it. Look at the MSI flags instead.
+
+A foreign interrupt can also come while the NIC sleeps, and
+rtl8125_get_stats64() can be called then, for example by a LED trigger.
+Both access the registers of a device in D3. Skip that while the device is
+detached:
+
+- Detach closed interfaces in suspend too, and all interfaces in shutdown,
+  then wait for readers of the statistics.
+- With a shared interrupt detach only after the NIC is stopped. Before
+  that its own interrupts would be refused while it still raises them.
+  With MSI detach early as before, which keeps netpoll away from the NAPI
+  instances that are being stopped.
+- Turn PTP off after the NIC is stopped, as close does. Its messages can
+  end in netpoll.
+---
+ src/r8125_n.c | 49 +++++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 37 insertions(+), 12 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 1cb308d..dd8dc35 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -11201,7 +11201,11 @@ rtl8125_get_stats64(struct net_device *const dev, struct rtnl_link_stats64 * con
+          * Fetch additional counter values missing in stats collected by driver
+          * from tally counters.
+          */
+-        rtl8125_dump_tally_counter(tp, paddr);
++        rcu_read_lock();
++        /* Not while the NIC sleeps. Suspend and shutdown detach, then wait for this section. */
++        if (netif_device_present(dev))
++                rtl8125_dump_tally_counter(tp, paddr);
++        rcu_read_unlock();
+ 
+         stats->tx_errors = le64_to_cpu(counters->tx_errors);
+         stats->collisions = le32_to_cpu(counters->tx_multi_collision);
+@@ -13628,9 +13632,15 @@ rtl8125_get_linkchg_message_id(struct rtl8125_private *tp)
+ static irqreturn_t rtl8125_interrupt(const int irq, void *const dev_instance)
+ {
+         struct rtl8125_private * const tp = netdev_priv(((struct napi_struct *) dev_instance)->dev);
+-        const u32 status = RTL_R32(tp, ISR0_8125); //tp->isr_reg[0]);
++        const bool shared = !rtl8125_flag_is_set(tp, RTL_MSI | RTL_MSIX);
++        u32 status;
++
++        /* Asleep, and masked since before the detach: not ours. */
++        if (shared && !netif_device_present(tp->dev))
++                return IRQ_NONE;
+ 
+-        if (unlikely(tp->irq_nvecs < 1)) {  // Implies RTL_MSI | RTL_MSIX
++        status = RTL_R32(tp, ISR0_8125); //tp->isr_reg[0]);
++        if (shared) {
+                 /* hotplug/major error/no more work/shared irq */
+                 if (!status || status == 0xFFFFFFFF ||
+                         !(status & (tp->intr_mask | tp->timer_intr_mask)))
+@@ -13764,6 +13774,9 @@ static void rtl8125_shutdown(struct pci_dev *pdev)
+                 tp->wol_enabled = WOL_DISABLED;
+ 
+         rtl8125_close(dev);
++        netif_device_detach(dev);
++        /* Wait for rtl8125_get_stats64(). */
++        synchronize_net();
+         rtl8125_disable_msi(pdev, tp);
+         rtnl_unlock();
+ 
+@@ -13788,19 +13801,31 @@ rtl8125_suspend(struct device *device)
+         //rtl8125_delete_link_timer(dev, &tp->link_timer);
+ 
+         rtnl_lock();
++        if (netif_running(dev)) {
++                set_bit(R8125_FLAG_DOWN, tp->task_flags);
++                netif_carrier_off(dev);
++                /* Keeps netpoll out while NAPI stops. The handler of a shared interrupt refuses all
++                 * interrupts after the detach, so there the NIC must be stopped first. Its queues stay
++                 * on until then: netpoll polls if it finds them stopped.
++                 */
++                if (rtl8125_flag_is_set(tp, RTL_MSI | RTL_MSIX))
++                        netif_device_detach(dev);
++                rtl8125_stop_nic(tp, dev);
++#ifdef ENABLE_PTP_SUPPORT
++                /* As in close. Its messages can end in netpoll, so not before NAPI is stopped. */
++                rtl8125_ptp_suspend(tp);
++#endif
++        }
++        netif_device_detach(dev);
++        /* Wait for rtl8125_get_stats64(). */
++        synchronize_net();
+         if (!netif_running(dev)) {
+                 rtnl_unlock();
+                 goto out;
+         }
+-        set_bit(R8125_FLAG_DOWN, tp->task_flags);
+-        netif_carrier_off(dev);
+-        netif_tx_disable(dev);
+-        netif_device_detach(dev);
+-
+-#ifdef ENABLE_PTP_SUPPORT
+-        rtl8125_ptp_suspend(tp);
+-#endif
+-        rtl8125_stop_nic(tp, dev);
++        rtl8125_wait_for_irq_complete(tp);
++        /* The last handler may have unmasked. */
++        rtl8125_irq_mask_and_ack(tp);
+         pci_clear_master(pdev);
+         /* Only now, in case the reset timed out: this frees the TX buffers. It also enables NAPI, for close. */
+         rtl8125_rebuild_rings(tp);

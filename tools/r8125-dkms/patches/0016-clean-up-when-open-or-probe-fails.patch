@@ -1,0 +1,92 @@
+From c46868b786aee42357460db42ea2f2a4dfacb55f Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 22:20:44 +0900
+Subject: [PATCH] r8125: clean up when open or probe fails
+
+- rtl8125_alloc_irq() keeps the error code in a u8, so a refused interrupt
+  comes back as a positive number and rtl8125_open() goes on. The core then
+  sees the open as failed, with NAPI enabled: the next open hits a BUG_ON.
+  Return the error, and free exactly the vectors that were requested.
+  rtl8125_free_irq() cannot do that, because tp->irq[] still holds the
+  vectors of the last open.
+- A failed rtl8125_open() leaks up to 16 MiB of RX buffers. Free them.
+- For an unknown chip rtl8125_init_board() frees the device and returns 0.
+  The probe goes on with a NULL pointer. Return -ENODEV, and unmap the
+  registers.
+- A failed allocation of the statistics also ends in a successful probe
+  without a device. Return -ENOMEM.
+---
+ src/r8125_n.c | 23 +++++++++++++++++------
+ 1 file changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index a307c69..1cb308d 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -10959,6 +10959,8 @@ rtl8125_init_board(struct pci_dev *pdev, struct net_device **dev_out, void __iom
+                 /* Unknown chip */
+                 if (netif_msg_probe(tp))
+                         dev_printk(KERN_DEBUG, device, ": Unknown chip version, exiting driver\n");
++                iounmap(ioaddr);
++                rc = -ENODEV;
+                 goto err_out_free_res; /* Do not bind driver, release resources */
+         }
+ 
+@@ -11426,8 +11428,10 @@ rtl8125_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,11,0)
+         dev->tstats = devm_netdev_alloc_pcpu_stats(&pdev->dev, struct pcpu_sw_netstats);
+-        if (!dev->tstats)
++        if (!dev->tstats) {
++                rc = -ENOMEM;
+                 goto err_out_1;
++        }
+ #endif //LINUX_VERSION_CODE >= KERNEL_VERSION(5,11,0)
+ 
+         rc = rtl8125_msi_allocate_interrupts(tp);
+@@ -11603,14 +11607,19 @@ static void rtl8125_free_irq(struct rtl8125_private *tp)
+ 
+ static int rtl8125_alloc_irq(struct rtl8125_private *tp, struct net_device *dev)
+ {
+-        u8 i, rc = 0, irq_nvecs = tp->irq_nvecs;
++        u8 i, irq_nvecs = tp->irq_nvecs;
++        int rc = 0;
+         irq_handler_t handler = (irq_nvecs > 1) ? rtl8125_interrupt_msix : rtl8125_interrupt;
+ 
+ #if defined(RTL_USE_NEW_INTR_API)
+         for (i = 0; i < irq_nvecs; i++) {
+                 rc = pci_request_irq(tp->pci_dev, i, handler, NULL, tp->napi + i, "%s-%d", dev->name, i);
+-                if (rc)
+-                        break;
++                if (rc) {
++                        /* Not rtl8125_free_irq(): tp->irq[] still holds the vectors of the last open. */
++                        while (i--)
++                                pci_free_irq(tp->pci_dev, i, tp->napi + i);
++                        return rc;
++                }
+                 tp->irq[i] = pci_irq_vector(tp->pci_dev, i);
+         }
+ #else
+@@ -11753,11 +11762,11 @@ static int rtl8125_open(struct net_device *dev)
+ 
+         retval = rtl8125_init_rings(tp);
+         if (retval < 0)
+-                goto err_free_all_allocated_mem;
++                goto err_clear_rx;
+ 
+         retval = rtl8125_alloc_irq(tp, dev);
+         if (retval < 0)
+-                goto err_free_all_allocated_mem;
++                goto err_clear_rx;
+ 
+         if (netif_msg_probe(tp)) {
+                 printk(KERN_INFO "%s: 0x%lx, "
+@@ -11803,6 +11812,8 @@ static int rtl8125_open(struct net_device *dev)
+ out:
+         return retval;
+ 
++err_clear_rx:
++        rtl8125_rx_clear_rings(tp);
+ err_free_all_allocated_mem:
+         rtl8125_free_desc(tp);
+ 
