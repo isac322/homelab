@@ -1,0 +1,51 @@
+From d4638c6e5d4b9e898d7a85818726dba77613e9de Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 14:04:00 +0900
+Subject: [PATCH] r8125: do not free frames on an all-ones close pointer
+
+The driver frees as many frames as the close pointer of the NIC has moved.
+When the NIC drops off the bus, the register reads as all ones. The driver
+then walks up to 65535 slots (2^31 on the RTL8125BP and D), frees frames
+that the NIC may still read, and leaves dirty_tx ahead of cur_tx, so the
+ring never looks full again.
+
+All ones is also a legal pointer. Doubt it only if it completes more frames
+than are in flight, or if TxConfig reads as all ones too. Then keep the old
+pointer. The next good read counts everything, and if none comes the TX
+watchdog resets the NIC.
+
+Do not limit the count as the vendor driver does: that still frees every
+frame in flight. Other impossible values are handled as before. A working
+NIC gets at most one extra register read per 65536 descriptors and queue.
+---
+ src/r8125_n.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 41b466a..21f728c 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -13114,6 +13114,13 @@ err_dma:
+         return rtl8125_tx_drop(skb, dev);
+ }
+ 
++/* All ones is a legal pointer, or a NIC that is off the bus. Then TxConfig reads all ones too. */
++static noinline bool
++rtl8125_clo_ptr_is_bad(const struct rtl8125_private *tp, const struct rtl8125_tx_ring *const ring, const u32 tx_count)
++{
++        return tx_count && (tx_count > READ_ONCE(ring->cur_tx) - ring->dirty_tx || RTL_R32(tp, TxConfig) == ~0U);
++}
++
+ static __always_inline u32
+ rtl8125_update_hw_clo_ptr(const struct rtl8125_private *tp, struct rtl8125_tx_ring * const ring, const u8 ring_index)
+ {
+@@ -13126,6 +13133,9 @@ rtl8125_update_hw_clo_ptr(const struct rtl8125_private *tp, struct rtl8125_tx_ri
+                 hwDescCloPtr = RTL_R32(tp, hw_clo_ptr_reg_v6(ring_index));
+                 tx_count = (hwDescCloPtr - ring->BeginHwDesCloPtr) & MAX_TX_NO_CLOSE_DESC_PTR_MASK_V4;
+         }
++        /* Keep the old pointer: the NIC may still use the frames, and the next good read counts them. */
++        if (unlikely((u16)hwDescCloPtr == U16_MAX) && rtl8125_clo_ptr_is_bad(tp, ring, tx_count))
++                return 0;
+         ring->BeginHwDesCloPtr = hwDescCloPtr;
+         return tx_count;
+ }

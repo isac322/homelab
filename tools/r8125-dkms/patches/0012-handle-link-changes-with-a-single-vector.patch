@@ -1,0 +1,142 @@
+From f9bbac8bc97df6e63841a420bbcb815b117e81bb Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 14:04:00 +0900
+Subject: [PATCH] r8125: handle link changes with a single interrupt vector
+
+With one vector (no MSI-X, or fewer vectors than the chip needs) the driver
+uses the old interrupt registers, where a link change is bit 5. LinkChgShift
+still comes from the table for MSI-X. The link interrupt is then never
+enabled and the handler tests the wrong bit, so the link never comes up on
+an RTL8125B, BP or D. Use 5 in this mode.
+
+Four faults stay hidden while there is no link:
+
+- rtl8125_open() enables the link interrupt once more after a link-up. With
+  one vector that is a read-modify-write of the mask that a poll may be
+  writing, and it can leave RX and TX masked. rtl8125_check_link_status()
+  has enabled it already, so do it only on the other branch.
+- The link interrupt also starts a poll. If that overlaps the link-up, its
+  last write to the mask can replace the full one, and RX and TX stay
+  masked. The RTL8125A has this race today. Stop NAPI around the link-up.
+- rtl8125_wait_for_irq_complete() waits for dev->irq, which is not set with
+  pci_alloc_irq_vectors().
+- The RTL8125BP and D are told to use V4 descriptors even when the driver
+  uses V1, which it does without RSS and so with one vector. Follow
+  RxDescType, as the vendor driver does.
+---
+ src/r8125_n.c | 51 ++++++++++++++++++++++-----------------------------
+ 1 file changed, 22 insertions(+), 29 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 3dd1ff2..8f8ae14 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -363,6 +363,8 @@ static void rtl8125_rar_set(struct rtl8125_private *tp, const u8 *);
+ static void rtl8125_desc_addr_fill(const struct rtl8125_private * const);
+ static void rtl8125_tx_desc_init(struct rtl8125_private * const);
+ static void rtl8125_restart_rings(struct rtl8125_private *const, struct net_device *const);
++static void rtl8125_wait_for_quiescence(struct rtl8125_private *const);
++static void rtl8125_enable_napi(struct rtl8125_private *const);
+ static inline void rtl8125_schedule_linkchg_work(struct rtl8125_private *const);
+ static void rtl8125_rx_desc_init(struct rtl8125_private * const);
+ 
+@@ -2087,6 +2089,12 @@ rtl8125_link_up_patch(struct rtl8125_private *const tp, struct net_device *const
+ {
+         u8 supports_10bps;
+         unsigned long flags;
++
++        /* With one vector the link interrupt also polls. Such a poll ends with a write to the interrupt
++         * mask and must not undo the one of rtl8125_hw_start().
++         */
++        if (tp->irq_nvecs == 1)
++                rtl8125_wait_for_quiescence(tp);
+         rtl8125_hw_config(tp, dev);
+ 
+         if ((tp->mcfg == CFG_METHOD_2) &&
+@@ -2108,6 +2116,8 @@ rtl8125_link_up_patch(struct rtl8125_private *const tp, struct net_device *const
+ 
+         /* The interrupts are masked here, and the reset has covered earlier link changes. */
+         clear_bit(R8125_FLAG_LINKCHG_IRQ, tp->task_flags);
++        if (tp->irq_nvecs == 1)
++                rtl8125_enable_napi(tp);
+         rtl8125_hw_start(tp);
+         netif_carrier_on(dev);
+         netif_tx_wake_all_queues(dev);
+@@ -9852,23 +9862,8 @@ rtl8125_init_software_variable(struct net_device *dev)
+                     tp->irq_nvecs < rtl_chip_info[chipset].min_irq_nvecs)
+                         tp->HwCurrIsrVer = 1;
+         }
+-        tp->LinkChgShift = rtl_chip_info[chipset].linkChgShift;
+-/*
+-        switch (tp->HwCurrIsrVer) {
+-        case 1:
+-                tp->LinkChgShift = 5; // LinkChg
+-                break;
+-        case 2: // ... 3: does not exist
+-                tp->LinkChgShift = 21; // ISRIMR_V2_LINKCHG
+-                break;
+-        case 4:
+-                tp->LinkChgShift = 29; // ISRIMR_V4_LINKCHG
+-                break;
+-        case 5:
+-                tp->LinkChgShift = 18; // ISRIMR_V5_LINKCHG
+-                break;
+-        }
+-*/
++        /* With one vector the link change is LinkChg in ISR0, on every chip. */
++        tp->LinkChgShift = tp->HwCurrIsrVer > 1 ? rtl_chip_info[chipset].linkChgShift : 5;
+         /* set number of tx rings */
+         tp->num_tx_rings = 1;
+ #if defined(ENABLE_MULTIPLE_TX_QUEUE)
+@@ -11788,10 +11783,13 @@ static int rtl8125_open(struct net_device *dev)
+                 rtl8125_ptp_init(tp, dev);
+ #endif
+         clear_bit(R8125_FLAG_DOWN, tp->task_flags);
+-        if (rtl8125_flag_is_set(tp, ResumeNoSpeedChange))
++        if (rtl8125_flag_is_set(tp, ResumeNoSpeedChange)) {
++                /* Arms the link interrupt itself. After a link-up the polls own the mask. */
+                 rtl8125_check_link_status(dev);
+-        else
++        } else {
+                 rtl8125_set_speed(tp, rtl8125_flag_to_bool(tp, AutoNegMode), tp->speed, tp->duplex, tp->advertising);
++                rtl8125_enable_hw_linkchg_interrupt(tp);
++        }
+ 
+ #ifdef ENABLE_ESD
+         if (tp->esd_flag == 0) {
+@@ -11800,7 +11798,6 @@ static int rtl8125_open(struct net_device *dev)
+         }
+ #endif
+         //rtl8125_request_link_timer(dev);
+-        rtl8125_enable_hw_linkchg_interrupt(tp);
+ 
+ out:
+         return retval;
+@@ -12059,9 +12056,8 @@ rtl8125_hw_config(struct rtl8125_private *tp, struct net_device *dev)
+ 
+         RTL_W16(tp, 0x1880, RTL_R16(tp, 0x1880) & ~(BIT_4 | BIT_5));
+ 
+-        //if (tp->HwSuppRxDescType == RX_DESC_RING_TYPE_4)
+-        //if (tp->RxDescType == RX_DESC_RING_TYPE_4)
+-        if (is_8125BPD(tp))
++        /* Without RSS, so also with one vector, a chip that can do V4 gets V1 descriptors. */
++        if (tp->RxDescType == RX_DESC_RING_TYPE_4)
+                 RTL_W8(tp, 0xd8, RTL_R8(tp, 0xd8) | EnableRxDescV4_0);
+         else
+                 RTL_W8(tp, 0xd8, RTL_R8(tp, 0xd8) & ~EnableRxDescV4_0);
+@@ -12616,12 +12612,9 @@ static void rtl8125_init_all_schedule_work(struct rtl8125_private *const tp)
+ static void
+ rtl8125_wait_for_irq_complete(struct rtl8125_private *const tp)
+ {
+-        if (tp->irq_nvecs > 1)  // implies RTL_MSIX
+-                for (int i = 0; i < tp->irq_nvecs; i++)
+-                        synchronize_irq(tp->irq[i]);
+-                        //synchronize_irq(tp->irq_tbl[i].vector);
+-        else
+-                synchronize_irq(tp->dev->irq);
++        /* Not dev->irq: it is not set with pci_alloc_irq_vectors(). */
++        for (int i = 0; i < tp->irq_nvecs; i++)
++                synchronize_irq(tp->irq[i]);
+ }
+ 
+ static void rtl8125_wait_for_quiescence(struct rtl8125_private *const tp)

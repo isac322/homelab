@@ -1,0 +1,133 @@
+From 0c74cac08f9774773c168906c8e0d40d66350fd5 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 14:04:00 +0900
+Subject: [PATCH] r8125: stop NAPI in suspend, release the firmware before the device
+
+rtl8125_suspend() resets the NIC while NAPI runs. A late poll reads a close
+pointer that the reset has cleared, frees the wrong number of frames and
+unmasks its interrupt. The TX ring also stays filled, so the first frames
+after resume meet a full ring, and the reset work drops what gets through.
+
+Stop NAPI first, as link-down does. Rebuild the rings after bus mastering
+is off, in case the NIC reset timed out. NAPI is enabled again at the end,
+because close and the reset work disable it. Test netif_running() under
+RTNL: a close in between would have disabled NAPI already.
+
+netif_device_attach() wakes the TX queues. In resume, stop them again while
+the carrier is off, so that frames wait for link-up in the qdisc.
+
+rtl8125_remove() calls rtl8125_release_firmware() after free_netdev() has
+freed tp. Swap the two.
+
+Not tested on hardware that suspends.
+---
+ src/r8125_n.c | 41 +++++++++++++++++++++++++++++++----------
+ 1 file changed, 31 insertions(+), 10 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index b87b976..3dd1ff2 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -11584,12 +11584,13 @@ rtl8125_remove(struct pci_dev *pdev)
+                 tp->tally_vaddr = NULL;
+         }
+ 
+-        rtl8125_release_board(pdev, dev);
+-
+ #ifdef ENABLE_USE_FIRMWARE_FILE
+         rtl8125_release_firmware(tp);
+ #endif
+ 
++        /* Frees tp. */
++        rtl8125_release_board(pdev, dev);
++
+         pci_set_drvdata(pdev, NULL);
+ }
+ 
+@@ -12634,19 +12635,23 @@ static void rtl8125_wait_for_quiescence(struct rtl8125_private *const tp)
+         rtl8125_wait_for_irq_complete(tp);
+ }
+ 
+-/* Reset the NIC and return all rings to their state after open. The RX buffers stay,
+- * so this cannot fail. On return NAPI is enabled again, but the interrupts are masked
+- * and the TX queues are stopped until link-up.
+- */
+ static void
+-rtl8125_restart_rings(struct rtl8125_private *const tp, struct net_device *const dev)
++rtl8125_stop_nic(struct rtl8125_private *const tp, struct net_device *const dev)
+ {
+         /* Masking the interrupts is not enough: a running poll unmasks its own. */
+         rtl8125_wait_for_quiescence(tp);
+         /* After NAPI, because a TX poll can restart a queue. */
+         netif_tx_disable(dev);
+         rtl8125_hw_reset(tp);
++}
+ 
++/* After rtl8125_stop_nic(): return all rings to their state after open. The RX buffers
++ * stay, so this cannot fail. On return NAPI is enabled again, but the interrupts are
++ * masked and the TX queues are stopped until link-up.
++ */
++static void
++rtl8125_rebuild_rings(struct rtl8125_private *const tp)
++{
+         rtl8125_tx_clear_rings(tp);
+         rtl8125_init_ring_indexes(tp);
+         rtl8125_tx_desc_init(tp);
+@@ -12668,6 +12673,13 @@ rtl8125_restart_rings(struct rtl8125_private *const tp, struct net_device *const
+         rtl8125_enable_napi(tp);
+ }
+ 
++static void
++rtl8125_restart_rings(struct rtl8125_private *const tp, struct net_device *const dev)
++{
++        rtl8125_stop_nic(tp, dev);
++        rtl8125_rebuild_rings(tp);
++}
++
+ static void rtl8125_reset_task(struct work_struct *const work)
+ {
+         struct rtl8125_private *tp = container_of(work, struct rtl8125_private, reset_task.work);
+@@ -13730,14 +13742,16 @@ rtl8125_suspend(struct device *device)
+         struct pci_dev *pdev = to_pci_dev(device);
+         struct net_device *dev = pci_get_drvdata(pdev);
+         struct rtl8125_private *tp = netdev_priv(dev);
+-        if (!netif_running(dev))
+-                goto out;
+ 
+         //rtl8125_cancel_all_schedule_work(tp);
+         //rtl8125_delete_esd_timer(dev, &tp->esd_timer);
+         //rtl8125_delete_link_timer(dev, &tp->link_timer);
+ 
+         rtnl_lock();
++        if (!netif_running(dev)) {
++                rtnl_unlock();
++                goto out;
++        }
+         set_bit(R8125_FLAG_DOWN, tp->task_flags);
+         netif_carrier_off(dev);
+         netif_tx_disable(dev);
+@@ -13746,8 +13760,10 @@ rtl8125_suspend(struct device *device)
+ #ifdef ENABLE_PTP_SUPPORT
+         rtl8125_ptp_suspend(tp);
+ #endif
+-        rtl8125_hw_reset(tp);
++        rtl8125_stop_nic(tp, dev);
+         pci_clear_master(pdev);
++        /* Only now, in case the reset timed out: this frees the TX buffers. It also enables NAPI, for close. */
++        rtl8125_rebuild_rings(tp);
+         rtl8125_hw_d3_para(tp);
+         rtl8125_powerdown_pll(dev, 1);
+ 
+@@ -13819,7 +13835,12 @@ rtl8125_resume(struct device *device)
+         //mod_timer(&tp->esd_timer, jiffies + RTL8125_ESD_TIMEOUT);
+         //mod_timer(&tp->link_timer, jiffies + RTL8125_LINK_TIMEOUT);
+ out_unlock:
++        /* Attach wakes the queues. Without a carrier, leave that to link-up: the reset would drop the frames. */
++        netif_tx_lock_bh(dev);
+         netif_device_attach(dev);
++        if (!netif_carrier_ok(dev))
++                netif_tx_stop_all_queues(dev);
++        netif_tx_unlock_bh(dev);
+         rtnl_unlock();
+         return err;
+ }

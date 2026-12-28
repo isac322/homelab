@@ -1,0 +1,242 @@
+From 0640417233dfababb408970b2ca1664519b56f72 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 14:04:00 +0900
+Subject: [PATCH] r8125: make every failed transmit clean up after itself
+
+The error exits of rtl8125_start_xmit() get the ownership of the skb and of
+its DMA mappings wrong:
+
+- __skb_put_padto(..., true) frees the skb when it fails, and err_dma frees
+  it again. Pass false, as r8169 does.
+- A failed skb_cow_head() returns false, which means success here. A TSOv6
+  frame then goes out without its segmentation bits.
+- rtl8125_xmit_frags() returns the index of the fragment that it cannot
+  map. For the first one that is 0, so the caller hands descriptors to the
+  NIC that nobody wrote. For later ones the mapping of the head leaks.
+  Return the index + 1 and unmap the head.
+- The skb is dropped without a doorbell. If it ended an xmit_more batch,
+  the frames before it wait for the next transmit. Ring if the tail
+  register is behind.
+- r8125.h defines NETDEV_TX_BUSY as 1, because it tests with #ifndef for
+  what is an enum in the kernel (0x10). The kernel takes 1 as "sent", so a
+  frame that meets a full ring is leaked and not queued again.
+
+rtl8125_start_xmit() also reads the length and the fragments of the skb
+before rtl8125_tso_csum_v2(), which can move, linearize and pad it. The
+padding for short UDP frames, a workaround for the RTL8125, was therefore
+never sent, a linearized frame lost its data, and a moved head left a stale
+pointer (compare mainline commit c71e3a5cffd5, "r8169: Fix possible ring
+buffer corruption on fragmented Tx packets."). Read them afterwards.
+
+The cleanup is out of line. Inlined, it made the normal path longer.
+---
+ src/r8125.h   |  8 -----
+ src/r8125_n.c | 93 +++++++++++++++++++++++++++++++++------------------
+ 2 files changed, 61 insertions(+), 40 deletions(-)
+
+diff --git a/src/r8125.h b/src/r8125.h
+index 7435266..80eae6b 100755
+--- a/src/r8125.h
++++ b/src/r8125.h
+@@ -448,14 +448,6 @@ This is free software, and you are welcome to redistribute it under certain cond
+ #define DMA_32BIT_MASK  0x00000000ffffffffULL
+ #endif
+ 
+-#ifndef NETDEV_TX_OK
+-#define NETDEV_TX_OK 0      /* driver took care of packet */
+-#endif
+-
+-#ifndef NETDEV_TX_BUSY
+-#define NETDEV_TX_BUSY 1    /* driver tx path was busy*/
+-#endif
+-
+ #ifndef NETDEV_TX_LOCKED
+ #define NETDEV_TX_LOCKED -1t /* driver tx lock was already taken */
+ #endif
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index e42aae0..41b466a 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -451,19 +451,18 @@ static u32 rtl8125_convert_link_speed(u16 status)
+         return SPEED_UNKNOWN;
+ }
+ 
+-#ifdef ENABLE_R8125_PROCFS
+ static u32
+-rtl8125_hw_clo_ptr(struct rtl8125_private *tp, const u8 ring_index)
++rtl8125_sw_tail_ptr(struct rtl8125_private *tp, const u8 ring_index)
+ {
+-        return is_8125AB(tp) ?  RTL_R16(tp, hw_clo_ptr_reg_v3(ring_index)) :
+-                                RTL_R32(tp, hw_clo_ptr_reg_v6(ring_index));
++        return is_8125AB(tp) ? RTL_R16(tp, sw_tail_ptr_reg_v3(ring_index)) : RTL_R32(tp, sw_tail_ptr_reg_v6(ring_index));
+ }
+ 
++#ifdef ENABLE_R8125_PROCFS
+ static u32
+-rtl8125_sw_tail_ptr(struct rtl8125_private *tp, const u8 ring_index)
++rtl8125_hw_clo_ptr(struct rtl8125_private *tp, const u8 ring_index)
+ {
+-        return is_8125AB(tp) ?  RTL_R16(tp, sw_tail_ptr_reg_v3(ring_index)) :
+-                                RTL_R32(tp, sw_tail_ptr_reg_v6(ring_index));
++        return is_8125AB(tp) ?  RTL_R16(tp, hw_clo_ptr_reg_v3(ring_index)) :
++                                RTL_R32(tp, hw_clo_ptr_reg_v6(ring_index));
+ }
+ 
+ static u32 rtl8125_read_thermal_sensor(struct rtl8125_private *tp)
+@@ -12751,7 +12750,7 @@ rtl8125_xmit_frags(const struct rtl8125_private *tp, struct rtl8125_tx_ring * co
+                 void *addr = skb_frag_address(skb_frag);
+                 dma_addr_t mapping = dma_map_single(device, addr, len, DMA_TO_DEVICE);
+                 if (unlikely(dma_mapping_error(device, mapping)))
+-                        return frag;
++                        return frag + 1; /* 0 is success */
+ 
+                 /* LSO Patch
+                 bool lastFrag = (frag == (frags - 1));
+@@ -12791,11 +12790,6 @@ map_fragment:
+         //}
+         txd->opts1 |= cpu_to_le32(LastFrag);
+         return 0;
+-/*
+-err_out:
+-        rtl8125_tx_clear_range(tp, ring, ring->cur_tx + 1, frag);
+-        return -EIO;
+-*/
+ }
+ 
+ /*
+@@ -12859,7 +12853,7 @@ rtl8125_tso_csum_v2(const struct rtl8125_private *tp, struct sk_buff * const skb
+                         opts[0] |= GiantSendv4;
+                 else if (shinfo->gso_type & SKB_GSO_TCPV6) {
+                         if (skb_cow_head(skb, 0))
+-                                return false;
++                                return true;
+ 
+                         tcp_v6_gso_csum_prep(skb);
+                         opts[0] |= GiantSendv6;
+@@ -12900,11 +12894,10 @@ rtl8125_tso_csum_v2(const struct rtl8125_private *tp, struct sk_buff * const skb
+                 opts[1] |= (skb_transport_offset(skb) << TCPHO_SHIFT);
+                 return 0;
+         }
+-        /* skb_padto would free the skb on error */
+         len = skb->len;
+         if (unlikely(len < 128 + MIN_PATCH_LEN && //is_8125AB(tp) &&
+                 rtl8125_skb_is_udp(skb) && skb_transport_header_was_set(skb)))
+-                return __skb_put_padto(skb, rtl8125_udp_padto(skb, len), true);
++                return __skb_put_padto(skb, rtl8125_udp_padto(skb, len), false);
+         return 0;
+ }
+ 
+@@ -12934,6 +12927,45 @@ rtl8125_doorbell(struct rtl8125_private *tp, const u8 ring_index)
+ #endif
+ }
+ 
++/* noinline here and below: inlined, the error paths cost the hot path registers. */
++static noinline netdev_tx_t
++rtl8125_tx_drop(struct sk_buff *const skb, struct net_device *const dev)
++{
++        struct rtl8125_private *const tp = netdev_priv(dev);
++        const u8 ring_index = skb->queue_mapping;
++
++        dev->stats.tx_dropped++;
++        dev_kfree_skb_any(skb);
++        /* This frame may have ended a batch: the frames before it still wait for the doorbell. */
++        if (!netdev_xmit_more()) {
++#ifdef ENABLE_TX_NO_CLOSE
++                const struct rtl8125_tx_ring *const ring = tp->tx_ring + ring_index;
++
++                if (rtl8125_sw_tail_ptr(tp, ring_index) != (is_8125AB(tp) ? (u16)ring->cur_tx : ring->cur_tx))
++                        rtl8125_doorbell(tp, ring_index, ring);
++#else
++                rtl8125_doorbell(tp, ring_index);
++#endif
++        }
++        return NETDEV_TX_OK;
++}
++
++/* The head and the first n fragments are mapped, fragment n is not. */
++static noinline netdev_tx_t
++rtl8125_tx_drop_mapped(struct sk_buff *const skb, struct net_device *const dev, const dma_addr_t mapping, const u32 n)
++{
++        struct rtl8125_private *const tp = netdev_priv(dev);
++        struct rtl8125_tx_ring *const ring = tp->tx_ring + skb->queue_mapping;
++
++        if (net_ratelimit())
++                netif_err(tp, drv, dev, "DMA map of TX fragments failed\n");
++        rtl8125_tx_clear_range(tp, ring, ring->cur_tx + 1, n);
++        /* The descriptor of the head has no address yet, so rtl8125_tx_clear_range() cannot do this. */
++        dma_unmap_single(tp->device, mapping, skb_headlen(skb), DMA_TO_DEVICE);
++        ring->tx_skb[ring->cur_tx % NUM_TX_DESC].len = 0;
++        return rtl8125_tx_drop(skb, dev);
++}
++
+ static netdev_tx_t
+ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+ {
+@@ -12942,8 +12974,8 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+         const u8 ring_index = skb->queue_mapping;
+         struct rtl8125_tx_ring * const ring = tp->tx_ring + ring_index;
+         struct netdev_queue * const txq = netdev_get_tx_queue(dev, ring_index);
+-        struct skb_shared_info * const info = skb_shinfo(skb);
+-        const u32 len = skb_headlen(skb);
++        struct skb_shared_info *info;
++        u32 len, opts1;
+         u8 frags;
+         dma_addr_t mapping;
+         bool stop_queue;
+@@ -12951,7 +12983,6 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+         u16 entry = cur_tx % NUM_TX_DESC;
+         struct TxDesc * const txd = ring->TxDescArray + entry; // First tx descriptor
+         u32 opts[2] = { DescOwn, rtl8125_tx_vlan_tag(tp, skb) };
+-        u32 opts1 = FirstFrag | len | (unlikely(entry == NUM_TX_DESC - 1) ? RingEnd : 0);
+         //static int count = 0;
+         //if (entry == NUM_TX_DESC - 1) opts0 |= RingEnd;
+ 
+@@ -12979,9 +13010,14 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+         }
+ #endif
+ 
+-        if (unlikely(rtl8125_tso_csum_v2(tp, skb, info, opts))) // csum modifies opts !
++        if (unlikely(rtl8125_tso_csum_v2(tp, skb, skb_shinfo(skb), opts))) // csum modifies opts !
+                 goto err_dma;
+ 
++        /* Only now: the call above can move, linearize and pad the skb. */
++        info = skb_shinfo(skb);
++        len = skb_headlen(skb);
++        opts1 = FirstFrag | len | (unlikely(entry == NUM_TX_DESC - 1) ? RingEnd : 0);
++
+         // Map tx
+         mapping = dma_map_single(device, skb->data, len, DMA_TO_DEVICE);
+         if (unlikely(dma_mapping_error(device, mapping))) {
+@@ -12994,14 +13030,10 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+         // delay reading of frags as it may have been changed by rtl8125_tso_csum_v2
+         frags = info->nr_frags;
+         if (frags) {
+-                const u8 error_frags =
+-                        rtl8125_xmit_frags(tp, ring, frags, info->frags, opts, entry);
+-                if (unlikely(error_frags)) {
+-                        if (unlikely(net_ratelimit()))
+-                                netif_err(tp, drv, tp->dev, "DMA map of TX fragments failed\n");
+-                        rtl8125_tx_clear_range(tp, ring, ring->cur_tx + 1, error_frags);
+-                        goto err_dma;
+-                }
++                const int err = rtl8125_xmit_frags(tp, ring, frags, info->frags, opts, entry);
++
++                if (unlikely(err))
++                        return rtl8125_tx_drop_mapped(skb, dev, mapping, err - 1);
+                 entry = (entry + frags) % NUM_TX_DESC;
+         } else { // First fragment is also last
+                 opts1 |= LastFrag;
+@@ -13077,12 +13109,9 @@ rtl8125_start_xmit(struct sk_buff * const skb, struct net_device * const dev)
+                         //netif_tx_start_queue(txq);
+                         netif_tx_wake_queue(txq);
+         }
+-out:
+         return NETDEV_TX_OK;
+ err_dma:
+-        dev->stats.tx_dropped++;
+-        dev_kfree_skb_any(skb);
+-        goto out;
++        return rtl8125_tx_drop(skb, dev);
+ }
+ 
+ static __always_inline u32

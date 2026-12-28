@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test the driver against a fake NIC. harness.c: the RX path with injected late and lost
 # frame tails (#385), and that every receive mode accepts multicast. rings.c: link changes,
-# resets, the TX queues and polling.
+# resets, the TX queues, polling, suspend, removal and the interrupts of other chips.
 # Run as root in a throwaway arm64 VM (at least 4 CPUs, kernel headers for the running
 # kernel, ethtool; for rings.c CONFIG_NET_POLL_CONTROLLER and CONFIG_BQL, as Debian has).
 # It loads a test module. NEVER run it on rock5bp.
@@ -95,15 +95,21 @@ if selected fcs-check-3; then
   fi
 fi
 
+# The cases count every frame, and fq_codel drops frames that wait too long.
+qdisc=$(sysctl -n net.core.default_qdisc)
+trap 'sysctl -qw net.core.default_qdisc="$qdisc"; rm -rf "$work"' EXIT
+sysctl -qw net.core.default_qdisc=pfifo_fast
 # What each case checks is written above its function in rings.c.
-for c in L1 L2 L3 L4a L4b L4c L5 L6 L6b L7 L8 L9 L10 L11 L12 L13 L14 T1 T2 T3 T4 T5 T6 P1 P2 P3; do
+for c in L1 L2 L3 L4a L4b L4c L5 L6 L6b L7 L8 L9 L10 L11 L12 L13 L14 T1 T2 T3 T4 T5 T6 P1 P2 P3 \
+  E1 E2 E3 E4 E5 E5b E6 E6b E7 E8 C1 C2 C3 C4 D1 D2a D2b W1 W2 W3 W4 W5 M1 I1 I2 I3 I4 I5a I5b I6a I6b; do
   selected "$c" || continue
   build rings
   dmesg -C
   insmod "$ko" test="$c"
   out=$(dmesg)
   line=$(sed -n "s/.*rings\[$c\]: //p" <<<"$out")
-  # "BUG! Tx Ring" is a message of the driver that T2 provokes.
+  # "BUG! Tx Ring" is a message of the driver. T2 provokes it.
+  [ "$c" = T2 ] || ! grep -q 'BUG! Tx Ring' <<<"$out" || line="FAIL xmit with a full ring; ${line#FAIL }"
   ! grep -qE 'BUG[ :]|Oops|WARNING:|corruption' <<<"$out" || line="FAIL kernel-log ${line#FAIL }"
   if [[ $line == ok* ]]; then echo "ok   $c${line#ok}"; else echo "FAIL $c: ${line#FAIL }"; fail=1; fi
   rmmod r8125 || { echo "run.sh: reboot the VM" >&2; exit 1; }
