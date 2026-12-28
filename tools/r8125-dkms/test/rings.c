@@ -1353,13 +1353,16 @@ static bool start(bool rx)
 	}
 	return !failed();
 }
-/* net_tx_action() has no barrier after it clears __QDISC_STATE_SCHED, so on arm64 the kernel can lose the run of a qdisc: the
- * queue is on, the ring is empty and frames wait. Forgive that once per case. A driver that does not wake the qdisc does it every time.
+/* net_tx_action() has no barrier after it clears __QDISC_STATE_SCHED, so on arm64 the kernel can lose the run of a qdisc (homelab
+ * #663): the queue is on, the ring is empty, and pfifo_fast has MISSED set without SCHED. Forgive that once per case. If the driver
+ * does not wake the queue, MISSED is clear.
  */
 static bool qdisc_lost(u32 q)
 {
 	static bool once;
-	if (once || netif_xmit_stopped(txq_of(q)) || ftp->tx_ring[q].cur_tx != ftp->tx_ring[q].dirty_tx) return false;
+	const ulong state = READ_ONCE(txq_of(q)->qdisc->state);
+	if (once || netif_xmit_stopped(txq_of(q)) || ftp->tx_ring[q].cur_tx != ftp->tx_ring[q].dirty_tx ||
+	    !(state & BIT(__QDISC_STATE_MISSED)) || state & BIT(__QDISC_STATE_SCHED)) return false;
 	once = true;
 	pr_info("rings: the kernel lost the run of qdisc %u\n", q);
 	local_bh_disable(); netif_schedule_queue(txq_of(q)); local_bh_enable();
