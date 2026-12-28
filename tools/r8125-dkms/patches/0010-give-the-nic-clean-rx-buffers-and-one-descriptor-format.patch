@@ -1,0 +1,78 @@
+From 7faad6a2e80a1e9be82214bc7895948004865ef7 Mon Sep 17 00:00:00 2001
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Date: Mon, 28 Dec 2026 14:04:00 +0900
+Subject: [PATCH] r8125: give the NIC clean RX buffers and one descriptor format
+
+New RX buffers are mapped with DMA_ATTR_SKIP_CPU_SYNC and get no sync for
+the device before the NIC first writes to them. Without a coherent bus, a
+dirty cache line of the previous user of the page can be written back over
+a received frame. Drop the flag. The sync runs once per buffer when the
+interface opens, not per frame.
+
+rtl8125_map_and_mark_to_asic() lacks braces around its last branch, so the
+write of a V1 descriptor follows that of a V3 or V4 one. On V3 it hits a
+reserved word. On V4 (RTL8125BP and D with RSS) it overwrites the low half
+of the buffer address, and the NIC writes the first frames of each queue to
+memory that is not ours. Use the two helpers that the ring restart uses.
+---
+ src/r8125_n.c | 24 +++++++-----------------
+ 1 file changed, 7 insertions(+), 17 deletions(-)
+
+diff --git a/src/r8125_n.c b/src/r8125_n.c
+index 21f728c..b87b976 100755
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -11697,8 +11697,8 @@ rtl8125_alloc_rx_buffer(struct rtl8125_private * const tp, struct rtl8125_rx_rin
+                 netdev_err(tp->dev, "Failed to map RX buffer pages!\n");
+                 return -ENOMEM;
+         }
+-        mapping = dma_map_page_attrs(device, page, 0, size, DMA_FROM_DEVICE,
+-                (DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING));
++        /* Syncs for the device: a dirty cache line, written back later, would overwrite a received frame. */
++        mapping = dma_map_page_attrs(device, page, 0, size, DMA_FROM_DEVICE, DMA_ATTR_WEAK_ORDERING);
+ 
+         if (unlikely(dma_mapping_error(device, mapping))) {
+                 netdev_err(tp->dev, "Failed to map RX buffer DMA!\n");
+@@ -12176,7 +12176,7 @@ out:
+ }
+ 
+ static __always_inline void
+-rtl8125_set_rx_desc_addr(struct rtl8125_private *tp, struct RxDesc *desc, dma_addr_t mapping)
++rtl8125_set_rx_desc_addr(const struct rtl8125_private *tp, struct RxDesc *desc, dma_addr_t mapping)
+ {
+ #if defined(ENABLE_RSS_SUPPORT) || defined(ENABLE_PTP_SUPPORT)
+         if (tp->RxDescType == RX_DESC_RING_TYPE_3)
+@@ -12253,20 +12253,10 @@ __always_inline void
+ rtl8125_map_and_mark_to_asic(const struct rtl8125_private *const tp,
+         struct RxDesc *const desc, const dma_addr_t mapping)
+ {
+-#if defined(ENABLE_RSS_SUPPORT) || defined(ENABLE_PTP_SUPPORT)
+-        if (tp->RxDescType == RX_DESC_RING_TYPE_3)
+-                rtl8125_map_and_mark_to_asic_v3((struct RxDescV3 *)desc, mapping);
+-        else
+-#endif
+-#ifdef ENABLE_RSS_SUPPORT
+-        if (likely(tp->RxDescType == RX_DESC_RING_TYPE_4)) {
+-                rtl8125_map_and_mark_to_asic_v4((struct RxDescV4 *)desc, mapping);
+-        } else
+-#endif
+-        desc->addr = cpu_to_le64(mapping);
++        rtl8125_set_rx_desc_addr(tp, desc, mapping);
+         /* Force memory writes to complete before releasing descriptor */
+         dma_wmb();
+-        rtl8125_mark_to_asic_v1(desc);
++        rtl8125_mark_to_asic(tp, desc);
+ }
+ 
+ static inline void
+@@ -12309,8 +12299,8 @@ rtl8125_alloc_rx_buffer_page(struct rtl8125_private *const tp, const u8 ring_ind
+                 return -ENOMEM;
+ 
+         //mapping = dma_map_page(device, page, 0, RX_BUF_SIZE, DMA_FROM_DEVICE);
+-        mapping = dma_map_page_attrs(device, page, 0, RX_BUF_SIZE, DMA_FROM_DEVICE,
+-                (DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING));
++        /* Syncs for the device: a dirty cache line, written back later, would overwrite a received frame. */
++        mapping = dma_map_page_attrs(device, page, 0, RX_BUF_SIZE, DMA_FROM_DEVICE, DMA_ATTR_WEAK_ORDERING);
+ 
+         if (unlikely(dma_mapping_error(device, mapping))) {
+                 netdev_err(tp->dev, "Failed to map RX DMA!\n");
