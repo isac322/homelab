@@ -119,6 +119,7 @@ for c in L1 L2 L3 L4a L4b L4c L5 L6 L6b L7 L8 L9 L10 L11 L12 L13 L14 T1 T2 T3 T4
   [ "$c" = T2 ] || ! grep -q 'BUG! Tx Ring' <<<"$out" || line="FAIL xmit with a full ring; ${line#FAIL }"
   ! grep -qE 'BUG[ :]|Oops|WARNING:|corruption' <<<"$out" || line="FAIL kernel-log ${line#FAIL }"
   if [[ $line == ok* ]]; then echo "ok   $c${line#ok}"; else echo "FAIL $c: ${line#FAIL }"; fail=1; fi
+  grep -o 'the kernel lost the run of qdisc.*' <<<"$out" || true
   rmmod r8125 || { echo "run.sh: reboot the VM" >&2; exit 1; }
 done
 [ $# = 0 ] || [ $ran = $# ] || { echo "run.sh: not all of these are cases: $*" >&2; exit 1; }
