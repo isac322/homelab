@@ -1,0 +1,6 @@
+repo: isac322/subsync-studio
+projectOwner: isac322
+visualPaths:
+  - src/view.rs
+  - src/settings.rs
+  - src/lake.jpg
