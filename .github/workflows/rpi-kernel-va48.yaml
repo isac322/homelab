@@ -5,12 +5,14 @@ name: RPi kernels (rpi4 VA_BITS=48, rpi5 2712)
 # changes. One matrix entry per node (see tools/rpi-kernel-va48/build.sh):
 #
 # - rpi4: trixie source, v8 flavour, VA_BITS=48 + Cilium and NVMe/TCP options
-# - rpi5: bookworm source, 2712 flavour, Cilium and NVMe/TCP options only
+# - rpi5: bookworm source, 2712 flavour, Cilium and NVMe/TCP options
+# Both get the fix in tools/kernel-patches.
 #
 # - daily schedule: checks the archive for a new source version
 # - the release tag combines the RPi source version with the build revision
 #   from tools/rpi-kernel-va48/revision.sh, which grows with every commit
-#   touching the build inputs (Dockerfile, build.sh)
+#   touching the build inputs (Dockerfile, build.sh,
+#   tools/kernel-patches/)
 # - if a GitHub release for that tag already exists, that target is skipped
 #   without spending build minutes
 # - otherwise it builds and publishes a release with the resulting .deb
@@ -36,6 +38,7 @@ on:
       - master
     paths:
       - tools/rpi-kernel-va48/**
+      - tools/kernel-patches/**
       - .github/workflows/rpi-kernel-va48.yaml
 
 permissions:
@@ -214,7 +217,9 @@ jobs:
           cat > "$NOTES_FILE" <<'BODY_EOF'
           __SUMMARY__
 
-          Based on upstream raspberrypi/linux source version `__LATEST__`.
+          Based on upstream raspberrypi/linux source version `__LATEST__`, with the
+          fix in [`kernel-patches`](https://github.com/__REPO__/tree/master/tools/kernel-patches)
+          (unless the source has its own).
           Package names are identical to the official RPi packages so
           `dpkg -i` overwrites them in place. Version suffix
           `+__SUFFIX__.__REV__` ranks higher than `+rpt1` and than earlier

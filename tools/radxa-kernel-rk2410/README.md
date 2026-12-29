@@ -6,7 +6,7 @@ or the LIO target modules rock5bp needs, nor the kernel/module BTF and socket
 destruction (`INET_DIAG_DESTROY`) Cilium uses. Native NVMe multipath lets
 `ctrl_loss_tmo` requeue I/O across transient NVMe/TCP reconnects instead of
 failing XFS with `-EIO` (#635).
-This build produces the same packages Radxa OS ships, with two changes:
+This build produces the same packages Radxa OS ships, with three changes:
 
 * [`homelab.config`](homelab.config) is merged after Radxa's config
   fragments. Its BTF options build the kernel with DWARF so pahole (from
@@ -19,6 +19,9 @@ This build produces the same packages Radxa OS ships, with two changes:
   verified against kernel.org's tarball sha256) plus the local backports in
   [`nvmet-tcp/`](nvmet-tcp), applied in `series` order. Any patch that does
   not apply fails the build.
+* The fix in [`kernel-patches`](../kernel-patches), which all homelab kernel
+  builds share, is applied: arm64 could lose the run of a qdisc and delay
+  frames (#663).
 
 The transport replacement carries fixes the 6.1.84 vendor tree lacks:
 stable fixes up to the pinned release (including the allocation-failure
@@ -53,13 +56,15 @@ radxa_custom.config`), sets the package version and runs
 
 `+isac.<rev>` ranks above the official `6.1.84-10` and below the next Radxa
 release. `<rev>` is printed by [`revision.sh`](revision.sh): the number of
-commits that changed `Dockerfile`, `build.sh`, `homelab.config` or
-`nvmet-tcp/`. It needs full git history; set `RADXA_REV` to override it.
+commits that changed `Dockerfile`, `build.sh`, `homelab.config`,
+`nvmet-tcp/`, or the patches and `apply.sh` in `kernel-patches`. It needs full
+git history; set `RADXA_REV` to override it.
 
 ## Automation
 
 The [`radxa-kernel-rk2410`](../../.github/workflows/radxa-kernel-rk2410.yaml)
-workflow runs weekly and on pushes that change this directory. It resolves
+workflow runs weekly and on pushes that change this directory or
+`kernel-patches`. It resolves
 the latest `radxa-pkg/linux-rk2410` release and the build revision, and
 builds only if no GitHub release exists for that tag. A new Radxa release or
 a change to the build inputs therefore produces exactly one new release;

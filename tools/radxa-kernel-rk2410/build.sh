@@ -9,6 +9,7 @@
 #   * homelab.config is merged after Radxa's config fragments
 #   * drivers/nvme/target/tcp.c is replaced by the upstream stable release
 #     below plus the local backports in nvmet-tcp/ (see README)
+#   * the kernel fixes in ../kernel-patches are applied
 #   * the package version becomes <radxa version>+isac.<rev>, so the kernel
 #     release is e.g. 6.1.84-10+isac.1-rk2410 and the packages outrank the
 #     official build of the same Radxa release
@@ -64,7 +65,7 @@ git clone --quiet --depth 1 --branch "$RADXA_VERSION" "$RADXA_REPO" "$SRC_DIR/li
 git -C "$SRC_DIR/linux-rk2410" submodule update --init --depth 1 src
 git -C "$SRC_DIR/linux-rk2410" submodule status src
 
-echo "[3/5] nvmet-tcp: linux-$NVMET_TCP_RELEASE tcp.c + local backports..."
+echo "[3/5] nvmet-tcp: linux-$NVMET_TCP_RELEASE tcp.c + local backports, kernel fixes..."
 TARBALL="$SRC_DIR/linux-$NVMET_TCP_RELEASE.tar.xz"
 if [ ! -f "$TARBALL" ] || ! echo "$NVMET_TCP_TARBALL_SHA256  $TARBALL" | sha256sum -c --status; then
   curl -fsSL -o "$TARBALL" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$NVMET_TCP_RELEASE.tar.xz"
@@ -75,6 +76,7 @@ tar -xJOf "$TARBALL" "linux-$NVMET_TCP_RELEASE/drivers/nvme/target/tcp.c" \
 while IFS= read -r patch; do
   patch -d "$SRC_DIR/linux-rk2410/src" -p1 --forward --batch --fuzz=0 < "$SCRIPT_DIR/nvmet-tcp/$patch"
 done < "$SCRIPT_DIR/nvmet-tcp/series"
+"$SCRIPT_DIR/../kernel-patches/apply.sh" "$SRC_DIR/linux-rk2410/src"
 
 echo "[4/5] homelab config fragment..."
 cp "$SCRIPT_DIR/homelab.config" "$SRC_DIR/linux-rk2410/src/arch/arm64/configs/homelab.config"
@@ -102,7 +104,7 @@ git config --global --add safe.directory "*"
 
 DEBEMAIL="isac@runbear.io" DEBFULLNAME="Isac Yoo" \
   dch --newversion "$PKG_VERSION" --distribution unstable --force-distribution \
-  "Homelab build of Radxa $RADXA_VERSION with tools/radxa-kernel-rk2410/homelab.config."
+  "Homelab build of Radxa $RADXA_VERSION with tools/radxa-kernel-rk2410/homelab.config and tools/kernel-patches."
 
 # Same build as Radxa'"'"'s `make deb` (debuild -b --no-sign) without the lintian
 # gate. parallel=1 is Radxa'"'"'s setting too: the package Makefile runs

@@ -12,7 +12,7 @@ The suite must match the node's Debian release: `linux-kbuild` host tools
 switch its suite in `build.sh` and the workflow matrix.
 
 **rpi5** only appends the Cilium and NVMe/TCP blocks below to
-`config.2712`; VA bits (47) and 16K pages stay as shipped. RPi does not ship BTF on any flavour
+`config.2712` and gets the same kernel fix; VA bits (47) and 16K pages stay as shipped. RPi does not ship BTF on any flavour
 ([raspberrypi/linux#6622](https://github.com/raspberrypi/linux/issues/6622)),
 and an external BTF file does not satisfy the kernel verifier for Cilium's BPF
 masquerade, so the kernel has to be rebuilt.
@@ -41,6 +41,10 @@ The build changes these Kconfig options in the upstream RPi source
 +CONFIG_NVME_MULTIPATH=y
 +CONFIG_NVME_TCP=m
 ```
+
+Both targets also get the fix in [`kernel-patches`](../kernel-patches), which
+all homelab kernel builds share: arm64 could lose the run of a qdisc and delay
+frames (#663).
 
 Everything else (page size, RPi downstream patches, device trees, overlays)
 is the unmodified upstream RPi v8 build. VA_BITS=48 implies
@@ -74,13 +78,14 @@ the exact install and recovery commands for its node.
 ### Build revision
 
 `<rev>` is printed by [`revision.sh`](revision.sh): the number of commits
-that changed `Dockerfile` or `build.sh`. Merging a change to either file
-therefore produces a new release for both targets on the push-triggered run,
-even when RPi has not published a new source version, and its
-`+<suffix>.<rev>` package version outranks the previous build. `revision.sh`
-needs full git history; set `BUILD_REV` to override it (CI passes the value
-from the check step). Do not rename this directory or the two files: the
-count would restart at 1 and new packages would rank below installed ones.
+that changed `Dockerfile`, `build.sh`, or the patches and `apply.sh` in
+`kernel-patches`. Merging a change to one of them therefore produces a new
+release for both targets on the push-triggered run, even when RPi has not
+published a new source version, and its `+<suffix>.<rev>` package version
+outranks the previous build. `revision.sh` needs full git history; set
+`BUILD_REV` to override it (CI passes the value from the check step). Do not
+rename this directory, `kernel-patches`, `Dockerfile`, `build.sh` or `apply.sh`:
+the count would drop and new packages would rank below installed ones.
 
 ## How the build works
 
@@ -105,7 +110,7 @@ TARGET=rpi5 bash tools/rpi-kernel-va48/build.sh  # rpi5
 # → out/*.deb (always against the current archive head of the target's suite)
 ```
 
-Requires only `docker`. The first run builds the
+Requires `docker` and `patch`. The first run builds the
 `rpi-kernel-builder:<suite>` image; subsequent runs reuse it. Takes
 ~8–10 minutes on a 16-core host. Output:
 
@@ -201,7 +206,7 @@ sudo reboot
 ```
 
 After reboot `uname -r` is unchanged (`+rpt-rpi-v8`); only the options
-above differ from the stock build, and `/sys/kernel/btf/vmlinux` exists.
+above and the kernel fix differ from the stock build, and `/sys/kernel/btf/vmlinux` exists.
 
 ## Recovery from a boot failure
 

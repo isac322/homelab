@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Print the VA48 build revision: the number of commits in the current git
-# history that changed a build input (Dockerfile or build.sh).
+# history that changed a build input (Dockerfile, build.sh, or the patches
+# and apply.sh in ../kernel-patches).
 #
 # The revision becomes the package version suffix (`+isacva48.<rev>`) and part
 # of the release tag, so every merged change to the build produces a new
@@ -16,4 +17,5 @@ if [ "$(git -C "$SCRIPT_DIR" rev-parse --is-shallow-repository)" = "true" ]; the
   exit 1
 fi
 
-git -C "$SCRIPT_DIR" rev-list --count HEAD -- Dockerfile build.sh
+git -C "$SCRIPT_DIR" rev-list --count HEAD -- Dockerfile build.sh \
+  ../kernel-patches/apply.sh '../kernel-patches/*.patch'

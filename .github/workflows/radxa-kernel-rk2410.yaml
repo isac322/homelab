@@ -7,7 +7,8 @@ name: rock5bp kernel (Radxa rk2410)
 # - weekly schedule: checks radxa-pkg/linux-rk2410 for its latest release
 # - the release tag combines the Radxa release with the build revision from
 #   tools/radxa-kernel-rk2410/revision.sh, which grows with every commit
-#   touching the build inputs (Dockerfile, build.sh, homelab.config)
+#   touching the build inputs (Dockerfile, build.sh, homelab.config,
+#   nvmet-tcp/, tools/kernel-patches/)
 # - if a GitHub release for that tag already exists, the workflow exits
 #   without spending build minutes
 # - after the build (or its skip), the newest released DKMS packages rock5bp
@@ -34,6 +35,7 @@ on:
       - master
     paths:
       - tools/radxa-kernel-rk2410/**
+      - tools/kernel-patches/**
       - .github/workflows/radxa-kernel-rk2410.yaml
 
 permissions:
@@ -175,7 +177,9 @@ jobs:
           rock5bp kernel built from Radxa's [`radxa-pkg/linux-rk2410` __RADXA__](https://github.com/radxa-pkg/linux-rk2410/releases/tag/__RADXA__)
           with [`homelab.config`](https://github.com/__REPO__/blob/master/tools/radxa-kernel-rk2410/homelab.config) merged in
           and the nvmet-tcp transport replaced by Linux __NVMET_TCP__ plus the backports in
-          [`nvmet-tcp/`](https://github.com/__REPO__/tree/master/tools/radxa-kernel-rk2410/nvmet-tcp).
+          [`nvmet-tcp/`](https://github.com/__REPO__/tree/master/tools/radxa-kernel-rk2410/nvmet-tcp)
+          and the fix in [`kernel-patches`](https://github.com/__REPO__/tree/master/tools/kernel-patches)
+          (unless the source has its own).
           Kernel release `__KREL__`; package version `+isac.__REV__` outranks the
           official build of the same Radxa release.
 

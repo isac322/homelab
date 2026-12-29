@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a Raspberry Pi kernel package from the official RPi Debian source with
-# a few Kconfig changes. TARGET picks the node:
+# a few Kconfig changes and the fix in ../kernel-patches. TARGET picks the node:
 #   * rpi4 (default): trixie source, `v8` flavour, CONFIG_ARM64_VA_BITS_48=y
 #     plus the Cilium options below.
 #   * rpi5: bookworm source (rpi5 still runs bookworm), `2712` flavour, only
@@ -33,7 +33,8 @@
 #   deleted service backends). Both also build the NVMe/TCP initiator
 #   (nvme-tcp, nvme-fabrics) the stock config leaves out, and enable native
 #   NVMe multipath (CONFIG_NVME_MULTIPATH=y) so transient reconnects requeue
-#   I/O across ctrl_loss_tmo instead of shutting down XFS (#635).
+#   I/O across ctrl_loss_tmo instead of shutting down XFS (#635), and get the
+#   kernel fix in ../kernel-patches (#663).
 #
 # Usage:
 #   bash tools/rpi-kernel-va48/build.sh              # rpi4
@@ -49,7 +50,7 @@
 #
 # Requirements:
 #   * docker
-#   * curl, sha256sum (only on the host, for source fetch + verification)
+#   * curl, sha256sum, patch (only on the host, for the source)
 
 set -euo pipefail
 
@@ -110,6 +111,7 @@ rm -rf "linux-${ORIG_VER}"
 tar xf "linux_${ORIG_VER}.orig.tar.xz"
 cd "linux-${ORIG_VER}"
 tar xf "../linux_${FILE_VER}.debian.tar.xz"
+"$SCRIPT_DIR/../kernel-patches/apply.sh" .
 
 echo "[5/7] config.$FLAVOUR 패치..."
 if [ "$TARGET" = rpi4 ]; then
@@ -167,6 +169,7 @@ CHANGE="$CHANGE
   * Enable DEBUG_INFO_BTF(_MODULES), INET_UDP_DIAG and INET_DIAG_DESTROY
     for Cilium, plus NVME_MULTIPATH and NVME_TCP for pillar-csi (#635).
     Other flavours NOT built here.
+  * Apply the fix in tools/kernel-patches (#663), unless the source has its own.
   * Based on raspberrypi/linux $LATEST_VER (source verified by sha256)." python3 <<PY
 import os
 from pathlib import Path
