@@ -23,8 +23,8 @@ and does not arm it again.
 A full barrier after the clear forbids this. It is one dmb ish on arm64
 and no instruction on x86, once for each scheduled run of a qdisc.
 
-Not upstream. A fix for the stop bit only is under review on netdev, and the
-form of it is still open:
+Not upstream. A fix for qdiscs with a lock only is under review on netdev,
+and its form is still open:
 https://patchew.org/linux/20261218060752.360161-1-chunchichen@linux.microsoft.com/
 
 isac322/homelab#663

@@ -84,8 +84,8 @@ release for both targets on the push-triggered run, even when RPi has not
 published a new source version, and its `+<suffix>.<rev>` package version
 outranks the previous build. `revision.sh` needs full git history; set
 `BUILD_REV` to override it (CI passes the value from the check step). Do not
-rename this directory, `kernel-patches` or the files in them that count: the
-count would drop and new packages would rank below installed ones.
+rename this directory, `kernel-patches`, `Dockerfile`, `build.sh` or `apply.sh`:
+the count would drop and new packages would rank below installed ones.
 
 ## How the build works
 

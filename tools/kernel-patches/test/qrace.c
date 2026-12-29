@@ -3,7 +3,7 @@
  * qrace: does net_tx_action() lose the run of a qdisc? See run.sh.
  *
  * A netdev without hardware and pinned threads that meet once per round. A
- * and B reach the qdisc and the TX queue only through unmodified kernel code,
+ * and B change the qdisc and the TX queue only through unmodified kernel code,
  * by the ordinary driver API.
  *
  * Qdisc with a lock: one frame waits, the TX queue is stopped.
