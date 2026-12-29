@@ -1,0 +1,43 @@
+From: Byeonghoon Yoo <bhyoo@bhyoo.com>
+Subject: [PATCH] net: order the clear of __QDISC_STATE_SCHED before qdisc_run()
+
+net_tx_action() clears __QDISC_STATE_SCHED and then runs the qdisc.
+clear_bit() orders nothing, so arm64 may do the first reads of
+qdisc_run() before other CPUs see the clear. The run is lost when
+another CPU makes work for the qdisc at that moment:
+
+  net_tx_action()                    the other CPU
+  reads "busy" or "stopped"
+                                     unlocks the seqlock, or wakes the queue
+                                     __netif_schedule(): SCHED is still set,
+                                     so it leaves the work to net_tx_action()
+  the clear of SCHED gets visible
+
+Nobody runs the qdisc until the next packet on that queue. "Busy" is the
+seqlock of a lockless qdisc (pfifo_fast) whose MISSED bit is set already.
+"Stopped" is the stop bit of the TX queue, for a qdisc with a lock (fq,
+fq_codel).
+
+A full barrier after the clear forbids this. It is one dmb ish on arm64
+and no instruction on x86, once for each scheduled run of a qdisc.
+
+Not upstream. A patch for qdiscs with a lock only is on netdev:
+https://patchew.org/linux/20261218060752.360161-1-chunchichen@linux.microsoft.com/
+
+isac322/homelab#663
+---
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -5122,6 +5122,12 @@
+ 			}
+ 
+ 			clear_bit(__QDISC_STATE_SCHED, &q->state);
++			/* Make the clear visible before qdisc_run() reads the seqlock
++			 * or the stop bits. Pairs with test_and_set_bit() in
++			 * __netif_schedule(): a CPU that still finds SCHED set there
++			 * relies on this run to see what it changed before.
++			 */
++			smp_mb__after_atomic();
+ 			qdisc_run(q);
+ 			if (root_lock)
+ 				spin_unlock(root_lock);

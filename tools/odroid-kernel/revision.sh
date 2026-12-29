@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Print the build revision: the number of commits in the current git history
 # that changed a build input (Dockerfile, build.sh, resolve.sh,
-# homelab.config, homelab-n2plus-opp.dtsi).
+# homelab.config, homelab-n2plus-opp.dtsi, or the patches and apply.sh in
+# ../kernel-patches).
 #
 # The revision becomes part of the package version (`+isacbtf.<rev>`) and the
 # release tag, so every merged change to the build produces a new release
@@ -17,4 +18,5 @@ if [ "$(git -C "$SCRIPT_DIR" rev-parse --is-shallow-repository)" = "true" ]; the
   exit 1
 fi
 
-git -C "$SCRIPT_DIR" rev-list --count HEAD -- Dockerfile build.sh resolve.sh homelab.config homelab-n2plus-opp.dtsi
+git -C "$SCRIPT_DIR" rev-list --count HEAD -- Dockerfile build.sh resolve.sh homelab.config homelab-n2plus-opp.dtsi \
+  ../kernel-patches/apply.sh '../kernel-patches/*.patch'

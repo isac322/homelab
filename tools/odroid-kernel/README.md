@@ -3,11 +3,12 @@
 n2p1 and n2p2 run Hardkernel's kernel from `ppa.linuxfactory.or.kr`. Every
 kernel there is built with `CONFIG_DEBUG_INFO_NONE=y`, so none has BTF, and
 the PPA's build script is not public. This build therefore takes the same
-inputs the PPA kernel uses and changes only the config:
+inputs the PPA kernel uses and changes the config and the parts named below:
 
 | Input | Source |
 |---|---|
 | Kernel tree | [`tobetter/linux`](https://github.com/tobetter/linux) `odroid-6.18.y` (Hardkernel's tree behind the PPA), with the newest 6.18 stable release merged in the way Hardkernel merges stable tags into that branch |
+| Fix | [`kernel-patches`](../kernel-patches), which all homelab kernel builds share: arm64 could lose the run of a qdisc and delay frames (#663) |
 | Config | the PPA kernel's own `/boot/config-6.18.0-odroid-arm64`, with [`homelab.config`](homelab.config) merged over it |
 | Device tree | Hardkernel's `meson64_odroidn2_plus.dts`, with [`homelab-n2plus-opp.dtsi`](homelab-n2plus-opp.dtsi) included at its end |
 | Packaging | the kernel's `make bindeb-pkg`, kernel release `6.18.0-odroid-arm64` |
