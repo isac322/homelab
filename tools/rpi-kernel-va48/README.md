@@ -78,12 +78,12 @@ the exact install and recovery commands for its node.
 ### Build revision
 
 `<rev>` is printed by [`revision.sh`](revision.sh): the number of commits
-that changed `Dockerfile`, `build.sh`, or the patches and `apply.sh`
-in `kernel-patches`. Merging a change to one of them therefore produces a new release for both targets on the push-triggered run,
-even when RPi has not published a new source version, and its
-`+<suffix>.<rev>` package version outranks the previous build. `revision.sh`
-needs full git history; set `BUILD_REV` to override it (CI passes the value
-from the check step). Do not rename this directory or the two files in it: the
+that changed `Dockerfile`, `build.sh`, or the patches and `apply.sh` in
+`kernel-patches`. Merging a change to one of them therefore produces a new
+release for both targets on the push-triggered run, even when RPi has not
+published a new source version, and its `+<suffix>.<rev>` package version
+outranks the previous build. `revision.sh` needs full git history; set
+`BUILD_REV` to override it (CI passes the value from the check step). Do not rename this directory or the two files in it: the
 count would restart at 1 and new packages would rank below installed ones.
 
 ## How the build works
