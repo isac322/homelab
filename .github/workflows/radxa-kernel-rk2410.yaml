@@ -178,7 +178,8 @@ jobs:
           with [`homelab.config`](https://github.com/__REPO__/blob/master/tools/radxa-kernel-rk2410/homelab.config) merged in
           and the nvmet-tcp transport replaced by Linux __NVMET_TCP__ plus the backports in
           [`nvmet-tcp/`](https://github.com/__REPO__/tree/master/tools/radxa-kernel-rk2410/nvmet-tcp)
-          and the fix in [`kernel-patches`](https://github.com/__REPO__/tree/master/tools/kernel-patches).
+          and the fix in [`kernel-patches`](https://github.com/__REPO__/tree/master/tools/kernel-patches)
+          (unless the source has its own).
           Kernel release `__KREL__`; package version `+isac.__REV__` outranks the
           official build of the same Radxa release.
 

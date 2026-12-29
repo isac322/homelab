@@ -24,7 +24,8 @@ has_barrier() {
 
 if has_barrier; then
   echo "::warning::${patch##*/} skipped: net_tx_action() has a barrier already." \
-    "Delete the patch if that barrier covers qdiscs with and without a lock."
+    "If it is only for qdiscs with a lock, pfifo_fast stays unfixed: rework the patch." \
+    "Delete the patch only when no kernel build needs it."
   exit 0
 fi
 patch -d "$tree" -p1 --forward --batch --fuzz=0 --no-backup-if-mismatch < "$patch"

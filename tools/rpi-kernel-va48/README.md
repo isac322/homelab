@@ -84,8 +84,8 @@ release for both targets on the push-triggered run, even when RPi has not
 published a new source version, and its `+<suffix>.<rev>` package version
 outranks the previous build. `revision.sh` needs full git history; set
 `BUILD_REV` to override it (CI passes the value from the check step). Do not
-rename this directory or the two files in it: the count would restart at 1 and
-new packages would rank below installed ones.
+rename this directory, `kernel-patches` or the files in them that count: the
+count would drop and new packages would rank below installed ones.
 
 ## How the build works
 
@@ -110,7 +110,7 @@ TARGET=rpi5 bash tools/rpi-kernel-va48/build.sh  # rpi5
 # → out/*.deb (always against the current archive head of the target's suite)
 ```
 
-Requires only `docker`. The first run builds the
+Requires `docker` and `patch`. The first run builds the
 `rpi-kernel-builder:<suite>` image; subsequent runs reuse it. Takes
 ~8–10 minutes on a 16-core host. Output:
 
@@ -206,7 +206,7 @@ sudo reboot
 ```
 
 After reboot `uname -r` is unchanged (`+rpt-rpi-v8`); only the options
-above differ from the stock build, and `/sys/kernel/btf/vmlinux` exists.
+above and the kernel fix differ from the stock build, and `/sys/kernel/btf/vmlinux` exists.
 
 ## Recovery from a boot failure
 

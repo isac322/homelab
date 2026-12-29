@@ -13,15 +13,18 @@ another CPU makes work for the qdisc at that moment:
                                      so it leaves the work to net_tx_action()
   the clear of SCHED gets visible
 
-Nobody runs the qdisc until the next packet on that queue. "Busy" is the
-seqlock of a lockless qdisc (pfifo_fast) whose MISSED bit is set already.
-"Stopped" is the stop bit of the TX queue, for a qdisc with a lock (fq,
-fq_codel).
+Usually nobody runs the qdisc then until the next packet on that queue.
+"Busy" is the seqlock of a lockless qdisc (pfifo_fast) whose MISSED bit is
+set already. "Stopped" is the stop bit of the TX queue, for a qdisc with a
+lock (fq, fq_codel). The memory model also allows it for the pacing timer of
+fq: the timer fires on the other CPU, and qdisc_run() still finds it armed
+and does not arm it again.
 
 A full barrier after the clear forbids this. It is one dmb ish on arm64
 and no instruction on x86, once for each scheduled run of a qdisc.
 
-Not upstream. A patch for qdiscs with a lock only is on netdev:
+Not upstream. A fix for the stop bit only is under review on netdev, and the
+form of it is still open:
 https://patchew.org/linux/20261218060752.360161-1-chunchichen@linux.microsoft.com/
 
 isac322/homelab#663
@@ -32,9 +35,9 @@ isac322/homelab#663
  			}
  
  			clear_bit(__QDISC_STATE_SCHED, &q->state);
-+			/* Make the clear visible before qdisc_run() reads the seqlock
-+			 * or the stop bits. Pairs with test_and_set_bit() in
-+			 * __netif_schedule(): a CPU that still finds SCHED set there
++			/* Make the clear visible before qdisc_run() reads the seqlock,
++			 * the stop bits and the watchdog. Pairs with test_and_set_bit()
++			 * in __netif_schedule(): a CPU that still finds SCHED set there
 +			 * relies on this run to see what it changed before.
 +			 */
 +			smp_mb__after_atomic();

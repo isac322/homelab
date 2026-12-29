@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a Raspberry Pi kernel package from the official RPi Debian source with
-# a few Kconfig changes. TARGET picks the node:
+# a few Kconfig changes and the fix in ../kernel-patches. TARGET picks the node:
 #   * rpi4 (default): trixie source, `v8` flavour, CONFIG_ARM64_VA_BITS_48=y
 #     plus the Cilium options below.
 #   * rpi5: bookworm source (rpi5 still runs bookworm), `2712` flavour, only
@@ -50,7 +50,7 @@
 #
 # Requirements:
 #   * docker
-#   * curl, sha256sum (only on the host, for source fetch + verification)
+#   * curl, sha256sum, patch (only on the host, for the source)
 
 set -euo pipefail
 
@@ -169,7 +169,7 @@ CHANGE="$CHANGE
   * Enable DEBUG_INFO_BTF(_MODULES), INET_UDP_DIAG and INET_DIAG_DESTROY
     for Cilium, plus NVME_MULTIPATH and NVME_TCP for pillar-csi (#635).
     Other flavours NOT built here.
-  * Apply the fix in tools/kernel-patches (#663).
+  * Apply the fix in tools/kernel-patches (#663), unless the source has its own.
   * Based on raspberrypi/linux $LATEST_VER (source verified by sha256)." python3 <<PY
 import os
 from pathlib import Path

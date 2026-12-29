@@ -174,7 +174,8 @@ jobs:
           with Linux __STABLE__ merged in, built from the PPA kernel's config plus
           [`homelab.config`](https://github.com/__REPO__/blob/master/tools/odroid-kernel/homelab.config)
           (kernel/module BTF and `INET_DIAG_DESTROY` for Cilium), with the fix in
-          [`kernel-patches`](https://github.com/__REPO__/tree/master/tools/kernel-patches).
+          [`kernel-patches`](https://github.com/__REPO__/tree/master/tools/kernel-patches)
+          (unless the source has its own).
           Kernel release `__KREL__` (same name as the PPA kernel); package version `__PKGVER__`.
 
           See [tools/odroid-kernel/README.md](https://github.com/__REPO__/blob/master/tools/odroid-kernel/README.md)

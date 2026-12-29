@@ -14,14 +14,16 @@
 # keeps three CPUs busy.
 #
 # A pass counts only on a CPU where the unpatched kernel fails. x86 does not
-# reorder the clear and the reads after it, and TCG does not show it either.
+# reorder the clear and the reads after it, and a pass under TCG proves nothing.
 # On an Apple M3 (HVF) the unpatched 6.1 kernel lost at least 6 runs with each
 # qdisc in each of 300 tries of one second.
 #
 # Before the patch in this directory is deleted for an upstream fix, run this
 # on one host in turns: the kernel without any fix must fail for all four
 # qdiscs, and the kernel with only the upstream fix must pass for all four. A
-# fix for qdiscs with a lock only still fails for pfifo_fast.
+# fix for qdiscs with a lock only still fails for pfifo_fast. The pacing timer of
+# fq (qdisc_watchdog_schedule_range_ns()) is not tested: check by reading that
+# the upstream fix covers it too.
 set -Eeuo pipefail
 trap 'echo "run.sh: not tested" >&2; exit 2' ERR
 die() { echo "run.sh: $*" >&2; exit 2; }

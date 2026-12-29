@@ -2,9 +2,9 @@
 /*
  * qrace: does net_tx_action() lose the run of a qdisc? See run.sh.
  *
- * A netdev without hardware and pinned threads that meet once per round. Every
- * access to the qdisc and to the TX queue is made by unmodified kernel code
- * that is reached through the ordinary driver API.
+ * A netdev without hardware and pinned threads that meet once per round. A
+ * and B reach the qdisc and the TX queue only through unmodified kernel code,
+ * by the ordinary driver API.
  *
  * Qdisc with a lock: one frame waits, the TX queue is stopped.
  *   CPU A: __netif_schedule(), then its NET_TX softirq: net_tx_action()
@@ -292,7 +292,8 @@ static int __init qr_init(void)
 		c = run_on(c_fn, CPU_C);
 	b = IS_ERR(a) || IS_ERR(c) ? ERR_PTR(-ENOMEM) : run_on(b_fn, CPU_B);
 	if (!IS_ERR(b)) {
-		msleep(secs * 1000);
+		while (secs--)
+			msleep(1000);	/* one long sleep looks like a hung task */
 		kthread_stop(b);	/* first: it ends its round with A */
 		pr_info("qrace: qdisc=%s rounds=%u lost=%u by_a=%u by_b=%u errors=%u stuck=%d\n",
 			q->ops->id, rounds, lost, by_a, by_b, errors, stuck);
